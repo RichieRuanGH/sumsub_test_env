@@ -1,0 +1,94 @@
+services:
+  # Node.js 应用服务
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sumsub-app
+    ports:
+      - "3000:3000"    # 应用端口
+    environment:
+      - NODE_ENV=development
+      - PORT=3000
+      - SUMSUB_APP_TOKEN=${SUMSUB_APP_TOKEN}
+      - SUMSUB_SECRET_KEY=${SUMSUB_SECRET_KEY}
+      - SUMSUB_API_URL=${SUMSUB_API_URL:-https://api.sumsub.com}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET}
+      - LOG_LEVEL=debug
+    volumes:
+      - ./src:/app/src
+      - ./logs:/app/logs
+      - ./public:/app/public	
+    networks:
+      - sumsub-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # PostgreSQL 数据库（可选，用于存储用户和审核结果）
+  postgres:
+    image: postgres:15-alpine
+    container_name: sumsub-postgres
+    environment:
+      - POSTGRES_USER=sumsub_user
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-sumsub_pass}
+      - POSTGRES_DB=sumsub_testdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - sumsub-network
+    restart: unless-stopped
+
+  # Redis（可选，用于缓存和会话管理）
+  redis:
+    image: redis:7-alpine
+    container_name: sumsub-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - sumsub-network
+    restart: unless-stopped
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: sumsub-ngrok
+    environment:
+      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
+    command: http app:3000
+    ports:
+      - "4040:4040"
+    depends_on:
+      - app
+    networks:
+      - sumsub-network
+
+  react-app:
+    image: node:20-alpine
+    container_name: sumsub-react
+    working_dir: /app
+    volumes:
+      - ./react-app:/app
+    ports:
+      - "5173:5173"
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    networks:
+      - sumsub-network
+    depends_on:
+      - app
+
+
+networks:
+  sumsub-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:

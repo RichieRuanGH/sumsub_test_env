@@ -18,8 +18,8 @@ app.use(express.json());
 app.use(cors());
 app.use(morgan('dev'));
 app.use(express.static('public'));
-const trRouter = require('./tr');
-app.use('/api/tr', trRouter);
+const trRouter = require('./tr');   // 设置新的router
+app.use('/api/tr', trRouter);  
 
 // ─────────────────────────────────────────
 // 签名函数（严格按官方规范）

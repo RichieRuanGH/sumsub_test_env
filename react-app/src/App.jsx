@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import './App.css'
 
-const initialTxnInfo = {
-  txnId: `tr-test-${Date.now()}`,
+const SDK_SCRIPT_URL = 'https://static.sumsub.com/idensic/static/sns-websdk-builder.js'
+
+const defaultTxnInfo = {
+  txnId: `tr-sdk-${Date.now()}`,
   applicantWalletAddress: '0x611Fb08528080848Dd3439242fdfg993d18ADd95dsd',
   counterpartyWalletAddress: '0x611Fb08528080848Dd3439242fdfg993d18ADd95dsd',
   amount: 10,
@@ -11,86 +13,201 @@ const initialTxnInfo = {
   direction: 'out',
 }
 
-function formatJson(value) {
+const quickTemplates = {
+  ethOut: {
+    label: 'ETH outbound',
+    value: defaultTxnInfo,
+  },
+  usdtOut: {
+    label: 'USDT outbound',
+    value: {
+      ...defaultTxnInfo,
+      txnId: `tr-usdt-${Date.now()}`,
+      amount: 125,
+      currencyCode: 'USDT',
+      cryptoChain: 'ETH',
+      direction: 'out',
+    },
+  },
+  inbound: {
+    label: 'Inbound transfer',
+    value: {
+      txnId: `tr-in-${Date.now()}`,
+      direction: 'in',
+      beneficiaryTxnId: 'beneficiary-txn-id-001',
+    },
+  },
+}
+
+function prettyJson(value) {
   return JSON.stringify(value, null, 2)
 }
 
+function normalizeError(error) {
+  if (!error) return 'Unknown error'
+  if (typeof error === 'string') return error
+  return error.message || prettyJson(error)
+}
+
+function buildBackendInitRequest(initPayload) {
+  const txnInfo = initPayload.txnInfo || {}
+  const direction = txnInfo.direction === 'in' ? 'in' : 'out'
+
+  if (direction === 'in') {
+    return {
+      endpoint: '/api/tr/init/in',
+      body: {
+        userId: initPayload.userId,
+        levelName: initPayload.levelName,
+        ttlInSecs: initPayload.ttlInSecs,
+        beneficiaryTxnId: txnInfo.beneficiaryTxnId,
+      },
+    }
+  }
+
+  return {
+    endpoint: '/api/tr/init/out',
+    body: {
+      userId: initPayload.userId,
+      levelName: initPayload.levelName,
+      ttlInSecs: initPayload.ttlInSecs,
+      txnId: txnInfo.txnId,
+      applicantWalletAddress: txnInfo.applicantWalletAddress,
+      counterpartyWalletAddress: txnInfo.counterpartyWalletAddress,
+      amount: txnInfo.amount,
+      currencyCode: txnInfo.currencyCode,
+      cryptoChain: txnInfo.cryptoChain,
+    },
+  }
+}
+
+async function readJsonResponse(response) {
+  const text = await response.text()
+  if (!text) {
+    throw new Error(`HTTP ${response.status}: empty response body`)
+  }
+
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(`HTTP ${response.status}: response is not JSON: ${text.slice(0, 180)}`)
+  }
+}
+
 function App() {
-  const [health, setHealth] = useState(null)
+  const [backend, setBackend] = useState({
+    status: 'idle',
+    data: null,
+    error: '',
+  })
   const [form, setForm] = useState({
     userId: 'test_user_001',
     ttlInSecs: '1800',
     levelName: 'travel-rule-sdk',
+    lang: 'zh',
   })
-  const [txnInfoText, setTxnInfoText] = useState(formatJson(initialTxnInfo))
-  const [result, setResult] = useState(null)
-  const [error, setError] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
-  const [sdkState, setSdkState] = useState('idle')
+  const [txnInfoText, setTxnInfoText] = useState(prettyJson(defaultTxnInfo))
+  const [apiResult, setApiResult] = useState(null)
+  const [apiError, setApiError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [sdkStatus, setSdkStatus] = useState('idle')
+  const [eventLog, setEventLog] = useState([])
 
   const parsedTxnInfo = useMemo(() => {
     try {
-      return { value: JSON.parse(txnInfoText), error: '' }
-    } catch (err) {
-      return { value: null, error: err.message }
+      return { data: JSON.parse(txnInfoText), error: '' }
+    } catch (error) {
+      return { data: null, error: error.message }
     }
   }, [txnInfoText])
 
-  const generatedRequest = {
-    userId: form.userId,
-    txnInfo: parsedTxnInfo.value || {},
-    ttlInSecs: form.ttlInSecs,
-    ...(form.levelName ? { levelName: form.levelName } : {}),
-  }
+  const initPayload = useMemo(
+    () => ({
+      userId: form.userId.trim(),
+      txnInfo: parsedTxnInfo.data || {},
+      ttlInSecs: String(form.ttlInSecs || '1800').trim(),
+      ...(form.levelName.trim() ? { levelName: form.levelName.trim() } : {}),
+    }),
+    [form.levelName, form.ttlInSecs, form.userId, parsedTxnInfo.data],
+  )
+
+  const backendInitRequest = useMemo(
+    () => buildBackendInitRequest(initPayload),
+    [initPayload],
+  )
+
+  const sdkToken = apiResult?.data?.token || ''
+  const sdkLink = apiResult?.data?.link || ''
 
   function updateForm(field, value) {
     setForm((current) => ({ ...current, [field]: value }))
   }
 
-  async function checkHealth() {
-    setError('')
+  function addEvent(type, payload) {
+    setEventLog((current) => [
+      {
+        id: `${Date.now()}-${Math.random()}`,
+        time: new Date().toLocaleTimeString(),
+        type,
+        payload,
+      },
+      ...current.slice(0, 19),
+    ])
+  }
+
+  function applyTemplate(templateKey) {
+    const template = quickTemplates[templateKey]
+    if (!template) return
+    setTxnInfoText(prettyJson(template.value))
+  }
+
+  async function checkBackend() {
+    setBackend({ status: 'checking', data: null, error: '' })
     try {
       const response = await fetch('/health')
-      const data = await response.json()
-      setHealth(data)
-    } catch (err) {
-      setHealth(null)
-      setError(`服务状态检测失败：${err.message}`)
+      const data = await readJsonResponse(response)
+      setBackend({ status: response.ok ? 'ready' : 'error', data, error: '' })
+    } catch (error) {
+      setBackend({ status: 'error', data: null, error: normalizeError(error) })
     }
   }
 
-  async function submitInit(event) {
+  async function initTravelRuleSdk(event) {
     event.preventDefault()
-    setError('')
-    setResult(null)
-    setSdkState('idle')
+    setApiError('')
+    setApiResult(null)
+    setSdkStatus('idle')
 
     if (!form.userId.trim()) {
-      setError('请输入 userId')
+      setApiError('userId 不能为空。')
       return
     }
 
     if (parsedTxnInfo.error) {
-      setError(`txnInfo JSON 无法解析：${parsedTxnInfo.error}`)
+      setApiError(`txnInfo JSON 解析失败：${parsedTxnInfo.error}`)
       return
     }
 
-    setIsLoading(true)
+    setIsSubmitting(true)
     try {
-      const response = await fetch('/api/sumsub/tr/sdk/init', {
+      const response = await fetch(backendInitRequest.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(generatedRequest),
+        body: JSON.stringify(backendInitRequest.body),
       })
-      const data = await response.json()
-      setResult(data)
+      const data = await readJsonResponse(response)
+      setApiResult(data)
+      addEvent('api.response', data)
+
       if (!response.ok || !data.success) {
-        setError('Travel Rule SDK init 请求失败，请查看响应详情。')
+        setApiError('Travel Rule SDK init 请求失败，请查看响应内容。')
       }
-    } catch (err) {
-      setError(`请求失败：${err.message}`)
+    } catch (error) {
+      const message = normalizeError(error)
+      setApiError(`请求后端失败：${message}`)
+      addEvent('api.error', { message })
     } finally {
-      setIsLoading(false)
+      setIsSubmitting(false)
     }
   }
 
@@ -101,46 +218,63 @@ function App() {
         return
       }
 
+      const existingScript = document.querySelector(`script[src="${SDK_SCRIPT_URL}"]`)
+      if (existingScript) {
+        existingScript.addEventListener('load', resolve, { once: true })
+        existingScript.addEventListener(
+          'error',
+          () => reject(new Error('Sumsub WebSDK 脚本加载失败。')),
+          { once: true },
+        )
+        return
+      }
+
       const script = document.createElement('script')
-      script.src = 'https://static.sumsub.com/idensic/static/sns-websdk-builder.js'
+      script.src = SDK_SCRIPT_URL
       script.async = true
       script.onload = resolve
-      script.onerror = () => reject(new Error('Sumsub WebSDK 脚本加载失败'))
+      script.onerror = () => reject(new Error('Sumsub WebSDK 脚本加载失败。'))
       document.head.appendChild(script)
     })
   }
 
-  async function launchWebSdk() {
-    const token = result?.data?.token
-    if (!token) {
-      setError('当前响应中没有 token，无法启动内嵌 WebSDK。')
+  async function launchEmbeddedSdk() {
+    if (!sdkToken) {
+      setApiError('当前 API 响应里没有 token，无法内嵌启动 SDK。')
       return
     }
 
-    setError('')
-    setSdkState('loading')
+    setApiError('')
+    setSdkStatus('loading')
 
     try {
       await loadSdkScript()
       const container = document.querySelector('#sumsub-sdk-container')
-      container.innerHTML = ''
+      if (container) container.innerHTML = ''
 
       const sdk = window.snsWebSdk
-        .init(token, () => Promise.resolve(result?.data?.token))
-        .withConf({ lang: 'zh' })
+        .init(sdkToken, () => Promise.resolve(sdkToken))
+        .withConf({ lang: form.lang })
         .withOptions({ addViewportTag: false, adaptIframeHeight: true })
-        .on('idCheck.onError', (payload) => {
-          setSdkState('error')
-          setError(`WebSDK 事件错误：${JSON.stringify(payload)}`)
+        .on('idCheck.onReady', (payload) => addEvent('sdk.ready', payload))
+        .on('idCheck.onStepCompleted', (payload) => addEvent('sdk.stepCompleted', payload))
+        .on('idCheck.onApplicantStatusChanged', (payload) => {
+          setSdkStatus('active')
+          addEvent('sdk.statusChanged', payload)
         })
-        .on('idCheck.onApplicantStatusChanged', () => setSdkState('active'))
+        .on('idCheck.onError', (payload) => {
+          setSdkStatus('error')
+          addEvent('sdk.error', payload)
+        })
         .build()
 
       sdk.launch('#sumsub-sdk-container')
-      setSdkState('active')
-    } catch (err) {
-      setSdkState('error')
-      setError(err.message)
+      setSdkStatus('active')
+      addEvent('sdk.launch', { lang: form.lang })
+    } catch (error) {
+      setSdkStatus('error')
+      setApiError(normalizeError(error))
+      addEvent('sdk.error', { message: normalizeError(error) })
     }
   }
 
@@ -148,35 +282,36 @@ function App() {
     <main className="app-shell">
       <header className="topbar">
         <div>
-          <p className="eyebrow">Sumsub Travel Rule</p>
-          <h1>SDK init 测试页面</h1>
+          <p className="eyebrow">React app on port 5173</p>
+          <h1>Sumsub Travel Rule API & SDK 测试台</h1>
         </div>
-        <button className="ghost-button" type="button" onClick={checkHealth}>
-          检测服务
+        <button className="ghost-button" type="button" onClick={checkBackend}>
+          检测后端
         </button>
       </header>
 
       <section className="status-strip" aria-live="polite">
         <div>
-          <span className={`status-dot ${health?.status === 'ok' ? 'ok' : ''}`} />
-          <span>{health?.status === 'ok' ? '后端服务已连接' : '等待检测后端服务'}</span>
+          <span className={`status-dot ${backend.status === 'ready' ? 'ok' : ''}`} />
+          <span>{backend.status === 'ready' ? '后端已连接' : '等待后端连接'}</span>
         </div>
-        <div>Root URL: {health?.config?.apiUrl || 'SUMSUB_API_URL 未读取'}</div>
-        <div>Token: {health?.config?.tokenConfigured ? '已配置' : '未确认'}</div>
-        <div>Secret: {health?.config?.secretConfigured ? '已配置' : '未确认'}</div>
+        <div>页面端口：5173</div>
+        <div>API 代理：/api -&gt; localhost:3000</div>
+        <div>Sumsub Root：{backend.data?.config?.apiUrl || '未读取'}</div>
       </section>
 
-      {error && <div className="alert">{error}</div>}
+      {backend.error && <div className="alert">后端检测失败：{backend.error}</div>}
+      {apiError && <div className="alert">{apiError}</div>}
 
-      <div className="workspace-grid">
-        <form className="panel request-panel" onSubmit={submitInit}>
+      <section className="workflow-grid">
+        <form className="panel request-panel" onSubmit={initTravelRuleSdk}>
           <div className="panel-heading">
             <div>
-              <p className="eyebrow">POST</p>
-              <h2>/resources/tr/sdk/init</h2>
+              <p className="eyebrow">API test</p>
+              <h2>POST {backendInitRequest.endpoint}</h2>
             </div>
-            <button type="submit" disabled={isLoading}>
-              {isLoading ? '提交中...' : '初始化 SDK'}
+            <button type="submit" disabled={isSubmitting}>
+              {isSubmitting ? '提交中...' : '初始化 Travel Rule SDK'}
             </button>
           </div>
 
@@ -197,7 +332,7 @@ function App() {
                 inputMode="numeric"
               />
             </label>
-            <label className="wide-field">
+            <label>
               <span>levelName</span>
               <input
                 value={form.levelName}
@@ -205,10 +340,25 @@ function App() {
                 placeholder="可选"
               />
             </label>
+            <label>
+              <span>SDK language</span>
+              <select value={form.lang} onChange={(event) => updateForm('lang', event.target.value)}>
+                <option value="zh">zh</option>
+                <option value="en">en</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="template-row" aria-label="quick transaction templates">
+            {Object.entries(quickTemplates).map(([key, template]) => (
+              <button className="ghost-button small-button" key={key} type="button" onClick={() => applyTemplate(key)}>
+                {template.label}
+              </button>
+            ))}
           </div>
 
           <label className="json-editor">
-            <span>txnInfo</span>
+            <span>txnInfo JSON</span>
             <textarea
               value={txnInfoText}
               onChange={(event) => setTxnInfoText(event.target.value)}
@@ -221,38 +371,41 @@ function App() {
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Request preview</p>
-              <h2>签名前请求体</h2>
+              <h2>发送给后端的请求体</h2>
+            </div>
+            <div className={`pill ${parsedTxnInfo.error ? 'danger' : 'success'}`}>
+              {parsedTxnInfo.error ? 'invalid json' : 'valid json'}
             </div>
           </div>
-          <pre className="code-block">{formatJson(generatedRequest)}</pre>
+          <pre className="code-block">{prettyJson(backendInitRequest.body)}</pre>
         </aside>
-      </div>
+      </section>
 
       <section className="result-grid">
         <div className="panel">
           <div className="panel-heading">
             <div>
-              <p className="eyebrow">Response</p>
-              <h2>Sumsub 返回结果</h2>
+              <p className="eyebrow">API response</p>
+              <h2>返回 token 和 WebSDK link</h2>
             </div>
-            <div className={`pill ${result?.success ? 'success' : ''}`}>
-              {result ? (result.success ? 'success' : 'failed') : 'pending'}
+            <div className={`pill ${apiResult?.success ? 'success' : apiResult ? 'danger' : ''}`}>
+              {apiResult ? (apiResult.success ? 'success' : 'failed') : 'pending'}
             </div>
           </div>
           <pre className="code-block response-block">
-            {result ? formatJson(result) : '提交请求后会显示 token、link、ttlInSecs 或错误信息。'}
+            {apiResult ? prettyJson(apiResult) : '提交 API 请求后，这里会显示 Sumsub 返回结果。'}
           </pre>
           <div className="action-row">
-            <button type="button" disabled={!result?.data?.token} onClick={launchWebSdk}>
+            <button type="button" disabled={!sdkToken} onClick={launchEmbeddedSdk}>
               内嵌启动 WebSDK
             </button>
             <a
-              className={`link-button ${result?.data?.link ? '' : 'disabled'}`}
-              href={result?.data?.link || '#'}
+              className={`link-button ${sdkLink ? '' : 'disabled'}`}
+              href={sdkLink || '#'}
               target="_blank"
               rel="noreferrer"
             >
-              打开 WebSDK link
+              打开返回 link
             </a>
           </div>
         </div>
@@ -260,15 +413,44 @@ function App() {
         <div className="panel sdk-panel">
           <div className="panel-heading">
             <div>
-              <p className="eyebrow">Embedded WebSDK</p>
-              <h2>内嵌验证容器</h2>
+              <p className="eyebrow">SDK test</p>
+              <h2>内嵌 WebSDK 容器</h2>
             </div>
-            <div className={`pill ${sdkState === 'active' ? 'success' : ''}`}>{sdkState}</div>
+            <div className={`pill ${sdkStatus === 'active' ? 'success' : sdkStatus === 'error' ? 'danger' : ''}`}>
+              {sdkStatus}
+            </div>
           </div>
           <div id="sumsub-sdk-container" className="sdk-container">
-            <span>等待 init token</span>
+            <span>等待 Travel Rule init token</span>
           </div>
         </div>
+      </section>
+
+      <section className="panel event-panel">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Debug events</p>
+            <h2>API / SDK 事件日志</h2>
+          </div>
+          <button className="ghost-button small-button" type="button" onClick={() => setEventLog([])}>
+            清空日志
+          </button>
+        </div>
+        {eventLog.length === 0 ? (
+          <div className="empty-log">暂无事件。提交 API 或启动 SDK 后会显示调试日志。</div>
+        ) : (
+          <div className="event-list">
+            {eventLog.map((event) => (
+              <article className="event-item" key={event.id}>
+                <div>
+                  <strong>{event.type}</strong>
+                  <span>{event.time}</span>
+                </div>
+                <pre>{prettyJson(event.payload)}</pre>
+              </article>
+            ))}
+          </div>
+        )}
       </section>
     </main>
   )

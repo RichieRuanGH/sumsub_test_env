@@ -1,3 +1,6 @@
+// ─────────────────────────────────────────
+// JS file created by Claud Code
+// ─────────────────────────────────────────
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
@@ -14,12 +17,10 @@ const SUMSUB_API_URL = process.env.SUMSUB_API_URL || 'https://api.sumsub.com';
 app.use(express.json());
 app.use(cors());
 app.use(morgan('dev'));
-
-// 静态文件（HTML 测试页面）
 app.use(express.static('public'));
 
 // ─────────────────────────────────────────
-// Sumsub API 签名工具函数
+// 签名函数（严格按官方规范）
 // ─────────────────────────────────────────
 function sign(method, path, body) {
   const ts = Math.floor(Date.now() / 1000).toString();
@@ -53,55 +54,11 @@ app.get('/health', (req, res) => {
 });
 
 // ─────────────────────────────────────────
-// 1. 初始化 Travel Rule SDK 交易
-// ─────────────────────────────────────────
-app.post('/api/sumsub/tr/sdk/init', async (req, res) => {
-  try {
-    const {
-      userId,
-      txnInfo,
-      ttlInSecs = '1800',
-      levelName,
-    } = req.body;
-
-    if (!userId) return res.status(400).json({ success: false, error: 'userId is required' });
-    if (!txnInfo || typeof txnInfo !== 'object') {
-      return res.status(400).json({ success: false, error: 'txnInfo is required' });
-    }
-
-    const path = '/resources/tr/sdk/init';
-    const payload = {
-      userId,
-      txnInfo,
-      ttlInSecs: String(ttlInSecs || '1800'),
-    };
-
-    if (levelName) payload.levelName = levelName;
-
-    const body = JSON.stringify(payload);
-    const headers = {
-      ...sign('POST', path, body),
-      'Accept': 'application/json',
-      'Content-Type': 'application/json',
-    };
-
-    const response = await axios.post(`${SUMSUB_API_URL}${path}`, body, { headers });
-    res.json({ success: true, data: response.data, request: payload });
-  } catch (err) {
-    console.error('travel-rule sdk init error:', err?.response?.data || err.message);
-    res.status(err?.response?.status || 500).json({
-      success: false,
-      error: err?.response?.data || err.message,
-    });
-  }
-});
-
-// ─────────────────────────────────────────
-// 2. 生成 AccessToken（供通用 WebSDK 使用）
+// 1. 生成 AccessToken
 // ─────────────────────────────────────────
 app.post('/api/sumsub/access-token', async (req, res) => {
   try {
-    const { userId, levelName = 'travel-rule-sdk', ttlInSecs = 600 } = req.body;
+    const { userId, levelName = 'basic-kyc-level', ttlInSecs = 600 } = req.body;
     if (!userId) return res.status(400).json({ error: 'userId is required' });
 
     const path = '/resources/accessTokens/sdk';
@@ -130,7 +87,7 @@ app.post('/api/sumsub/access-token', async (req, res) => {
 });
 
 // ─────────────────────────────────────────
-// 3. 通过 userId 查询申请人
+// 2. 通过 userId 查询申请人
 // ─────────────────────────────────────────
 app.get('/api/sumsub/applicant', async (req, res) => {
   try {
@@ -152,7 +109,7 @@ app.get('/api/sumsub/applicant', async (req, res) => {
 });
 
 // ─────────────────────────────────────────
-// 4. 查询审核状态
+// 3. 查询审核状态
 // ─────────────────────────────────────────
 app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
   try {
@@ -172,7 +129,7 @@ app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
 });
 
 // ─────────────────────────────────────────
-// 5. 查询审核详情
+// 4. 查询审核详情
 // ─────────────────────────────────────────
 app.get('/api/sumsub/applicant/:applicantId/review', async (req, res) => {
   try {
@@ -192,7 +149,7 @@ app.get('/api/sumsub/applicant/:applicantId/review', async (req, res) => {
 });
 
 // ─────────────────────────────────────────
-// 6. Webhook 接收
+// 5. Webhook 接收
 // ─────────────────────────────────────────
 app.post('/webhooks/sumsub', express.raw({ type: '*/*' }), (req, res) => {
   try {

@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Sumsub API 测试面板</title>
+  <!-- Sumsub WebSDK -->
+  <script src="https://static.sumsub.com/idensic/static/sns-websdk-builder.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #f4f6fa; color: #222; }
+    header { background: #1a1a2e; color: #fff; padding: 16px 32px; display: flex; align-items: center; gap: 12px; }
+    header h1 { font-size: 1.2rem; font-weight: 600; }
+    .badge { background: #e94560; font-size: 11px; padding: 2px 8px; border-radius: 10px; }
+    main { max-width: 900px; margin: 32px auto; padding: 0 16px; display: grid; gap: 20px; }
+
+    .card { background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 2px 8px rgba(0,0,0,.07); }
+    .card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 16px; color: #333; display: flex; align-items: center; gap: 8px; }
+    .card h2 span { font-size: 18px; }
+
+    .row { display: flex; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    input, select {
+      flex: 1; min-width: 180px; padding: 9px 12px; border: 1px solid #ddd;
+      border-radius: 8px; font-size: 14px; outline: none;
+    }
+    input:focus { border-color: #4f6ef7; }
+    button {
+      padding: 9px 20px; background: #4f6ef7; color: #fff;
+      border: none; border-radius: 8px; cursor: pointer; font-size: 14px;
+      white-space: nowrap; transition: background .2s;
+    }
+    button:hover { background: #3a57d4; }
+    button.secondary { background: #6c757d; }
+    button.success { background: #28a745; }
+    button.danger { background: #dc3545; }
+
+    .result {
+      margin-top: 14px; background: #f8f9fa; border-radius: 8px;
+      padding: 14px; font-size: 13px; max-height: 260px; overflow: auto;
+      border: 1px solid #e9ecef;
+    }
+    .result pre { white-space: pre-wrap; word-break: break-all; }
+    .result.error { background: #fff5f5; border-color: #ffc9c9; color: #c92a2a; }
+    .result.success { background: #f0fff4; border-color: #b2f2bb; color: #1a7b37; }
+
+    #websdk-container { min-height: 400px; border: 2px dashed #ddd; border-radius: 8px; margin-top: 14px; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot-green { background: #28a745; }
+    .dot-red { background: #dc3545; }
+    .dot-grey { background: #aaa; }
+
+    .health-row { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>🔐 Sumsub API 测试面板</h1>
+  <span class="badge">SANDBOX</span>
+</header>
+
+<main>
+
+  <!-- 健康检查 -->
+  <div class="card">
+    <h2><span>🟢</span> 服务状态</h2>
+    <div class="health-row">
+      <span class="status-dot dot-grey" id="health-dot"></span>
+      <span id="health-text">未检测</span>
+      <button onclick="checkHealth()" class="secondary" style="margin-left:auto">检测</button>
+    </div>
+    <div class="result" id="health-result" style="display:none"></div>
+  </div>
+
+  <!-- 生成 AccessToken -->
+  <div class="card">
+    <h2><span>🔑</span> 生成 AccessToken（WebSDK 用）</h2>
+    <div class="row">
+      <input id="userId" placeholder="userId（如 user_001）" value="test_user_001" />
+      <input id="levelName" placeholder="levelName" value="travel-rule-sdk" />
+    </div>
+    <div class="row">
+      <button onclick="getAccessToken()">获取 AccessToken</button>
+      <button onclick="launchWebSDK()" class="success">启动 WebSDK 验证流程</button>
+    </div>
+    <div class="result" id="token-result" style="display:none"></div>
+    <div id="websdk-container" style="display:none"></div>
+  </div>
+
+  <!-- 通过 userId 查询申请人 -->
+  <div class="card">
+    <h2><span>🔍</span> 查询申请人信息（by userId）</h2>
+    <div class="row">
+      <input id="query-userId" placeholder="userId" value="test_user_001" />
+      <button onclick="queryApplicant()">查询</button>
+    </div>
+    <div class="result" id="applicant-result" style="display:none"></div>
+  </div>
+
+  <!-- 查询审核状态 -->
+  <div class="card">
+    <h2><span>📋</span> 查询审核状态（by applicantId）</h2>
+    <div class="row">
+      <input id="applicantId-status" placeholder="applicantId（从上方查询结果中复制）" />
+      <button onclick="queryStatus()">查询状态</button>
+      <button onclick="queryReview()" class="secondary">查询审核详情</button>
+    </div>
+    <div class="result" id="status-result" style="display:none"></div>
+  </div>
+
+  <!-- Webhook 日志 -->
+  <div class="card">
+    <h2><span>📡</span> Webhook 接收日志</h2>
+    <p style="font-size:13px;color:#888;margin-bottom:12px">
+      Webhook Target 填写：<code id="webhook-url">http://localhost:3000/webhooks/sumsub</code>
+    </p>
+    <div class="result" id="webhook-log">等待 webhook 推送...</div>
+  </div>
+
+</main>
+
+<script>
+  const API = '';  // 空字符串 = 同源请求
+
+  // ── 工具函数 ──────────────────────────────
+  function showResult(id, data, isError = false) {
+    const el = document.getElementById(id);
+    el.style.display = 'block';
+    el.className = 'result ' + (isError ? 'error' : 'success');
+    el.innerHTML = '<pre>' + JSON.stringify(data, null, 2) + '</pre>';
+  }
+
+  async function apiFetch(path, method = 'GET', body = null) {
+    const opts = {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+    };
+    if (body) opts.body = JSON.stringify(body);
+    const res = await fetch(API + path, opts);
+    return res.json();
+  }
+
+  // ── 健康检查 ──────────────────────────────
+  async function checkHealth() {
+    try {
+      const data = await apiFetch('/health');
+      document.getElementById('health-dot').className = 'status-dot dot-green';
+      document.getElementById('health-text').textContent =
+        `服务正常 | Token: ${data.config?.tokenConfigured ? '✅' : '❌'} | Secret: ${data.config?.secretConfigured ? '✅' : '❌'}`;
+      showResult('health-result', data);
+    } catch (e) {
+      document.getElementById('health-dot').className = 'status-dot dot-red';
+      document.getElementById('health-text').textContent = '服务不可达';
+      showResult('health-result', { error: e.message }, true);
+    }
+  }
+
+  // ── 获取 AccessToken ──────────────────────
+  let currentAccessToken = null;
+
+  async function getAccessToken() {
+    const userId = document.getElementById('userId').value.trim();
+    const levelName = document.getElementById('levelName').value.trim();
+    if (!userId) return alert('请输入 userId');
+    try {
+      const data = await apiFetch('/api/sumsub/access-token', 'POST', { userId, levelName });
+      showResult('token-result', data, !data.success);
+      if (data.success) currentAccessToken = data.data?.token;
+    } catch (e) {
+      showResult('token-result', { error: e.message }, true);
+    }
+  }
+
+  // ── 启动 WebSDK ───────────────────────────
+  async function launchWebSDK() {
+    if (!currentAccessToken) {
+      await getAccessToken();
+      if (!currentAccessToken) return alert('获取 AccessToken 失败，请检查配置');
+    }
+    const container = document.getElementById('websdk-container');
+    container.style.display = 'block';
+    container.innerHTML = '';
+
+    const snsWebSdkInstance = snsWebSdk
+      .init(currentAccessToken, () => getNewAccessToken())
+      .withConf({ lang: 'zh' })
+      .withOptions({ addViewportTag: false, adaptIframeHeight: true })
+      .on('idCheck.onStepCompleted', (payload) => {
+        console.log('Step completed:', payload);
+        addWebhookLog('SDK Event: onStepCompleted', payload);
+      })
+      .on('idCheck.onApplicantStatusChanged', (payload) => {
+        console.log('Status changed:', payload);
+        addWebhookLog('SDK Event: onApplicantStatusChanged', payload);
+      })
+      .on('idCheck.onError', (error) => {
+        console.error('SDK Error:', error);
+        addWebhookLog('SDK Error', error);
+      })
+      .build();
+
+    snsWebSdkInstance.launch('#websdk-container');
+  }
+
+  async function getNewAccessToken() {
+    const userId = document.getElementById('userId').value.trim();
+    const levelName = document.getElementById('levelName').value.trim();
+    const data = await apiFetch('/api/sumsub/access-token', 'POST', { userId, levelName });
+    return data.data?.token;
+  }
+
+  // ── 查询申请人 ────────────────────────────
+  async function queryApplicant() {
+    const userId = document.getElementById('query-userId').value.trim();
+    if (!userId) return alert('请输入 userId');
+    try {
+      const data = await apiFetch(`/api/sumsub/applicant?userId=${encodeURIComponent(userId)}`);
+      showResult('applicant-result', data, !data.success);
+      // 自动填入 applicantId
+      if (data.success && data.data?.id) {
+        document.getElementById('applicantId-status').value = data.data.id;
+      }
+    } catch (e) {
+      showResult('applicant-result', { error: e.message }, true);
+    }
+  }
+
+  // ── 查询审核状态 ──────────────────────────
+  async function queryStatus() {
+    const id = document.getElementById('applicantId-status').value.trim();
+    if (!id) return alert('请输入 applicantId');
+    try {
+      const data = await apiFetch(`/api/sumsub/applicant/${id}/status`);
+      showResult('status-result', data, !data.success);
+    } catch (e) {
+      showResult('status-result', { error: e.message }, true);
+    }
+  }
+
+  async function queryReview() {
+    const id = document.getElementById('applicantId-status').value.trim();
+    if (!id) return alert('请输入 applicantId');
+    try {
+      const data = await apiFetch(`/api/sumsub/applicant/${id}/review`);
+      showResult('status-result', data, !data.success);
+    } catch (e) {
+      showResult('status-result', { error: e.message }, true);
+    }
+  }
+
+  // ── Webhook 日志 ──────────────────────────
+  function addWebhookLog(event, payload) {
+    const el = document.getElementById('webhook-log');
+    const time = new Date().toLocaleTimeString();
+    el.innerHTML = `<pre>[${time}] ${event}\n${JSON.stringify(payload, null, 2)}</pre>\n` + el.innerHTML;
+  }
+
+  // 页面加载时自动检测
+  window.onload = checkHealth;
+</script>
+</body>
+</html>

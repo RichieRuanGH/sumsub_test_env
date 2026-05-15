@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Travel Rule 测试</title>
+<script src="https://static.sumsub.com/idensic/static/sns-websdk-builder.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#f0f2f8;min-height:100vh}
+header{background:linear-gradient(135deg,#1a1a2e,#16213e);color:#fff;padding:14px 28px;display:flex;align-items:center;gap:12px}
+header h1{font-size:1.1rem;font-weight:700}
+.bdg{font-size:11px;padding:3px 10px;border-radius:12px;font-weight:600}
+.bdg-sb{background:#e94560}.bdg-out{background:#f59e0b;color:#000}.bdg-in{background:#10b981}
+.hbar{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px}
+.hdot{width:9px;height:9px;border-radius:50%;background:#9ca3af}
+.hdot.ok{background:#10b981}.hdot.er{background:#ef4444}
+
+/* tabs */
+nav{background:#fff;border-bottom:2px solid #e5e7eb;display:flex;padding:0 28px;gap:4px}
+nav button{padding:13px 18px;border:none;background:none;cursor:pointer;font-size:13px;font-weight:500;color:#6b7280;border-bottom:3px solid transparent;margin-bottom:-2px;transition:color .2s,border-color .2s}
+nav button.on{color:#4f6ef7;border-bottom-color:#4f6ef7}
+
+main{max-width:960px;margin:24px auto;padding:0 16px}
+.panel{display:none}.panel.on{display:grid;gap:18px}
+
+/* cards */
+.card{background:#fff;border-radius:12px;padding:22px;box-shadow:0 2px 8px rgba(0,0,0,.07)}
+.ctitle{font-size:.9rem;font-weight:700;color:#1a1a2e;display:flex;align-items:center;gap:8px;margin-bottom:16px}
+.sn{background:#4f6ef7;color:#fff;border-radius:50%;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex-shrink:0}
+
+/* form */
+.row{display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:4px;flex:1;min-width:150px}
+label{font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.4px}
+input,select{padding:8px 11px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;outline:none;width:100%;transition:border .15s}
+input:focus,select:focus{border-color:#4f6ef7}
+
+/* buttons */
+.btn{padding:9px 18px;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;transition:filter .15s}
+.btn:hover{filter:brightness(.92)}.btn:disabled{opacity:.45;cursor:not-allowed}
+.p{background:#4f6ef7;color:#fff}.s{background:#10b981;color:#fff}
+.w{background:#f59e0b;color:#000}.d{background:#ef4444;color:#fff}.g{background:#6b7280;color:#fff}
+
+/* result */
+.res{margin-top:12px;border-radius:9px;padding:12px;font-size:12px;border:1.5px solid;max-height:260px;overflow:auto;display:none}
+.res.show{display:block}
+.res.ok{background:#f0fff4;border-color:#86efac;color:#166534}
+.res.er{background:#fff5f5;border-color:#fca5a5;color:#991b1b}
+.res.info{background:#eff6ff;border-color:#93c5fd;color:#1e40af}
+pre{white-space:pre-wrap;word-break:break-all}
+
+/* sdk */
+.sdkbox{border:2px dashed #c7d2fe;border-radius:10px;margin-top:14px;min-height:400px;background:#fafbff}
+
+/* timeline */
+.tl{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.tli{display:flex;align-items:flex-start;gap:9px;padding:9px;border-radius:8px;background:#f8fafc;border:1px solid #e5e7eb;font-size:13px}
+.dot{width:9px;height:9px;border-radius:50%;flex-shrink:0;margin-top:3px}
+.dot.g{background:#10b981}.dot.r{background:#ef4444}.dot.b{background:#4f6ef7}.dot.y{background:#f59e0b}.dot.x{background:#9ca3af}
+.tltime{font-size:11px;color:#9ca3af;margin-top:2px}
+
+/* info */
+.info{background:#eff6ff;border:1.5px solid #93c5fd;border-radius:9px;padding:12px;font-size:13px;color:#1e3a5f;margin-bottom:14px}
+.info strong{display:block;margin-bottom:3px}
+hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
+
+/* webhook log */
+#wlog{font-family:monospace;font-size:12px;background:#1a1a2e;color:#a5f3fc;border-radius:9px;padding:12px;min-height:120px;max-height:320px;overflow:auto}
+.wle{border-bottom:1px solid #ffffff15;padding:6px 0}.wle:last-child{border:none}
+.wt{color:#fbbf24;margin-right:6px}.wk{color:#86efac;margin-right:6px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>⛓️ Travel Rule SDK 测试面板</h1>
+  <span class="bdg bdg-sb">SANDBOX</span>
+  <div class="hbar">
+    <span class="hdot" id="hdot"></span>
+    <span id="htext">检测中...</span>
+  </div>
+</header>
+
+<nav>
+  <button class="on" onclick="tab('out',this)">🔼 出金 Outbound</button>
+  <button onclick="tab('in',this)">🔽 入金 Inbound</button>
+  <button onclick="tab('query',this)">🔍 查询交易</button>
+  <button onclick="tab('hook',this)">📡 Webhook</button>
+</nav>
+
+<main>
+
+<!-- ══ 出金 ═══════════════════════════════════════════ -->
+<div id="p-out" class="panel on">
+  <div class="info">
+    <strong>📖 出金流程（Originator VASP）</strong>
+    填写发送方和接收方钱包地址，调用 /resources/tr/sdk/init（direction: out），获取 token 后启动 WebSDK，让用户完成 Travel Rule 信息确认。
+  </div>
+
+  <div class="card">
+    <div class="ctitle"><span class="sn">1</span> 填写出金交易参数</div>
+    <div class="row">
+      <div class="col"><label>userId</label><input id="o-uid" value="test_out_001"/></div>
+      <div class="col"><label>levelName（选填）</label><input id="o-lvl" value="travel-rule-sdk"/></div>
+      <div class="col"><label>ttlInSecs</label><input id="o-ttl" value="3600" type="number"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>发送方钱包地址 applicantWalletAddress</label><input id="o-from" placeholder="0x..."/></div>
+      <div class="col" style="flex:2"><label>接收方钱包地址 counterpartyWalletAddress</label><input id="o-to" placeholder="0x..."/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>金额 amount</label><input id="o-amt" value="10" type="number"/></div>
+      <div class="col"><label>币种 currencyCode</label><input id="o-cur" value="ETH"/></div>
+      <div class="col"><label>链 cryptoChain（非原生代币）</label><input id="o-chain" placeholder="如 ERC20"/></div>
+      <div class="col"><label>内部 txnId（选填）</label><input id="o-txnid" placeholder="internalId001"/></div>
+    </div>
+    <hr class="div"/>
+    <div class="row">
+      <button class="btn p" onclick="initOut()">🚀 Step 2：获取 SDK Token</button>
+      <button class="btn s" id="btn-out" onclick="launchSDK('out')" disabled>▶️ Step 3：启动 WebSDK</button>
+    </div>
+    <div class="res" id="o-res"></div>
+  </div>
+
+  <div class="card" id="o-sdk-card" style="display:none">
+    <div class="ctitle"><span class="sn">3</span> WebSDK 验证界面</div>
+    <div class="sdkbox" id="out-sdk"></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle"><span class="sn">4</span> 事件日志</div>
+    <div class="tl" id="o-tl"><div class="tli"><span class="dot x"></span><span style="color:#9ca3af">等待启动...</span></div></div>
+  </div>
+</div>
+
+<!-- ══ 入金 ═══════════════════════════════════════════ -->
+<div id="p-in" class="panel">
+  <div class="info">
+    <strong>📖 入金流程（Beneficiary VASP）</strong>
+    收到对方出金交易后，使用对方提供的 beneficiaryTxnId，调用 /resources/tr/sdk/init 获取 token，启动 WebSDK 让受益方完成信息确认。
+  </div>
+
+  <div class="card">
+    <div class="ctitle"><span class="sn">1</span> 填写入金参数</div>
+    <div class="row">
+      <div class="col"><label>userId（受益方）</label><input id="i-uid" value="test_in_001"/></div>
+      <div class="col"><label>levelName（选填）</label><input id="i-lvl" value="travel-rule-sdk"/></div>
+      <div class="col"><label>ttlInSecs</label><input id="i-ttl" value="3600" type="number"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:3">
+        <label>beneficiaryTxnId（出金方提供的交易 ID）</label>
+        <input id="i-btid" placeholder="从出金方查询结果中复制 txnId"/>
+      </div>
+    </div>
+    <div class="info" style="margin-bottom:0">
+      <strong>💡 如何获取 beneficiaryTxnId？</strong>
+      在「查询交易」标签页输入出金方 userId，从返回的交易列表中复制 txnId，即为入金方的 beneficiaryTxnId。
+    </div>
+    <hr class="div"/>
+    <div class="row">
+      <button class="btn p" onclick="initIn()">🚀 Step 2：获取 SDK Token</button>
+      <button class="btn s" id="btn-in" onclick="launchSDK('in')" disabled>▶️ Step 3：启动 WebSDK</button>
+    </div>
+    <div class="res" id="i-res"></div>
+  </div>
+
+  <div class="card" id="i-sdk-card" style="display:none">
+    <div class="ctitle"><span class="sn">3</span> WebSDK 验证界面</div>
+    <div class="sdkbox" id="in-sdk"></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle"><span class="sn">4</span> 事件日志</div>
+    <div class="tl" id="i-tl"><div class="tli"><span class="dot x"></span><span style="color:#9ca3af">等待启动...</span></div></div>
+  </div>
+</div>
+
+<!-- ══ 查询 ═══════════════════════════════════════════ -->
+<div id="p-query" class="panel">
+  <div class="card">
+    <div class="ctitle">🔍 查询交易列表</div>
+    <div class="row">
+      <div class="col"><label>钱包地址（选填）</label><input id="q-wallet" placeholder="0x..."/></div>
+      <div class="col">
+        <label>方向</label>
+        <select id="q-dir"><option value="">全部</option><option value="out">出金 out</option><option value="in">入金 in</option></select>
+      </div>
+      <div class="col"><label>条数 limit</label><input id="q-lim" value="10" type="number"/></div>
+      <div class="col"><label>偏移 offset</label><input id="q-off" value="0" type="number"/></div>
+    </div>
+    <div class="row"><button class="btn p" onclick="queryList()">查询列表</button></div>
+    <div class="res" id="q-list"></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle">🔎 查询单条交易</div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>txnId</label><input id="q-tid" placeholder="从列表结果中复制 txnId"/></div>
+    </div>
+    <div class="row">
+      <button class="btn p" onclick="queryDetail()">查询详情</button>
+      <button class="btn g" onclick="queryStatus()">查询 TR 状态</button>
+    </div>
+    <div class="res" id="q-detail"></div>
+  </div>
+</div>
+
+<!-- ══ Webhook ════════════════════════════════════════ -->
+<div id="p-hook" class="panel">
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📡 Webhook 实时日志</span>
+      <button class="btn g" onclick="clearLog()" style="padding:5px 12px;font-size:12px">清空</button>
+    </div>
+    <div class="info">
+      <strong>Webhook Target（填入 Sumsub 控制台 → Developer → Webhooks）</strong>
+      <code id="wh-url">（ngrok URL）/api/tr/webhook</code>
+    </div>
+    <div id="wlog"><div style="color:#6b7280;font-size:13px">等待事件推送...</div></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle">📋 Travel Rule Webhook 类型说明</div>
+    <div style="font-size:13px;line-height:2;color:#374151">
+      <div>✅ <strong>applicantKytTxnApproved</strong> — 交易审核通过（GREEN），数据交换完成</div>
+      <div>❌ <strong>applicantKytTxnRejected</strong> — 交易被拒绝（RED），数据交换失败</div>
+      <div>⏸️ <strong>applicantKytOnHold</strong> — 交易挂起，进入人工审核队列</div>
+    </div>
+  </div>
+</div>
+
+</main>
+
+<script>
+// ── 工具 ─────────────────────────────────────────────
+const g = id => document.getElementById(id);
+const v = id => g(id)?.value?.trim() ?? '';
+
+async function api(path, method='GET', body=null) {
+  const opt = { method, headers: { 'Content-Type':'application/json' } };
+  if (body) opt.body = JSON.stringify(body);
+  const r = await fetch(path, opt);
+  return r.json();
+}
+
+function show(id, data, type='ok') {
+  const el = g(id);
+  el.className = `res show ${type}`;
+  el.innerHTML = `<pre>${JSON.stringify(data, null, 2)}</pre>`;
+}
+
+function addEv(tlId, text, color='b') {
+  const c = g(tlId);
+  if (c.children.length === 1 && c.children[0].querySelector('.dot.x')) c.innerHTML = '';
+  const t = new Date().toLocaleTimeString();
+  c.innerHTML += `<div class="tli"><span class="dot ${color}"></span><div><div>${text}</div><div class="tltime">${t}</div></div></div>`;
+  c.scrollTop = c.scrollHeight;
+}
+
+// ── Tabs ─────────────────────────────────────────────
+function tab(name, btn) {
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('on'));
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('on'));
+  g('p-' + name).classList.add('on');
+  btn.classList.add('on');
+}
+
+// ── Health ───────────────────────────────────────────
+async function health() {
+  try {
+    const d = await api('/health');
+    g('hdot').className = `hdot ${d.status==='ok'?'ok':'er'}`;
+    g('htext').textContent = d.status==='ok'
+      ? `服务正常 | Token:${d.config?.tokenConfigured?'✅':'❌'} Secret:${d.config?.secretConfigured?'✅':'❌'}`
+      : '服务异常';
+  } catch { g('hdot').className='hdot er'; g('htext').textContent='无法连接'; }
+}
+
+// ── Token state ───────────────────────────────────────
+const tokens = { out: null, in: null };
+
+// ── 出金 init ─────────────────────────────────────────
+async function initOut() {
+  const body = {
+    userId    : v('o-uid'),
+    ttlInSecs : parseInt(v('o-ttl')) || 3600,
+    applicantWalletAddress    : v('o-from'),
+    counterpartyWalletAddress : v('o-to'),
+    amount      : parseFloat(v('o-amt')) || 0,
+    currencyCode: v('o-cur') || 'ETH',
+  };
+  if (v('o-chain')) body.cryptoChain = v('o-chain');
+  if (v('o-txnid')) body.txnId       = v('o-txnid');
+  if (v('o-lvl'))   body.levelName   = v('o-lvl');
+
+  try {
+    const d = await api('/api/tr/init/out', 'POST', body);
+    show('o-res', d, d.success ? 'ok' : 'er');
+    if (d.success && d.data?.token) {
+      tokens.out = d.data.token;
+      g('btn-out').disabled = false;
+      addEv('o-tl', `✅ Token 获取成功，有效 ${v('o-ttl')}s`, 'g');
+      if (d.data.link) addEv('o-tl', `🔗 WebSDK 链接：${d.data.link}`, 'b');
+    } else {
+      addEv('o-tl', `❌ 失败：${JSON.stringify(d.error)}`, 'r');
+    }
+  } catch(e) { show('o-res', {error:e.message}, 'er'); }
+}
+
+// ── 入金 init ─────────────────────────────────────────
+async function initIn() {
+  const btid = v('i-btid');
+  if (!btid) { alert('请填写 beneficiaryTxnId'); return; }
+
+  const body = {
+    userId           : v('i-uid'),
+    ttlInSecs        : parseInt(v('i-ttl')) || 3600,
+    beneficiaryTxnId : btid,
+  };
+  if (v('i-lvl')) body.levelName = v('i-lvl');
+
+  try {
+    const d = await api('/api/tr/init/in', 'POST', body);
+    show('i-res', d, d.success ? 'ok' : 'er');
+    if (d.success && d.data?.token) {
+      tokens.in = d.data.token;
+      g('btn-in').disabled = false;
+      addEv('i-tl', `✅ Token 获取成功（beneficiaryTxnId: ${btid}）`, 'g');
+    } else {
+      addEv('i-tl', `❌ 失败：${JSON.stringify(d.error)}`, 'r');
+    }
+  } catch(e) { show('i-res', {error:e.message}, 'er'); }
+}
+
+// ── 启动 WebSDK ───────────────────────────────────────
+async function launchSDK(dir) {
+  const token = tokens[dir];
+  if (!token) { alert('请先获取 Token'); return; }
+
+  const sdkCardId  = dir === 'out' ? 'o-sdk-card' : 'i-sdk-card';
+  const containerId = dir === 'out' ? '#out-sdk' : '#in-sdk';
+  const tlId        = dir === 'out' ? 'o-tl' : 'i-tl';
+
+  g(sdkCardId).style.display = 'block';
+  addEv(tlId, '▶️ 正在启动 WebSDK...', 'b');
+
+  const refreshFn = dir === 'out' ? async () => { await initOut(); return tokens.out; }
+                                  : async () => { await initIn();  return tokens.in;  };
+
+  try {
+    window.snsWebSdk
+      .init(token, refreshFn)
+      .withConf({ lang: 'zh' })
+      .withOptions({ addViewportTag: false, adaptIframeHeight: true })
+      .on('idCheck.onStepCompleted', p => {
+        addEv(tlId, `✅ 步骤完成：${p?.idDocType || JSON.stringify(p)}`, 'g');
+        logWebhook('SDK:onStepCompleted', p);
+      })
+      .on('idCheck.onApplicantStatusChanged', p => {
+        const ans = p?.reviewAnswer;
+        addEv(tlId, `🔄 状态变更：${p?.reviewStatus || ans || JSON.stringify(p)}`,
+          ans === 'GREEN' ? 'g' : ans === 'RED' ? 'r' : 'y');
+        logWebhook('SDK:onApplicantStatusChanged', p);
+      })
+      .on('idCheck.onApplicantSubmitted', p => {
+        addEv(tlId, '📤 用户已提交信息', 'g');
+        logWebhook('SDK:onApplicantSubmitted', p);
+      })
+      .on('idCheck.onError', e => {
+        addEv(tlId, `❌ SDK 错误：${JSON.stringify(e)}`, 'r');
+        logWebhook('SDK:Error', e);
+      })
+      .build()
+      .launch(containerId);
+
+    addEv(tlId, '🎉 WebSDK 已启动，等待用户操作', 'b');
+  } catch(e) {
+    addEv(tlId, `❌ WebSDK 启动失败：${e.message}`, 'r');
+  }
+}
+
+// ── 查询 ─────────────────────────────────────────────
+async function queryList() {
+  const wallet = v('q-wallet'), dir = v('q-dir'),
+        lim = v('q-lim')||10, off = v('q-off')||0;
+  let path = `/api/tr/txns?limit=${lim}&offset=${off}`;
+  if (dir)    path += `&direction=${dir}`;
+  if (wallet) path += `&wallet=${encodeURIComponent(wallet)}`;
+  try { show('q-list', await api(path)); }
+  catch(e) { show('q-list', {error:e.message}, 'er'); }
+}
+
+async function queryDetail() {
+  const tid = v('q-tid');
+  if (!tid) { alert('请输入 txnId'); return; }
+  try { show('q-detail', await api(`/api/tr/txns/${encodeURIComponent(tid)}`)); }
+  catch(e) { show('q-detail', {error:e.message}, 'er'); }
+}
+
+async function queryStatus() {
+  const tid = v('q-tid');
+  if (!tid) { alert('请输入 txnId'); return; }
+  try { show('q-detail', await api(`/api/tr/txns/${encodeURIComponent(tid)}/status`)); }
+  catch(e) { show('q-detail', {error:e.message}, 'er'); }
+}
+
+// ── Webhook log ───────────────────────────────────────
+function logWebhook(type, data) {
+  const log = g('wlog');
+  if (log.children[0]?.style?.color) log.innerHTML = '';
+  const t = new Date().toLocaleTimeString();
+  const el = document.createElement('div');
+  el.className = 'wle';
+  el.innerHTML = `<span class="wt">[${t}]</span><span class="wk">${type}</span><pre style="margin-top:4px;color:#e2e8f0">${JSON.stringify(data,null,2)}</pre>`;
+  log.insertBefore(el, log.firstChild);
+}
+
+function clearLog() { g('wlog').innerHTML = '<div style="color:#6b7280;font-size:13px">已清空</div>'; }
+
+// ── 轮询服务端 webhook ────────────────────────────────
+let lastSeen = '';
+async function pollHooks() {
+  try {
+    const d = await api('/api/tr/webhook/recent');
+    if (d.success && d.data?.length) {
+      const newest = d.data[0]?._receivedAt;
+      if (newest && newest !== lastSeen) {
+        d.data.filter(x => x._receivedAt > lastSeen)
+              .forEach(x => logWebhook(x.type || 'webhook', x));
+        lastSeen = newest;
+      }
+    }
+  } catch {}
+}
+
+// ── 尝试从 ngrok 获取公网地址 ────────────────────────
+async function setWebhookUrl() {
+  try {
+    const d = await fetch('http://localhost:4040/api/tunnels').then(r=>r.json());
+    const url = d?.tunnels?.[0]?.public_url;
+    if (url) g('wh-url').textContent = url + '/api/tr/webhook';
+  } catch {
+    g('wh-url').textContent = '（先获取 ngrok URL 后填写）/api/tr/webhook';
+  }
+}
+
+// ── 启动 ─────────────────────────────────────────────
+window.onload = () => {
+  health();
+  setWebhookUrl();
+  setInterval(health, 30000);
+  setInterval(pollHooks, 5000);
+};
+</script>
+</body>
+</html>

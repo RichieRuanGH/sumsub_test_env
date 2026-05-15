@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Sumsub 测试环境</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#f0f2f8;min-height:100vh;display:flex;flex-direction:column}
+
+header{background:linear-gradient(135deg,#1a1a2e,#16213e);color:#fff;padding:40px 32px 32px;text-align:center}
+header h1{font-size:1.6rem;font-weight:700;margin-bottom:8px}
+header p{font-size:14px;color:#94a3b8}
+.bdg{display:inline-block;background:#e94560;color:#fff;font-size:11px;font-weight:700;padding:3px 10px;border-radius:12px;margin-top:10px;letter-spacing:.5px}
+
+main{flex:1;max-width:860px;margin:40px auto;padding:0 20px;width:100%;display:grid;gap:18px}
+
+.card{background:#fff;border-radius:16px;padding:28px;box-shadow:0 2px 12px rgba(0,0,0,.08);display:flex;align-items:center;gap:24px;text-decoration:none;color:inherit;transition:transform .15s,box-shadow .15s;border:2px solid transparent}
+.card:hover{transform:translateY(-3px);box-shadow:0 8px 24px rgba(0,0,0,.12)}
+
+.icon{width:64px;height:64px;border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:28px;flex-shrink:0}
+.icon-tr{background:linear-gradient(135deg,#667eea,#764ba2)}
+.icon-claude{background:linear-gradient(135deg,#f093fb,#f5576c)}
+.icon-codex{background:linear-gradient(135deg,#4facfe,#00f2fe)}
+
+.info{flex:1}
+.info h2{font-size:1.05rem;font-weight:700;color:#1a1a2e;margin-bottom:6px}
+.info p{font-size:13px;color:#6b7280;line-height:1.6}
+.tags{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.tag{font-size:11px;padding:3px 9px;border-radius:8px;font-weight:600}
+.tag-purple{background:#ede9fe;color:#6d28d9}
+.tag-pink{background:#fce7f3;color:#be185d}
+.tag-blue{background:#dbeafe;color:#1d4ed8}
+.tag-green{background:#d1fae5;color:#065f46}
+.tag-orange{background:#ffedd5;color:#c2410c}
+
+.arrow{color:#cbd5e1;font-size:20px;flex-shrink:0}
+.card:hover .arrow{color:#4f6ef7}
+
+.card-tr{border-color:#e0e7ff}.card-tr:hover{border-color:#667eea}
+.card-claude{border-color:#fce7f3}.card-claude:hover{border-color:#f5576c}
+.card-codex{border-color:#dbeafe}.card-codex:hover{border-color:#4facfe}
+
+footer{text-align:center;padding:24px;font-size:12px;color:#94a3b8}
+
+/* health bar */
+.health{background:#fff;border-radius:10px;padding:12px 20px;display:flex;align-items:center;gap:10px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.06);margin-bottom:4px}
+.hdot{width:9px;height:9px;border-radius:50%;background:#9ca3af;flex-shrink:0}
+.hdot.ok{background:#10b981}.hdot.er{background:#ef4444}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🔐 Sumsub 本地测试环境</h1>
+  <p>选择下方页面开始测试 Sumsub API、WebSDK 和 Travel Rule</p>
+  <span class="bdg">SANDBOX MODE</span>
+</header>
+
+<main>
+
+  <!-- 健康状态 -->
+  <div class="health">
+    <span class="hdot" id="hdot"></span>
+    <span id="htext">检测后端服务...</span>
+    <button onclick="checkHealth()" style="margin-left:auto;padding:5px 12px;border:1px solid #e5e7eb;border-radius:7px;background:#fff;cursor:pointer;font-size:12px;color:#6b7280">刷新</button>
+  </div>
+
+  <!-- Travel Rule -->
+  <a href="/travel-rule.html" class="card card-tr">
+    <div class="icon icon-tr">⛓️</div>
+    <div class="info">
+      <h2>Travel Rule SDK 测试</h2>
+      <p>测试 Travel Rule 出金和入金完整流程，包含 /resources/tr/sdk/init 接口调用、WebSDK 启动、交易查询和 Webhook 接收。</p>
+      <div class="tags">
+        <span class="tag tag-purple">出金 Outbound</span>
+        <span class="tag tag-purple">入金 Inbound</span>
+        <span class="tag tag-purple">交易查询</span>
+        <span class="tag tag-purple">Webhook</span>
+      </div>
+    </div>
+    <span class="arrow">›</span>
+  </a>
+
+  <!-- Claude -->
+  <a href="/index_claude.html" class="card card-claude">
+    <div class="icon icon-claude">🤖</div>
+    <div class="info">
+      <h2>Sumsub API 测试（Claude 生成）</h2>
+      <p>测试 Sumsub 核心 API，包含 AccessToken 获取、WebSDK 身份验证流程、申请人查询和审核结果查询。</p>
+      <div class="tags">
+        <span class="tag tag-pink">AccessToken</span>
+        <span class="tag tag-pink">WebSDK KYC</span>
+        <span class="tag tag-pink">申请人查询</span>
+        <span class="tag tag-pink">审核结果</span>
+      </div>
+    </div>
+    <span class="arrow">›</span>
+  </a>
+
+  <!-- Codex -->
+  <a href="/index_codex.html" class="card card-codex">
+    <div class="icon icon-codex">⚡</div>
+    <div class="info">
+      <h2>Sumsub API 测试（Codex 生成）</h2>
+      <p>由 OpenAI Codex 生成的测试页面，用于对比不同 AI 生成代码的实现方式和测试覆盖范围。</p>
+      <div class="tags">
+        <span class="tag tag-blue">Codex</span>
+        <span class="tag tag-blue">对比测试</span>
+      </div>
+    </div>
+    <span class="arrow">›</span>
+  </a>
+
+</main>
+
+<footer>Sumsub 本地测试环境 · Sandbox Only · 请勿用于生产数据</footer>
+
+<script>
+async function checkHealth() {
+  try {
+    const d = await fetch('/health').then(r => r.json());
+    const ok = d.status === 'ok';
+    document.getElementById('hdot').className = `hdot ${ok ? 'ok' : 'er'}`;
+    document.getElementById('htext').textContent = ok
+      ? `后端服务正常 · Token ${d.config?.tokenConfigured ? '✅' : '❌'} · Secret ${d.config?.secretConfigured ? '✅' : '❌'} · ${new Date().toLocaleTimeString()}`
+      : '后端服务异常';
+  } catch {
+    document.getElementById('hdot').className = 'hdot er';
+    document.getElementById('htext').textContent = '无法连接后端服务，请确认 Docker 容器正在运行';
+  }
+}
+window.onload = checkHealth;
+</script>
+</body>
+</html>

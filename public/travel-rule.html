@@ -439,7 +439,7 @@ async function pollHooks() {
 async function setWebhookUrl() {
   try {
     const d = await fetch('http://localhost:4040/api/tunnels').then(r=>r.json());
-    const url = d?.tunnels?.[0]?.public_url;
+    const url = d?.Tunnels?.[0]?.PublicUrl;
     if (url) g('wh-url').textContent = url + '/api/tr/webhook';
   } catch {
     g('wh-url').textContent = '（先获取 ngrok URL 后填写）/api/tr/webhook';

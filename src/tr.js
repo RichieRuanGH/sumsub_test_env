@@ -147,20 +147,43 @@ router.get('/txns/:txnId/status', wrap(async req => {
 // ════════════════════════════════════════════════════════
 const webhookStore = [];
 
-router.post('/webhook', express.raw({ type: '*/*' }), (req, res) => {
+router.post('/webhook', (req, res) => {
   try {
+    let rawBody;
+
+    // 兼容两种情况：Buffer 或已解析的 Object
+    if (Buffer.isBuffer(req.body)) {
+      rawBody = req.body;
+    } else if (typeof req.body === 'string') {
+      rawBody = Buffer.from(req.body);
+    } else {
+      rawBody = Buffer.from(JSON.stringify(req.body));
+    }
+
     const sig    = req.headers['x-payload-digest'];
     const secret = process.env.WEBHOOK_SECRET;
+
     if (secret && sig) {
-      const expected = crypto.createHmac('sha1', secret).update(req.body).digest('hex');
-      if (expected !== sig) return res.status(403).json({ error: 'Invalid signature' });
+      const expected = crypto.createHmac('sha1', secret)
+                             .update(rawBody)
+                             .digest('hex');
+      if (expected !== sig) {
+        console.warn('[TR Webhook] 签名验证失败');
+        return res.status(403).json({ error: 'Invalid signature' });
+      }
     }
-    const payload = JSON.parse(req.body.toString());
+
+    const payload = typeof req.body === 'object'
+      ? req.body
+      : JSON.parse(rawBody.toString());
+
     webhookStore.unshift({ ...payload, _receivedAt: new Date().toISOString() });
     if (webhookStore.length > 50) webhookStore.pop();
+
     console.log('[TR Webhook]', payload.type, payload.kytTxnId || '');
     res.json({ success: true });
   } catch (e) {
+    console.error('[TR Webhook] Error:', e.message);
     res.status(500).json({ error: e.message });
   }
 });

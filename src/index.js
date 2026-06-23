@@ -14,12 +14,14 @@ const SUMSUB_APP_TOKEN = process.env.SUMSUB_APP_TOKEN;
 const SUMSUB_SECRET_KEY = process.env.SUMSUB_SECRET_KEY;
 const SUMSUB_API_URL = process.env.SUMSUB_API_URL || 'https://api.sumsub.com';
 
-app.use(express.json());
+
+app.use('/api/tr/webhook', express.raw({ type: '*/*' })); // ← 先注册 raw
+app.use(express.json());                                   // ← 再注册 json
+app.use(express.static('public'));
 app.use(cors());
 app.use(morgan('dev'));
-app.use(express.static('public'));
 const trRouter = require('./tr');   // 设置新的router
-app.use('/api/tr', trRouter);  
+app.use('/api/tr', trRouter);
 
 // ─────────────────────────────────────────
 // 签名函数（严格按官方规范）

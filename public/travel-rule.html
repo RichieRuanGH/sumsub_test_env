@@ -436,13 +436,26 @@ async function pollHooks() {
 }
 
 // ── 尝试从 ngrok 获取公网地址 ────────────────────────
+// async function setWebhookUrl() {
+//   try {
+//     const d = await fetch('http://localhost:4040/api/tunnels').then(r=>r.json());
+//     const url = d?.Tunnels?.[0]?.PublicUrl;
+//     if (url) g('wh-url').textContent = url + '/api/tr/webhook';
+//   } catch {
+//     g('wh-url').textContent = '（先获取 ngrok URL 后填写）/api/tr/webhook';
+//   }
+// }
+
 async function setWebhookUrl() {
   try {
-    const d = await fetch('http://localhost:4040/api/tunnels').then(r=>r.json());
-    const url = d?.Tunnels?.[0]?.PublicUrl;
-    if (url) g('wh-url').textContent = url + '/api/tr/webhook';
+    const d = await fetch('/api/ngrok-url').then(r => r.json());
+    if (d.success && d.url) {
+      g('wh-url').textContent = d.url + '/api/tr/webhook';
+    } else {
+      g('wh-url').textContent = '（ngrok 未启动）/api/tr/webhook';
+    }
   } catch {
-    g('wh-url').textContent = '（先获取 ngrok URL 后填写）/api/tr/webhook';
+    g('wh-url').textContent = '（获取失败）/api/tr/webhook';
   }
 }
 

@@ -15,8 +15,17 @@ const SUMSUB_SECRET_KEY = process.env.SUMSUB_SECRET_KEY;
 const SUMSUB_API_URL = process.env.SUMSUB_API_URL || 'https://api.sumsub.com';
 
 
-app.use('/api/tr/webhook', express.raw({ type: '*/*' })); // ← 先注册 raw
-app.use(express.json());                                   // ← 再注册 json
+//app.use('/api/tr/webhook', express.raw({ type: '*/*' })); // ← 先注册 raw
+//app.use(express.json());      
+app.use((req, res, next) => {
+  if (req.path === '/api/tr/webhook') return next();
+  express.json()(req, res, next);
+});                             // ← 再注册 json
+
+app.use('/api/fireblocks/webhook', express.raw({ type: '*/*' }));
+
+const fireblocksRouter = require('./fireblocks');
+app.use('/api/fireblocks', fireblocksRouter);
 app.use(express.static('public'));
 app.use(cors());
 app.use(morgan('dev'));
@@ -175,6 +184,20 @@ app.post('/webhooks/sumsub', express.raw({ type: '*/*' }), (req, res) => {
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ─────────────────────────────────────────
+// 6. 本地获取 ngrok的 URL接口
+// ─────────────────────────────────────────
+
+app.get('/api/ngrok-url', async (req, res) => {
+  try {
+    const response = await axios.get('http://ngrok:4040/api/tunnels');
+    const url = response.data?.tunnels?.[0]?.public_url || null;
+    res.json({ success: true, url });
+  } catch (e) {
+    res.json({ success: false, url: null, error: e.message });
   }
 });
 

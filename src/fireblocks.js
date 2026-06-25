@@ -1,70 +1,45 @@
 /**
  * Fireblocks Webhook 处理程序
- * 路由前缀：/api/fireblocks
- * 挂载方式（index.js）：
- *   const fireblocksRouter = require('./fireblocks');
- *   app.use('/api/fireblocks', fireblocksRouter);
+ * 路由前缀：/api/fireblocks（挂载于 index.js）
+ *
+ * 只处理 TRANSACTION_CREATED 事件：
+ *   分支1 — 钱包地址已有 TR case → 取 applicant 信息直接提交 Travel Rule
+ *   分支2 — 无已有 case → 创建 applicant → 生成 WebSDK Token → 发邮件
+ *
+ * 所有配置从 config.js 读取，业务逻辑从 tr.js 的 service 层调用。
  */
 
 const express    = require('express');
 const crypto     = require('crypto');
-const axios      = require('axios');
 const nodemailer = require('nodemailer');
+const config     = require('./config');
+const trService  = require('./tr').service;
 
 const router = express.Router();
 
-// ── 环境变量 ──────────────────────────────────────────
-const SUMSUB_API_URL = process.env.SUMSUB_API_URL  || 'https://api.sumsub.com';
-const SUMSUB_TOKEN   = process.env.SUMSUB_APP_TOKEN;
-const SUMSUB_SECRET  = process.env.SUMSUB_SECRET_KEY;
-const APP_BASE_URL   = process.env.APP_BASE_URL     || 'http://localhost:3000';
-const TR_LEVEL_NAME  = process.env.TR_LEVEL_NAME    || 'travel-rule-sdk';
-
-// Fireblocks Sandbox 公钥（生产环境替换为 Production 公钥）
-const FIREBLOCKS_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw+fZuC+0vDYTf8fYnCN6
-71iHg98lPHBmafmqZqb+TUexn9sH6qNIBZ5SgYFxFK6dYXIuJ5uoORzihREvZVZP
-8DphdeKOMUrMr6b+Cchb2qS8qz8WS7xtyLU9GnBn6M5mWfjkjQr1jbilH15Zvcpz
-ECC8aPUAy2EbHpnr10if2IHkIAWLYD+0khpCjpWtsfuX+LxqzlqQVW9xc6z7tshK
-eCSEa6Oh8+ia7Zlu0b+2xmy2Arb6xGl+s+Rnof4lsq9tZS6f03huc+XVTmd6H2We
-WxFMfGyDCX2akEg2aAvx7231/6S0vBFGiX0C+3GbXlieHDplLGoODHUt5hxbPJnK
-IwIDAQAB
------END PUBLIC KEY-----`;
-
 // ════════════════════════════════════════════════════════
-// 邮件服务（nodemailer + Mailtrap）
-// 生产环境只需修改此处的 transporter 配置
+// 邮件服务
 // ════════════════════════════════════════════════════════
-let _transporter;
-
-function getMailTransporter() {
-  if (!_transporter) {
-    _transporter = nodemailer.createTransport({
-      host : process.env.MAILTRAP_HOST || 'sandbox.smtp.mailtrap.io',
-      port : parseInt(process.env.MAILTRAP_PORT) || 2525,
-      auth : {
-        user: process.env.MAILTRAP_USER,
-        pass: process.env.MAILTRAP_PASS,
-      },
+let _mailer;
+function getMailer() {
+  if (!_mailer) {
+    _mailer = nodemailer.createTransport({
+      host: config.mail.host,
+      port: config.mail.port,
+      auth: { user: config.mail.user, pass: config.mail.pass },
     });
   }
-  return _transporter;
+  return _mailer;
 }
 
-// ── 邮件模版 ──────────────────────────────────────────
-function buildEmailTemplate({ direction, toName, sdkUrl, amount, currencyCode, fromWallet, toWallet, txnId }) {
-  const isOut    = direction === 'out';
-  const dirLabel = isOut ? '出金' : '入金';
+function buildEmailHtml({ dirLabel, isOut, sdkUrl, amount, currencyCode, fromWallet, toWallet, txnId, toName }) {
   const color    = isOut ? '#f59e0b' : '#10b981';
   const headerBg = isOut
     ? 'linear-gradient(135deg,#1a1a2e,#16213e)'
     : 'linear-gradient(135deg,#10b981,#059669)';
   const btnColor = isOut ? '#4f6ef7' : '#10b981';
 
-  const subject = `【Travel Rule】请完成${dirLabel}交易信息确认`;
-
-  const html = `
-<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="zh">
 <head><meta charset="UTF-8"/></head>
 <body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
@@ -72,22 +47,15 @@ function buildEmailTemplate({ direction, toName, sdkUrl, amount, currencyCode, f
 <tr><td align="center" style="padding:32px 16px">
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
-
-  <!-- Header -->
   <tr><td style="background:${headerBg};padding:28px 32px">
     <h1 style="margin:0;color:#fff;font-size:1.15rem">⛓️ Travel Rule ${dirLabel}确认</h1>
     <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">请在链接过期前完成信息确认</p>
   </td></tr>
-
-  <!-- Body -->
   <tr><td style="padding:32px">
     <p style="color:#374151;font-size:15px;margin:0 0 12px">您好${toName ? `，${toName}` : ''}，</p>
     <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
-      我们检测到您有一笔 <strong>${dirLabel}</strong> 交易，根据 Travel Rule 合规要求，
-      需要您完成交易双方信息确认。
+      我们检测到您有一笔 <strong>${dirLabel}</strong> 交易，根据 Travel Rule 合规要求，需要您完成信息确认。
     </p>
-
-    <!-- 交易信息表格 -->
     <table width="100%" cellpadding="0" cellspacing="0"
       style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">
       <tr style="background:#f8fafc">
@@ -114,8 +82,6 @@ function buildEmailTemplate({ direction, toName, sdkUrl, amount, currencyCode, f
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb">${txnId}</td>
       </tr>` : ''}
     </table>
-
-    <!-- CTA 按钮 -->
     <table width="100%" cellpadding="0" cellspacing="0">
       <tr><td align="center" style="padding-bottom:24px">
         <a href="${sdkUrl}"
@@ -125,278 +91,141 @@ function buildEmailTemplate({ direction, toName, sdkUrl, amount, currencyCode, f
         </a>
       </td></tr>
     </table>
-
     <p style="color:#9ca3af;font-size:12px;text-align:center;margin:0">
-      此链接将在 <strong>1 小时</strong>后过期 · 如有疑问请联系客服
+      此链接将在 <strong>${Math.round(config.sumsub.sdkTtlSecs / 3600)} 小时</strong>后过期 · 如有疑问请联系客服
     </p>
   </td></tr>
-
-  <!-- Footer -->
   <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
-    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">
-      此邮件由系统自动发送，请勿直接回复
-    </p>
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">此邮件由系统自动发送，请勿直接回复</p>
   </td></tr>
-
 </table>
 </td></tr>
 </table>
 </body>
 </html>`;
-
-  const text = [
-    `您好${toName ? `，${toName}` : ''}，`,
-    ``,
-    `请点击以下链接完成 Travel Rule ${dirLabel}信息确认：`,
-    sdkUrl,
-    ``,
-    `交易信息：`,
-    `金额：${amount} ${currencyCode}`,
-    `方向：${dirLabel}`,
-    `发送钱包：${fromWallet || '-'}`,
-    `接收钱包：${toWallet || '-'}`,
-    txnId ? `交易 ID：${txnId}` : '',
-    ``,
-    `此链接将在 1 小时后过期。`,
-  ].filter(Boolean).join('\n');
-
-  return { subject, html, text };
 }
 
-// ── 发送邮件 ──────────────────────────────────────────
-async function sendEmail({ toEmail, toName, direction, sdkToken, txnInfo }) {
-  if (!process.env.MAILTRAP_USER || !process.env.MAILTRAP_PASS) {
-    console.warn('[FB Email] Mailtrap 未配置，跳过发送');
+async function sendTREmail({ toEmail, toName, sdkToken, txnInfo }) {
+  if (!config.mail.user || !config.mail.pass) {
+    console.warn('[FB] 邮件未配置，跳过发送');
     return null;
   }
 
-  const sdkUrl = `${APP_BASE_URL}/travel-rule.html?token=${encodeURIComponent(sdkToken)}&direction=${direction}`;
+  const isOut    = txnInfo.direction === 'out';
+  const dirLabel = isOut ? '出金' : '入金';
+  const sdkUrl   = `${config.app.baseUrl}/travel-rule.html`
+                 + `?token=${encodeURIComponent(sdkToken)}&direction=${txnInfo.direction}`;
 
-  const { subject, html, text } = buildEmailTemplate({
-    direction,
-    toName,
+  const html = buildEmailHtml({
+    dirLabel,
+    isOut,
     sdkUrl,
+    toName,
     amount      : txnInfo.amount,
-    currencyCode: txnInfo.currencyCode || txnInfo.assetId,
-    fromWallet  : txnInfo.applicantWalletAddress,
-    toWallet    : txnInfo.counterpartyWalletAddress,
+    currencyCode: txnInfo.currencyCode,
+    fromWallet  : txnInfo.fromWallet,
+    toWallet    : txnInfo.toWallet,
     txnId       : txnInfo.txnId,
   });
 
-  const transport = getMailTransporter();
-  const info = await transport.sendMail({
-    from   : `"${process.env.EMAIL_FROM_NAME || 'Travel Rule System'}" <${process.env.EMAIL_FROM_ADDRESS || 'noreply@example.com'}>`,
+  const text = [
+    `您好${toName ? `，${toName}` : ''}，`,
+    '',
+    `请点击以下链接完成 Travel Rule ${dirLabel}信息确认：`,
+    sdkUrl,
+    '',
+    `金额：${txnInfo.amount} ${txnInfo.currencyCode}  |  方向：${dirLabel}`,
+    `发送钱包：${txnInfo.fromWallet || '-'}`,
+    `接收钱包：${txnInfo.toWallet || '-'}`,
+    txnInfo.txnId ? `交易 ID：${txnInfo.txnId}` : '',
+  ].filter(Boolean).join('\n');
+
+  const info = await getMailer().sendMail({
+    from   : `"${config.mail.fromName}" <${config.mail.fromAddress}>`,
     to     : toName ? `"${toName}" <${toEmail}>` : toEmail,
-    subject,
+    subject: `【Travel Rule】请完成${dirLabel}交易信息确认`,
     html,
     text,
   });
 
-  console.log(`[FB Email] 发送成功 → ${toEmail} | messageId: ${info.messageId}`);
+  console.log(`[FB] 邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
   return info;
 }
 
 // ════════════════════════════════════════════════════════
-// Sumsub 工具函数
+// 从 Fireblocks webhook payload 提取标准化交易信息
 // ════════════════════════════════════════════════════════
-function sumsubSign(method, path, bodyStr = '') {
-  const ts   = Math.floor(Date.now() / 1000).toString();
-  const hmac = crypto.createHmac('sha256', SUMSUB_SECRET);
-  hmac.update(ts + method.toUpperCase() + path + bodyStr);
+function extractTxnInfo(data) {
   return {
-    'X-App-Token'     : SUMSUB_TOKEN,
-    'X-App-Access-Ts' : ts,
-    'X-App-Access-Sig': hmac.digest('hex'),
-    'Accept'          : 'application/json',
-    'Content-Type'    : 'application/json',
+    txnId       : data.id,
+    fromWallet  : data.sourceAddress      || data.source?.walletId,
+    toWallet    : data.destinationAddress || data.destination?.walletId,
+    amount      : parseFloat(data.amount) || 0,
+    currencyCode: data.assetId            || 'ETH',
+    cryptoChain : data.cryptoChain        || data.assetId || 'ETH',
+    direction   : 'out',
+    userId      : data.source?.id         || `fb_${data.id}`,
+    userEmail   : data.source?.customerRefId || config.mail.defaultNotifyEmail,
+    userName    : data.source?.name,
   };
 }
 
-async function sumsubGet(path) {
-  const r = await axios.get(SUMSUB_API_URL + path, { headers: sumsubSign('GET', path) });
-  return r.data;
-}
-
-async function sumsubPost(path, body = {}) {
-  const bodyStr = JSON.stringify(body);
-  const r = await axios.post(SUMSUB_API_URL + path, bodyStr, { headers: sumsubSign('POST', path, bodyStr) });
-  return r.data;
-}
-
-// ── Sumsub: 查找已有 TR Case ──────────────────────────
-async function findExistingTRCase(walletAddress) {
-  try {
-    const path = `/resources/kyt/txns?applicantWalletAddress=${encodeURIComponent(walletAddress)}&limit=5`;
-    const data = await sumsubGet(path);
-    const txns = data?.list || data?.items || [];
-    if (txns.length > 0) {
-      console.log(`[FB] 找到已有 TR case: ${txns[0].id}`);
-      return txns[0];
-    }
-    return null;
-  } catch (e) {
-    console.log(`[FB] 未找到已有 TR case: ${e.message}`);
-    return null;
-  }
-}
-
-// ── Sumsub: 查找或创建 Applicant ─────────────────────
-async function getOrCreateApplicant(userId) {
-  try {
-    const existing = await sumsubGet(
-      `/resources/applicants/-;externalUserId=${encodeURIComponent(userId)}/one`
-    );
-    console.log(`[FB] Applicant 已存在: ${existing.id}`);
-    return { created: false, applicant: existing };
-  } catch (e) {
-    if (e?.response?.status !== 404) throw e;
-  }
-  const created = await sumsubPost(
-    `/resources/applicants?levelName=${encodeURIComponent(TR_LEVEL_NAME)}`,
-    { externalUserId: userId }
-  );
-  console.log(`[FB] Applicant 创建成功: ${created.id}`);
-  return { created: true, applicant: created };
-}
-
-// ── Sumsub: 创建 TR SDK Token ─────────────────────────
-async function createTRSDKToken(userId, txnInfo, ttlInSecs = 3600) {
-  return sumsubPost('/resources/tr/sdk/init', {
-    userId, ttlInSecs, txnInfo, levelName: TR_LEVEL_NAME,
-  });
-}
-
 // ════════════════════════════════════════════════════════
-// 业务处理：出金
+// 核心业务：处理 TRANSACTION_CREATED
 // ════════════════════════════════════════════════════════
-async function handleOutboundTransaction(txn) {
-  const { id: fbTxnId, source, destination, amount, assetId,
-          sourceAddress, destinationAddress, cryptoChain } = txn;
-
-  console.log(`[FB] 处理出金交易: ${fbTxnId}`);
-
-  const userId     = source?.id       || `fb_${fbTxnId}_out`;
-  const toEmail    = source?.customerRefId || process.env.DEFAULT_NOTIFY_EMAIL;
-  const walletFrom = sourceAddress    || source?.walletId;
-  const walletTo   = destinationAddress || destination?.walletId;
-
-  if (!walletFrom || !walletTo) {
-    console.warn('[FB] 缺少钱包地址，跳过处理');
-    return { action: 'skipped', reason: 'missing_wallet' };
+async function handleTransactionCreated(data) {
+  if (data.operation !== 'TRANSFER') {
+    console.log(`[FB] 非 TRANSFER 操作 (${data.operation})，跳过`);
+    return { action: 'skipped', reason: 'non_transfer' };
   }
 
-  // 1. 检查已有 TR case
-  const existingCase = await findExistingTRCase(walletFrom);
-  if (existingCase) {
-    console.log(`[FB] 使用已有 case: ${existingCase.id}`);
-    return { action: 'existing_case', caseId: existingCase.id, txnId: fbTxnId };
+  const txnInfo = extractTxnInfo(data);
+  console.log(`[FB] TRANSACTION_CREATED | txnId=${txnInfo.txnId} | from=${txnInfo.fromWallet} | to=${txnInfo.toWallet}`);
+
+  if (!txnInfo.fromWallet || !txnInfo.toWallet) {
+    console.warn('[FB] 缺少钱包地址，跳过');
+    return { action: 'skipped', reason: 'missing_wallets' };
   }
 
-  // 2. 确保 Applicant 存在
-  await getOrCreateApplicant(userId);
+  // ── 分支1：已有 TR case ──────────────────────────────
+  const existing = await trService.findExistingCase(txnInfo.fromWallet);
+  if (existing.found) {
+    console.log(`[FB] 分支1：已有 case (txnId=${existing.txnId})，直接提交 TR`);
+    const applicant = await trService.getApplicant(existing.applicantId);
+    const result    = await trService.submitTravelRuleDirect(existing.applicantId, txnInfo);
+    console.log(`[FB] 分支1 完成：applicantId=${applicant.id}`);
+    return { action: 'direct_submit', applicantId: applicant.id, existingTxnId: existing.txnId, result };
+  }
 
-  // 3. 构造 txnInfo
-  const txnInfo = {
-    applicantWalletAddress    : walletFrom,
-    counterpartyWalletAddress : walletTo,
-    amount                    : parseFloat(amount) || 0,
-    currencyCode              : assetId      || 'ETH',
-    cryptoChain               : cryptoChain  || assetId || 'ETH',
-    direction                 : 'out',
-    txnId                     : fbTxnId,
-  };
+  // ── 分支2：无已有 case ───────────────────────────────
+  console.log(`[FB] 分支2：无已有 case，创建 applicant 并生成 WebSDK`);
+  const { applicant } = await trService.getOrCreateApplicant(txnInfo.userId);
+  const tokenData     = await trService.initWebSDKToken(txnInfo.userId, txnInfo);
 
-  // 4. 创建 TR SDK Token
-  const tokenData = await createTRSDKToken(userId, txnInfo);
-  console.log(`[FB] TR Token 创建成功`);
-
-  // 5. 发送邮件
-  if (toEmail) {
-    await sendEmail({
-      toEmail,
-      toName   : source?.name || userId,
-      direction: 'out',
-      sdkToken : tokenData.token,
+  if (txnInfo.userEmail) {
+    await sendTREmail({
+      toEmail : txnInfo.userEmail,
+      toName  : txnInfo.userName,
+      sdkToken: tokenData.token,
       txnInfo,
     });
-  }
-
-  return { action: 'sdk_created', txnId: fbTxnId, emailSent: !!toEmail };
-}
-
-// ════════════════════════════════════════════════════════
-// 业务处理：入金
-// ════════════════════════════════════════════════════════
-async function handleInboundTransaction(txn) {
-  const { id: fbTxnId, source, destination, amount, assetId,
-          sourceAddress, destinationAddress } = txn;
-
-  console.log(`[FB] 处理入金交易: ${fbTxnId}`);
-
-  const userId   = destination?.id  || `fb_${fbTxnId}_in`;
-  const toEmail  = destination?.customerRefId || process.env.DEFAULT_NOTIFY_EMAIL;
-  const walletTo = destinationAddress || destination?.walletId;
-
-  if (!walletTo) {
-    console.warn('[FB] 缺少接收方钱包地址，跳过处理');
-    return { action: 'skipped', reason: 'missing_wallet' };
-  }
-
-  // 1. 查找出金方已有 TR case（作为 beneficiaryTxnId）
-  const existingCase = await findExistingTRCase(walletTo);
-
-  let txnInfo;
-  if (existingCase) {
-    console.log(`[FB] 找到出金方 TR case，作为 beneficiary 提交`);
-    txnInfo = { beneficiaryTxnId: existingCase.id };
   } else {
-    console.log(`[FB] 未找到出金方 case，创建新入金 TR case`);
-    await getOrCreateApplicant(userId);
-    txnInfo = {
-      applicantWalletAddress    : walletTo,
-      counterpartyWalletAddress : sourceAddress || source?.walletId || 'unknown',
-      amount                    : parseFloat(amount) || 0,
-      currencyCode              : assetId || 'ETH',
-      cryptoChain               : txn.cryptoChain || assetId || 'ETH',
-      direction                 : 'in',
-      txnId                     : fbTxnId,
-    };
+    console.warn('[FB] 分支2：无目标邮箱，跳过发送');
   }
 
-  // 2. 创建 TR SDK Token
-  const tokenData = await createTRSDKToken(userId, txnInfo);
-  console.log(`[FB] TR Token 创建成功`);
-
-  // 3. 发送邮件
-  if (toEmail) {
-    await sendEmail({
-      toEmail,
-      toName   : destination?.name || userId,
-      direction: 'in',
-      sdkToken : tokenData.token,
-      txnInfo  : {
-        ...txnInfo,
-        amount,
-        currencyCode              : assetId,
-        applicantWalletAddress    : walletTo,
-        counterpartyWalletAddress : sourceAddress || source?.walletId,
-      },
-    });
-  }
-
-  return { action: existingCase ? 'beneficiary_sdk_created' : 'inbound_sdk_created',
-           txnId: fbTxnId, emailSent: !!toEmail };
+  console.log(`[FB] 分支2 完成：applicantId=${applicant.id}, emailSent=${!!txnInfo.userEmail}`);
+  return { action: 'websdk_created', applicantId: applicant.id, emailSent: !!txnInfo.userEmail };
 }
 
 // ════════════════════════════════════════════════════════
-// Fireblocks 签名验证
+// Fireblocks Webhook 签名验证（RSA-SHA512）
 // ════════════════════════════════════════════════════════
-function verifyFireblocksSignature(rawBody, signature) {
+function verifyFireblocksSignature(rawBodyStr, signature) {
   try {
     const verifier = crypto.createVerify('RSA-SHA512');
-    verifier.write(rawBody);
+    verifier.write(rawBodyStr);
     verifier.end();
-    return verifier.verify(FIREBLOCKS_PUBLIC_KEY, signature, 'base64');
+    return verifier.verify(config.fireblocks.publicKey, signature, 'base64');
   } catch (e) {
     console.error('[FB] 签名验证异常:', e.message);
     return false;
@@ -407,7 +236,7 @@ function verifyFireblocksSignature(rawBody, signature) {
 // 路由：POST /api/fireblocks/webhook
 // ════════════════════════════════════════════════════════
 router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
-  // 立即返回 200，防止 Fireblocks 重试
+  // 立即返回 200，防止 Fireblocks 超时重试
   res.json({ success: true, received: true });
 
   try {
@@ -416,7 +245,7 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
 
     if (signature) {
       if (!verifyFireblocksSignature(rawBody.toString(), signature)) {
-        console.warn('[FB] 签名验证失败，忽略');
+        console.warn('[FB] 签名无效，忽略本次请求');
         return;
       }
       console.log('[FB] 签名验证通过 ✅');
@@ -425,68 +254,40 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     }
 
     const { type, data } = JSON.parse(rawBody.toString());
-    console.log(`[FB] 事件: ${type} | id: ${data?.id || '-'}`);
+    console.log(`[FB] 收到事件: ${type} | id=${data?.id || '-'}`);
 
-    switch (type) {
-      case 'TRANSACTION_CREATED':
-        if (data?.operation === 'TRANSFER') await handleOutboundTransaction(data);
-        break;
-      case 'TRANSACTION_STATUS_UPDATED':
-        if (data?.status === 'COMPLETED' && data?.direction === 'INCOMING')
-          await handleInboundTransaction(data);
-        break;
-      default:
-        console.log(`[FB] 忽略事件: ${type}`);
+    if (type === 'TRANSACTION_CREATED') {
+      await handleTransactionCreated(data);
     }
+    // 其他事件类型（状态更新等）不做处理
   } catch (e) {
-    console.error('[FB] Webhook 异常:', e.message);
+    console.error('[FB] Webhook 处理异常:', e.message);
   }
 });
 
 // ════════════════════════════════════════════════════════
-// 路由：测试接口（开发调试用）
+// 路由：测试接口（开发调试）
 // ════════════════════════════════════════════════════════
 router.post('/test/outbound', async (req, res) => {
   try {
-    const result = await handleOutboundTransaction({
+    const mockData = {
       id                : req.body.txnId       || `test_out_${Date.now()}`,
-      source            : { id: req.body.userId || 'test_sender_001',
-                            customerRefId: req.body.email,
-                            name: req.body.name },
+      operation         : 'TRANSFER',
+      source            : {
+        id           : req.body.userId || 'test_sender_001',
+        customerRefId: req.body.email,
+        name         : req.body.name,
+      },
       destination       : { id: 'test_receiver_001' },
       sourceAddress     : req.body.fromWallet  || '0xSenderWallet',
       destinationAddress: req.body.toWallet    || '0xReceiverWallet',
       amount            : req.body.amount      || '10',
       assetId           : req.body.asset       || 'ETH',
       cryptoChain       : req.body.cryptoChain || req.body.asset || 'ETH',
-      operation         : 'TRANSFER',
-    });
-    res.json({ success: true, result });
+    };
+    res.json({ success: true, result: await handleTransactionCreated(mockData) });
   } catch (e) {
-    console.error('[FB Test Out]', e.message);
-    res.status(500).json({ success: false, error: e?.response?.data || e.message });
-  }
-});
-
-router.post('/test/inbound', async (req, res) => {
-  try {
-    const result = await handleInboundTransaction({
-      id                : req.body.txnId       || `test_in_${Date.now()}`,
-      source            : { id: 'test_sender_001' },
-      destination       : { id: req.body.userId || 'test_receiver_001',
-                            customerRefId: req.body.email,
-                            name: req.body.name },
-      sourceAddress     : req.body.fromWallet  || '0xSenderWallet',
-      destinationAddress: req.body.toWallet    || '0xReceiverWallet',
-      amount            : req.body.amount      || '10',
-      assetId           : req.body.asset       || 'ETH',
-      cryptoChain       : req.body.cryptoChain || req.body.asset || 'ETH',
-      status            : 'COMPLETED',
-      direction         : 'INCOMING',
-    });
-    res.json({ success: true, result });
-  } catch (e) {
-    console.error('[FB Test In]', e.message);
+    console.error('[FB Test]', e.message);
     res.status(500).json({ success: false, error: e?.response?.data || e.message });
   }
 });

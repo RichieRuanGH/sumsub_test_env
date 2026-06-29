@@ -87,6 +87,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   <button onclick="tab('in',this)">🔽 入金 Inbound</button>
   <button onclick="tab('query',this)">🔍 查询交易</button>
   <button onclick="tab('hook',this)">📡 Webhook</button>
+  <button onclick="tab('fbhook',this)">🔔 FB Webhook</button>
 </nav>
 
 <main>
@@ -114,6 +115,10 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div class="col"><label>币种 currencyCode</label><input id="o-cur" value="ETH"/></div>
       <div class="col"><label>链 cryptoChain（非原生代币）</label><input id="o-chain" placeholder="如 ERC20"/></div>
       <div class="col"><label>内部 txnId（选填）</label><input id="o-txnid" placeholder="internalId001"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>客户邮箱（选填，获取 Token 后自动发送 SDK 链接）</label><input id="o-email" type="email" placeholder="customer@example.com"/></div>
+      <div class="col"><label>客户姓名（选填）</label><input id="o-name" placeholder="张三"/></div>
     </div>
     <hr class="div"/>
     <div class="row">
@@ -231,6 +236,76 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   </div>
 </div>
 
+<!-- ══ FB Webhook ══════════════════════════════════════ -->
+<div id="p-fbhook" class="panel">
+
+  <!-- 测试方式1：CLI -->
+  <div class="card">
+    <div class="ctitle">💻 测试方式1 — Command Line 模拟交易</div>
+    <div class="info">
+      <strong>前提：服务器已启动（npm start）</strong><br/>
+      在终端运行以下命令，无需真实 Fireblocks，直接模拟出金交易并触发 Travel Rule 流程。
+    </div>
+    <div style="background:#1a1a2e;border-radius:10px;padding:16px;font-family:monospace;font-size:13px;color:#a5f3fc;margin-bottom:14px">
+      <div style="color:#fbbf24;margin-bottom:8px"># 分支2（新钱包 → 生成 WebSDK + 发邮件）</div>
+      <div>node scripts/test-mock-tr.js --email=you@example.com</div>
+      <div style="margin-top:10px;color:#fbbf24"># 分支1（已有 case → 直接提交 TR，结果可在 Sumsub 后台查看）</div>
+      <div>node scripts/test-mock-tr.js --branch1 --email=you@example.com</div>
+      <div style="margin-top:10px;color:#fbbf24"># 或用 npm 快捷命令</div>
+      <div>npm run test:mock:branch1</div>
+    </div>
+    <div class="info" style="margin-bottom:0">
+      <strong>📖 执行结果说明</strong><br/>
+      · <strong>分支1</strong>：终端输出 Sumsub KYT 记录链接，可在 <a href="https://cockpit.sumsub.com/checkus#/kyt" target="_blank" style="color:#4f6ef7">Sumsub 后台 → KYT</a> 查看直接提交的 Travel Rule。<br/>
+      · <strong>分支2</strong>：终端输出 redirectUrl，浏览器打开后表单已预填；邮件发至指定邮箱。
+    </div>
+  </div>
+
+  <!-- 测试方式2：真实 Fireblocks Webhook 监听 -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>🔔 测试方式2 — 真实 Fireblocks Webhook 实时监听</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span style="font-size:11px;color:#9ca3af" id="fb-poll-status">轮询中...</span>
+        <button class="btn g" onclick="clearFbLog()" style="padding:5px 12px;font-size:12px">清空</button>
+      </div>
+    </div>
+    <div class="info">
+      <strong>📋 操作步骤</strong><br/>
+      1. 确保 ngrok 已启动并将 Fireblocks Webhook 指向本服务<br/>
+      2. 在 Fireblocks 控制台创建真实出金交易<br/>
+      3. 事件推送后点击「<strong>加载到出金表单 →</strong>」<br/>
+      4. 在出金表单中修改邮箱等信息，点击「获取 SDK Token」完成流程
+    </div>
+    <div id="fb-events">
+      <div style="color:#9ca3af;font-size:13px;padding:12px 4px">等待 Fireblocks 事件推送（每 3 秒自动刷新）...</div>
+    </div>
+  </div>
+
+  <!-- 页面内手动触发测试（辅助方式2的表单预填） -->
+  <div class="card">
+    <div class="ctitle">⚡ 页面内模拟触发（可编辑后直接加载到表单）</div>
+    <div style="font-size:13px;color:#6b7280;margin-bottom:14px">填写参数后点击按钮，系统执行分支判断，结果会出现在上方事件列表中，点击「加载到出金表单」可在出金页编辑邮箱后发送。</div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>发送方钱包（留空→随机新钱包，触发分支2）</label><input id="fb-from" placeholder="0x...（已有 KYT 记录的钱包触发分支1）"/></div>
+      <div class="col" style="flex:2"><label>接收方钱包</label><input id="fb-to" placeholder="0xCounterparty...（留空随机）"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>金额</label><input id="fb-amt" value="1.0"/></div>
+      <div class="col"><label>币种</label><input id="fb-asset" value="ETH"/></div>
+      <div class="col"><label>userId</label><input id="fb-uid" placeholder="test_user_001"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>邮箱（发送 SDK 链接）</label><input id="fb-email" type="email" placeholder="customer@example.com"/></div>
+      <div class="col"><label>姓名</label><input id="fb-name" placeholder="张三"/></div>
+    </div>
+    <div class="row">
+      <button class="btn p" onclick="sendMockTxn()">🚀 模拟出金交易</button>
+    </div>
+    <div class="res" id="fb-res"></div>
+  </div>
+</div>
+
 </main>
 
 <script>
@@ -294,6 +369,8 @@ async function initOut() {
   if (v('o-chain')) body.cryptoChain = v('o-chain');
   if (v('o-txnid')) body.txnId       = v('o-txnid');
   if (v('o-lvl'))   body.levelName   = v('o-lvl');
+  if (v('o-email')) body.email       = v('o-email');
+  if (v('o-name'))  body.name        = v('o-name');
 
   try {
     const d = await api('/api/tr/init/out', 'POST', body);
@@ -302,6 +379,7 @@ async function initOut() {
       tokens.out = d.data.token;
       g('btn-out').disabled = false;
       addEv('o-tl', `✅ Token 获取成功，有效 ${v('o-ttl')}s`, 'g');
+      if (d.data._emailSent) addEv('o-tl', `📧 SDK 链接已自动发送至 ${v('o-email')}`, 'g');
       if (d.data.link) addEv('o-tl', `🔗 WebSDK 链接：${d.data.link}`, 'b');
     } else {
       addEv('o-tl', `❌ 失败：${JSON.stringify(d.error)}`, 'r');
@@ -459,12 +537,160 @@ async function setWebhookUrl() {
   }
 }
 
+// ── Fireblocks Webhook 轮询 ───────────────────────────
+let _fbEvents = [];
+let fbLastSeen = '';
+
+async function pollFbWebhooks() {
+  try {
+    const d = await api('/api/fireblocks/webhook/recent');
+    if (!d.success) return;
+    const newest = d.data?.[0]?._receivedAt || '';
+    g('fb-poll-status').textContent = `已刷新 ${new Date().toLocaleTimeString()}`;
+    if (newest === fbLastSeen) return;
+    fbLastSeen = newest;
+    _fbEvents  = d.data || [];
+    renderFbEvents(_fbEvents);
+  } catch {}
+}
+
+function renderFbEvents(events) {
+  const el = g('fb-events');
+  if (!events.length) return;
+  el.innerHTML = events.map((ev, i) => {
+    const ti  = ev.txnInfo || {};
+    const isB1 = ev.action === 'direct_submit';
+    const badgeStyle = isB1
+      ? 'background:#dcfce7;color:#166534'
+      : 'background:#fef3c7;color:#92400e';
+    const badge = isB1 ? '✅ 分支1 直接提交' : '📩 分支2 WebSDK';
+    return `
+    <div style="border:1.5px solid #e5e7eb;border-radius:10px;padding:16px;margin-bottom:12px;background:#fafbff">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <div>
+          <span style="font-size:12px;background:#e0e7ff;color:#3730a3;padding:2px 8px;border-radius:10px;font-weight:600">TRANSACTION_CREATED</span>
+          <span style="font-size:11px;color:#9ca3af;margin-left:8px">${new Date(ev._receivedAt).toLocaleString()}</span>
+        </div>
+        <span style="font-size:11px;padding:3px 10px;border-radius:10px;font-weight:600;${badgeStyle}">${badge}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;margin-bottom:12px">
+        <div><span style="color:#6b7280">txnId:</span> <code>${ti.txnId || '-'}</code></div>
+        <div><span style="color:#6b7280">金额:</span> <strong>${ti.amount} ${ti.currencyCode}</strong></div>
+        <div style="grid-column:1/-1"><span style="color:#6b7280">发送方:</span> <code style="word-break:break-all">${ti.fromWallet || '-'}</code></div>
+        <div style="grid-column:1/-1"><span style="color:#6b7280">接收方:</span> <code style="word-break:break-all">${ti.toWallet || '-'}</code></div>
+        <div><span style="color:#6b7280">userId:</span> ${ti.userId || '-'}</div>
+        <div><span style="color:#6b7280">邮箱:</span> ${ti.userEmail || '-'}</div>
+      </div>
+      <button class="btn p" style="font-size:12px;padding:6px 14px" onclick="loadFbEventToForm(${i})">
+        📋 加载到出金表单 →
+      </button>
+    </div>`;
+  }).join('');
+}
+
+function loadFbEventToForm(idx) {
+  const ev = _fbEvents[idx];
+  if (!ev) return;
+  const ti = ev.txnInfo || {};
+
+  tab('out', document.querySelector('nav button'));
+
+  const map = {
+    'o-uid'  : ti.userId,
+    'o-from' : ti.fromWallet,
+    'o-to'   : ti.toWallet,
+    'o-amt'  : ti.amount,
+    'o-cur'  : ti.currencyCode,
+    'o-txnid': ti.txnId,
+    'o-email': ti.userEmail,
+    'o-name' : ti.userName,
+  };
+  for (const [id, val] of Object.entries(map)) {
+    if (val != null) g(id).value = val;
+  }
+  addEv('o-tl', `📋 已从 Fireblocks Webhook 加载交易数据 (txnId: ${ti.txnId || '?'})，可修改邮箱后获取 Token`, 'b');
+}
+
+function clearFbLog() {
+  _fbEvents  = [];
+  fbLastSeen = '';
+  g('fb-events').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px 4px">已清空，等待新事件...</div>';
+}
+
+async function sendMockTxn() {
+  const body = {
+    fromWallet: v('fb-from') || `0xMockNew_${Date.now()}`,
+    toWallet  : v('fb-to')   || `0xCounterparty_${Date.now().toString().slice(-6)}`,
+    amount    : v('fb-amt')  || '1.0',
+    asset     : v('fb-asset') || 'ETH',
+  };
+  if (v('fb-uid'))   body.userId = v('fb-uid');
+  if (v('fb-email')) body.email  = v('fb-email');
+  if (v('fb-name'))  body.name   = v('fb-name');
+
+  show('fb-res', { status: '处理中...' }, 'info');
+  try {
+    const d = await api('/api/fireblocks/test/outbound', 'POST', body);
+    show('fb-res', d, d.success ? 'ok' : 'er');
+    if (d.success) {
+      if (d.redirectUrl) {
+        const el = g('fb-res');
+        el.innerHTML += `<div style="margin-top:8px">🌐 <a href="${d.redirectUrl}" target="_blank" style="color:#4f6ef7;font-weight:600">在出金表单中预览（新标签）→</a></div>`;
+      }
+      await pollFbWebhooks();  // 立刻刷新事件列表
+    }
+  } catch(e) { show('fb-res', { error: e.message }, 'er'); }
+}
+
+// ── URL 参数读取（从 test/outbound 跳转或邮件链接）──────
+function readUrlParams() {
+  const sp  = new URLSearchParams(location.search);
+  const dir = sp.get('direction') || 'out';
+  const tok = sp.get('token');
+
+  if (dir === 'in') {
+    tab('in', document.querySelectorAll('nav button')[1]);
+    if (tok) {
+      tokens.in = tok;
+      g('btn-in').disabled = false;
+      addEv('i-tl', '🔗 从邮件链接打开，Token 已就绪，可直接启动 WebSDK', 'g');
+    }
+    return;
+  }
+
+  // direction === 'out'（默认）
+  const fieldMap = {
+    userId    : 'o-uid',
+    fromWallet: 'o-from',
+    toWallet  : 'o-to',
+    amount    : 'o-amt',
+    currency  : 'o-cur',
+    txnId     : 'o-txnid',
+    email     : 'o-email',
+    name      : 'o-name',
+  };
+  let filled = false;
+  for (const [param, inputId] of Object.entries(fieldMap)) {
+    const val = sp.get(param);
+    if (val) { g(inputId).value = val; filled = true; }
+  }
+  if (filled) addEv('o-tl', '📋 已从交易参数自动填写表单', 'b');
+  if (tok) {
+    tokens.out = tok;
+    g('btn-out').disabled = false;
+    addEv('o-tl', '🔗 从邮件链接打开，Token 已就绪，可直接启动 WebSDK', 'g');
+  }
+}
+
 // ── 启动 ─────────────────────────────────────────────
 window.onload = () => {
+  readUrlParams();
   health();
   setWebhookUrl();
-  setInterval(health, 30000);
-  setInterval(pollHooks, 5000);
+  pollFbWebhooks();
+  setInterval(health,         30000);
+  setInterval(pollHooks,       5000);
+  setInterval(pollFbWebhooks,  3000);
 };
 </script>
 </body>

@@ -7,7 +7,10 @@
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
     "test": "jest",
-    "lint": "eslint src/"
+    "lint": "eslint src/",
+    "test:mock": "node scripts/test-mock-tr.js",
+    "test:mock:email": "node scripts/test-mock-tr.js --email=$DEFAULT_NOTIFY_EMAIL",
+    "test:mock:branch1": "node scripts/test-mock-tr.js --branch1 --email=$DEFAULT_NOTIFY_EMAIL"
   },
   "dependencies": {
     "express": "^4.18.2",

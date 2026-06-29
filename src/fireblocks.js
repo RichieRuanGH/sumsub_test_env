@@ -17,6 +17,9 @@ const trService  = require('./tr').service;
 
 const router = express.Router();
 
+// 最近 20 条 TRANSACTION_CREATED 事件（供前端页面展示）
+const fbWebhookStore = [];
+
 // ════════════════════════════════════════════════════════
 // 邮件服务
 // ════════════════════════════════════════════════════════
@@ -257,7 +260,16 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     console.log(`[FB] 收到事件: ${type} | id=${data?.id || '-'}`);
 
     if (type === 'TRANSACTION_CREATED') {
-      await handleTransactionCreated(data);
+      const result = await handleTransactionCreated(data);
+      if (result.action !== 'skipped') {
+        fbWebhookStore.unshift({
+          _receivedAt : new Date().toISOString(),
+          txnInfo     : extractTxnInfo(data),
+          action      : result.action,
+          applicantId : result.applicantId,
+        });
+        if (fbWebhookStore.length > 20) fbWebhookStore.pop();
+      }
     }
     // 其他事件类型（状态更新等）不做处理
   } catch (e) {
@@ -285,11 +297,43 @@ router.post('/test/outbound', async (req, res) => {
       assetId           : req.body.asset       || 'ETH',
       cryptoChain       : req.body.cryptoChain || req.body.asset || 'ETH',
     };
-    res.json({ success: true, result: await handleTransactionCreated(mockData) });
+
+    // 目标1：构建 travel-rule.html 预填 URL，方便直接跳转
+    const params = new URLSearchParams({
+      userId    : mockData.source.id,
+      fromWallet: mockData.sourceAddress,
+      toWallet  : mockData.destinationAddress,
+      amount    : mockData.amount,
+      currency  : mockData.assetId,
+      txnId     : mockData.id,
+      direction : 'out',
+    });
+    if (req.body.email) params.set('email', req.body.email);
+    if (req.body.name)  params.set('name',  req.body.name);
+    const redirectUrl = `${config.app.baseUrl}/travel-rule.html?${params.toString()}`;
+
+    const result = await handleTransactionCreated(mockData);
+
+    if (result.action !== 'skipped') {
+      fbWebhookStore.unshift({
+        _receivedAt : new Date().toISOString(),
+        txnInfo     : extractTxnInfo(mockData),
+        action      : result.action,
+        applicantId : result.applicantId,
+      });
+      if (fbWebhookStore.length > 20) fbWebhookStore.pop();
+    }
+
+    res.json({ success: true, result, redirectUrl });
   } catch (e) {
     console.error('[FB Test]', e.message);
     res.status(500).json({ success: false, error: e?.response?.data || e.message });
   }
+});
+
+// GET /api/fireblocks/webhook/recent — 供前端轮询展示最近事件
+router.get('/webhook/recent', (req, res) => {
+  res.json({ success: true, data: fbWebhookStore.slice(0, 20) });
 });
 
 module.exports = router;

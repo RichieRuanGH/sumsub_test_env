@@ -2,13 +2,14 @@
  * Travel Rule 模块
  *
  * 导出两部分：
- *   module.exports        → Express router，挂载到 /api/tr
+ *   module.exports.router，挂载到 /api/tr
  *   module.exports.service → 供 fireblocks.js 调用的业务函数集合
  */
-const express = require('express');
-const crypto  = require('crypto');
-const axios   = require('axios');
-const config  = require('./config');
+const express    = require('express');
+const crypto     = require('crypto');
+const axios      = require('axios');
+const nodemailer = require('nodemailer');
+const config     = require('./config');
 
 const router = express.Router();
 
@@ -39,6 +40,47 @@ async function sumsubPost(path, body = {}) {
   const bodyStr = JSON.stringify(body);
   const res = await axios.post(apiUrl + path, bodyStr, { headers: sign('POST', path, bodyStr) });
   return res.data;
+}
+
+// ════════════════════════════════════════════════════════
+// 邮件发送（WebSDK 链接通知）
+// ════════════════════════════════════════════════════════
+let _mailer;
+function getMailer() {
+  if (!_mailer) {
+    _mailer = nodemailer.createTransport({
+      host: config.mail.host,
+      port: config.mail.port,
+      auth: { user: config.mail.user, pass: config.mail.pass },
+    });
+  }
+  return _mailer;
+}
+
+async function sendSDKEmail({ toEmail, toName, sdkToken, amount, currencyCode }) {
+  if (!config.mail.user || !config.mail.pass) {
+    console.warn('[TR] 邮件未配置，跳过发送');
+    return null;
+  }
+  const sdkUrl = `${config.app.baseUrl}/travel-rule.html`
+               + `?token=${encodeURIComponent(sdkToken)}&direction=out`;
+  const greeting = toName ? `您好，${toName}，` : '您好，';
+  const info = await getMailer().sendMail({
+    from   : `"${config.mail.fromName}" <${config.mail.fromAddress}>`,
+    to     : toName ? `"${toName}" <${toEmail}>` : toEmail,
+    subject: '【Travel Rule】请完成出金交易信息确认',
+    text   : [
+      greeting,
+      '',
+      '请点击以下链接完成 Travel Rule 出金信息确认：',
+      sdkUrl,
+      '',
+      `金额：${amount} ${currencyCode}`,
+      `链接将在 ${Math.round(config.sumsub.sdkTtlSecs / 3600)} 小时后过期。`,
+    ].join('\n'),
+  });
+  console.log(`[TR] 邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
+  return { messageId: info.messageId, sdkUrl };
 }
 
 // ════════════════════════════════════════════════════════
@@ -173,6 +215,7 @@ router.post('/init/out', wrap(async req => {
     userId, levelName, ttlInSecs,
     txnId, applicantWalletAddress, counterpartyWalletAddress,
     amount, currencyCode, cryptoChain,
+    email, name,
   } = req.body;
 
   if (!userId)                    throw new Error('userId is required');
@@ -180,6 +223,9 @@ router.post('/init/out', wrap(async req => {
   if (!counterpartyWalletAddress) throw new Error('counterpartyWalletAddress is required');
   if (!amount)                    throw new Error('amount is required');
   if (!currencyCode)              throw new Error('currencyCode is required');
+
+  // 目标2：确保 applicant 存在，不存在则自动创建
+  await getOrCreateApplicant(userId);
 
   const txnInfo = {
     applicantWalletAddress,
@@ -193,10 +239,25 @@ router.post('/init/out', wrap(async req => {
   const body = {
     userId,
     ttlInSecs : ttlInSecs || sdkTtlSecs,
+    levelName : levelName || trLevelName,
     txnInfo,
-    ...(levelName ? { levelName } : {}),
   };
-  return sumsubPost('/resources/tr/sdk/init', body);
+  const result = await sumsubPost('/resources/tr/sdk/init', body);
+
+  // 目标3：成功获取 token 后自动发邮件
+  if (result.token && email) {
+    const sent = await sendSDKEmail({
+      toEmail     : email,
+      toName      : name || '',
+      sdkToken    : result.token,
+      amount      : parseFloat(amount),
+      currencyCode,
+    });
+    result._emailSent = !!sent;
+    if (sent) result._sdkUrl = sent.sdkUrl;
+  }
+
+  return result;
 }));
 
 // POST /api/tr/init/in — 入金 SDK Token（手动测试用）

@@ -11,10 +11,9 @@ const PORT = config.app.port;
 // ── 中间件 ────────────────────────────────────────────────
 // /api/tr/webhook 和 /api/fireblocks/webhook 需要 raw body，其余用 JSON
 app.use((req, res, next) => {
-  if (req.path === '/api/tr/webhook') return next();
+  if (req.path.startsWith('/api/tr/webhook') || req.path.startsWith('/api/fireblocks/webhook')) return next();
   express.json()(req, res, next);
 });
-app.use('/api/fireblocks/webhook', express.raw({ type: '*/*' }));
 
 app.use(express.static('public'));
 app.use(cors());

@@ -11,10 +11,17 @@ body{font-family:system-ui,sans-serif;background:#f0f2f8;min-height:100vh}
 header{background:linear-gradient(135deg,#1a1a2e,#16213e);color:#fff;padding:14px 28px;display:flex;align-items:center;gap:12px}
 header h1{font-size:1.1rem;font-weight:700}
 .bdg{font-size:11px;padding:3px 10px;border-radius:12px;font-weight:600}
-.bdg-sb{background:#e94560}.bdg-out{background:#f59e0b;color:#000}.bdg-in{background:#10b981}
+.bdg-sb{background:#e94560}.bdg-prod{background:#ef4444}.bdg-out{background:#f59e0b;color:#000}.bdg-in{background:#10b981}
 .hbar{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px}
 .hdot{width:9px;height:9px;border-radius:50%;background:#9ca3af}
 .hdot.ok{background:#10b981}.hdot.er{background:#ef4444}
+
+/* env bar */
+#env-bar{background:#fff;border-bottom:1px solid #e5e7eb;padding:9px 28px;display:flex;align-items:center;gap:14px;font-size:13px}
+.env-pill{padding:5px 12px;border-radius:14px;border:1.5px solid #e5e7eb;background:#fff;font-size:12px;font-weight:600;cursor:pointer;color:#6b7280}
+.env-pill.active.sandbox{border-color:#10b981;background:#f0fff4;color:#166534}
+.env-pill.active.production{border-color:#ef4444;background:#fff0f0;color:#991b1b}
+#prod-warning-bar{color:#991b1b;font-weight:700;background:#fef2f2;padding:4px 10px;border-radius:8px;border:1px solid #fca5a5}
 
 /* tabs */
 nav{background:#fff;border-bottom:2px solid #e5e7eb;display:flex;padding:0 28px;gap:4px}
@@ -75,12 +82,20 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
 
 <header>
   <h1>⛓️ Travel Rule SDK 测试面板</h1>
-  <span class="bdg bdg-sb">SANDBOX</span>
+  <span class="bdg bdg-sb" id="env-badge">SANDBOX</span>
   <div class="hbar">
+    <a href="/test-cases.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🧪 测试用例</a>
+    <a href="/api-tester.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🔧 API Tester</a>
     <span class="hdot" id="hdot"></span>
     <span id="htext">检测中...</span>
   </div>
 </header>
+
+<div id="env-bar">
+  <span style="font-weight:700;color:#6b7280">🌐 运行环境:</span>
+  <div id="env-options-bar" style="display:flex;gap:8px"></div>
+  <span id="prod-warning-bar" style="display:none">⚠️ 正在操作 Production 生产环境，将产生真实记录</span>
+</div>
 
 <nav>
   <button class="on" onclick="tab('out',this)">🔼 出金 Outbound</button>
@@ -103,7 +118,8 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="ctitle"><span class="sn">1</span> 填写出金交易参数</div>
     <div class="row">
       <div class="col"><label>userId</label><input id="o-uid" value="test_out_001"/></div>
-      <div class="col"><label>levelName（选填）</label><input id="o-lvl" value="travel-rule-sdk"/></div>
+      <div class="col"><label>levelName</label><select id="o-lvl-select" onchange="onLevelChange('o')"></select></div>
+      <div class="col" id="o-lvl-custom-col" style="display:none"><label>自定义 Level</label><input id="o-lvl-custom" placeholder="my-level"/></div>
       <div class="col"><label>ttlInSecs</label><input id="o-ttl" value="3600" type="number"/></div>
     </div>
     <div class="row">
@@ -150,7 +166,8 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="ctitle"><span class="sn">1</span> 填写入金参数</div>
     <div class="row">
       <div class="col"><label>userId（受益方）</label><input id="i-uid" value="test_in_001"/></div>
-      <div class="col"><label>levelName（选填）</label><input id="i-lvl" value="travel-rule-sdk"/></div>
+      <div class="col"><label>levelName</label><select id="i-lvl-select" onchange="onLevelChange('i')"></select></div>
+      <div class="col" id="i-lvl-custom-col" style="display:none"><label>自定义 Level</label><input id="i-lvl-custom" placeholder="my-level"/></div>
       <div class="col"><label>ttlInSecs</label><input id="i-ttl" value="3600" type="number"/></div>
     </div>
     <div class="row">
@@ -216,8 +233,11 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
 <div id="p-hook" class="panel">
   <div class="card">
     <div class="ctitle" style="justify-content:space-between">
-      <span>📡 Webhook 实时日志</span>
-      <button class="btn g" onclick="clearLog()" style="padding:5px 12px;font-size:12px">清空</button>
+      <span>📡 Webhook 日志</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn p" onclick="pollHooks()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+        <button class="btn g" onclick="clearLog()" style="padding:5px 12px;font-size:12px">清空</button>
+      </div>
     </div>
     <div class="info">
       <strong>Webhook Target（填入 Sumsub 控制台 → Developer → Webhooks）</strong>
@@ -239,71 +259,86 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
 <!-- ══ FB Webhook ══════════════════════════════════════ -->
 <div id="p-fbhook" class="panel">
 
-  <!-- 测试方式1：CLI -->
+  <!-- Webhook URL 配置 -->
   <div class="card">
-    <div class="ctitle">💻 测试方式1 — Command Line 模拟交易</div>
+    <div class="ctitle">🔗 Fireblocks Webhook 配置</div>
     <div class="info">
-      <strong>前提：服务器已启动（npm start）</strong><br/>
-      在终端运行以下命令，无需真实 Fireblocks，直接模拟出金交易并触发 Travel Rule 流程。
+      <strong>在 Fireblocks Console 配置以下地址</strong>
+      Settings → Webhooks → Add Webhook → 勾选 TRANSACTION_CREATED 事件
     </div>
-    <div style="background:#1a1a2e;border-radius:10px;padding:16px;font-family:monospace;font-size:13px;color:#a5f3fc;margin-bottom:14px">
-      <div style="color:#fbbf24;margin-bottom:8px"># 分支2（新钱包 → 生成 WebSDK + 发邮件）</div>
-      <div>node scripts/test-mock-tr.js --email=you@example.com</div>
-      <div style="margin-top:10px;color:#fbbf24"># 分支1（已有 case → 直接提交 TR，结果可在 Sumsub 后台查看）</div>
-      <div>node scripts/test-mock-tr.js --branch1 --email=you@example.com</div>
-      <div style="margin-top:10px;color:#fbbf24"># 或用 npm 快捷命令</div>
-      <div>npm run test:mock:branch1</div>
-    </div>
-    <div class="info" style="margin-bottom:0">
-      <strong>📖 执行结果说明</strong><br/>
-      · <strong>分支1</strong>：终端输出 Sumsub KYT 记录链接，可在 <a href="https://cockpit.sumsub.com/checkus#/kyt" target="_blank" style="color:#4f6ef7">Sumsub 后台 → KYT</a> 查看直接提交的 Travel Rule。<br/>
-      · <strong>分支2</strong>：终端输出 redirectUrl，浏览器打开后表单已预填；邮件发至指定邮箱。
+    <div style="background:#1a1a2e;border-radius:8px;padding:12px 16px;display:flex;align-items:center;gap:12px">
+      <span id="fb-webhook-url" style="font-family:monospace;font-size:13px;color:#a5f3fc;flex:1;word-break:break-all">获取中...</span>
+      <button class="btn g" id="fb-copy-btn" onclick="copyFbWebhookUrl()" style="padding:5px 12px;font-size:12px;flex-shrink:0">📋 复制</button>
     </div>
   </div>
 
-  <!-- 测试方式2：真实 Fireblocks Webhook 监听 -->
+  <!-- 实时事件列表 -->
   <div class="card">
     <div class="ctitle" style="justify-content:space-between">
-      <span>🔔 测试方式2 — 真实 Fireblocks Webhook 实时监听</span>
+      <span>📡 实时事件（真实 &amp; 模拟）</span>
       <div style="display:flex;gap:8px;align-items:center">
-        <span style="font-size:11px;color:#9ca3af" id="fb-poll-status">轮询中...</span>
-        <button class="btn g" onclick="clearFbLog()" style="padding:5px 12px;font-size:12px">清空</button>
+        <span id="fb-poll-status" style="font-size:11px;color:#9ca3af"></span>
+        <button class="btn p" onclick="pollFbWebhooks()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+        <button class="btn g" onclick="clearFbLog()" style="padding:5px 12px;font-size:12px">🗑️ 清空</button>
       </div>
     </div>
-    <div class="info">
-      <strong>📋 操作步骤</strong><br/>
-      1. 确保 ngrok 已启动并将 Fireblocks Webhook 指向本服务<br/>
-      2. 在 Fireblocks 控制台创建真实出金交易<br/>
-      3. 事件推送后点击「<strong>加载到出金表单 →</strong>」<br/>
-      4. 在出金表单中修改邮箱等信息，点击「获取 SDK Token」完成流程
-    </div>
     <div id="fb-events">
-      <div style="color:#9ca3af;font-size:13px;padding:12px 4px">等待 Fireblocks 事件推送（每 3 秒自动刷新）...</div>
+      <div style="color:#9ca3af;font-size:13px;padding:20px;text-align:center">尚无事件，请在下方触发交易或等待真实 Webhook 推送...</div>
     </div>
   </div>
 
-  <!-- 页面内手动触发测试（辅助方式2的表单预填） -->
+  <!-- 模拟出金 -->
   <div class="card">
-    <div class="ctitle">⚡ 页面内模拟触发（可编辑后直接加载到表单）</div>
-    <div style="font-size:13px;color:#6b7280;margin-bottom:14px">填写参数后点击按钮，系统执行分支判断，结果会出现在上方事件列表中，点击「加载到出金表单」可在出金页编辑邮箱后发送。</div>
+    <div class="ctitle">🔼 模拟出金交易（Outbound）</div>
+    <div class="info">
+      <strong>分支判断逻辑：</strong>若发送方钱包在 Sumsub 已有 TR 记录（分支1）→ 直接提交；否则（分支2）→ 创建 applicant、生成 WebSDK、<strong>自动发送邮件</strong>。
+    </div>
     <div class="row">
-      <div class="col" style="flex:2"><label>发送方钱包（留空→随机新钱包，触发分支2）</label><input id="fb-from" placeholder="0x...（已有 KYT 记录的钱包触发分支1）"/></div>
+      <div class="col" style="flex:2"><label>发送方钱包（留空 → 随机新钱包，触发分支2）</label><input id="fb-from" placeholder="0x...（已有 KYT 记录的钱包触发分支1）"/></div>
       <div class="col" style="flex:2"><label>接收方钱包</label><input id="fb-to" placeholder="0xCounterparty...（留空随机）"/></div>
     </div>
     <div class="row">
       <div class="col"><label>金额</label><input id="fb-amt" value="1.0"/></div>
       <div class="col"><label>币种</label><input id="fb-asset" value="ETH"/></div>
-      <div class="col"><label>userId</label><input id="fb-uid" placeholder="test_user_001"/></div>
     </div>
     <div class="row">
-      <div class="col" style="flex:2"><label>邮箱（发送 SDK 链接）</label><input id="fb-email" type="email" placeholder="customer@example.com"/></div>
+      <div class="col" style="flex:2"><label>邮箱（接收 SDK 链接邮件）</label><input id="fb-email" type="email" placeholder="customer@example.com"/></div>
       <div class="col"><label>姓名</label><input id="fb-name" placeholder="张三"/></div>
     </div>
     <div class="row">
-      <button class="btn p" onclick="sendMockTxn()">🚀 模拟出金交易</button>
+      <button class="btn p" onclick="sendMockTxn('out')">🚀 发送模拟出金事件</button>
     </div>
-    <div class="res" id="fb-res"></div>
+    <div class="res" id="fb-res-out"></div>
   </div>
+
+  <!-- 模拟入金 -->
+  <div class="card">
+    <div class="ctitle">🔽 模拟入金交易（Inbound）</div>
+    <div class="info">
+      <strong>入金处理逻辑（After Deposit）：</strong>
+      检测到我方钱包为接收方时，系统将执行三步操作：
+      ① 查重——按 txnId + 收款钱包查询 Sumsub 是否已有入金 TR 记录；
+      ② 提交——若无记录，调用 <code>POST /resources/kyt/txns</code> 创建 <code>type=travelRule</code>、<code>direction=in</code> 的事后核查交换，由 Sumsub 自动联系发送方 VASP 补交数据；
+      ③ 通知——向指定邮箱发送入金通知邮件。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>外部发送方钱包</label><input id="fbi-from" placeholder="0xExternalSender...（留空随机）"/></div>
+      <div class="col" style="flex:2"><label>我方接收钱包（Vault）</label><input id="fbi-to" placeholder="0xOurVaultAddress（留空使用默认）"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>金额</label><input id="fbi-amt" value="5.0"/></div>
+      <div class="col"><label>币种</label><input id="fbi-asset" value="ETH"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>通知邮箱（接收入金通知邮件）</label><input id="fbi-email" type="email" placeholder="customer@example.com"/></div>
+      <div class="col"><label>姓名</label><input id="fbi-name" placeholder="张三"/></div>
+    </div>
+    <div class="row">
+      <button class="btn s" onclick="sendMockTxn('in')">🚀 发送模拟入金事件</button>
+    </div>
+    <div class="res" id="fb-res-in"></div>
+  </div>
+
 </div>
 
 </main>
@@ -356,8 +391,70 @@ async function health() {
 // ── Token state ───────────────────────────────────────
 const tokens = { out: null, in: null };
 
+// ── 环境 / Level 元信息 ────────────────────────────────
+let META = { environments: [], defaultEnv: 'sandbox', levelNames: ['travel-rule-sdk'] };
+let currentEnv = 'sandbox';
+
+async function loadMeta() {
+  try {
+    const resp = await api('/api/tr/meta');
+    if (resp.success) META = resp.data;
+  } catch {}
+  currentEnv = META.defaultEnv || 'sandbox';
+  renderEnvBar();
+  renderLevelSelect('o');
+  renderLevelSelect('i');
+}
+
+function renderEnvBar() {
+  const el = g('env-options-bar');
+  el.innerHTML = (META.environments || []).map(e => `
+    <button type="button" class="env-pill ${e.key === currentEnv ? 'active ' + e.key : ''}" onclick="selectEnv('${e.key}')">
+      ${e.key === 'production' ? '🔴' : '🧪'} ${e.label}${e.configured ? '' : ' ⚠️未配置'}
+    </button>
+  `).join('');
+  updateEnvBadge();
+}
+
+function selectEnv(key) {
+  currentEnv = key;
+  renderEnvBar();
+}
+
+function updateEnvBadge() {
+  const b = g('env-badge');
+  b.textContent = currentEnv.toUpperCase();
+  b.className = `bdg ${currentEnv === 'production' ? 'bdg-prod' : 'bdg-sb'}`;
+  g('prod-warning-bar').style.display = currentEnv === 'production' ? 'inline-block' : 'none';
+}
+
+function renderLevelSelect(prefix) {
+  const sel = g(`${prefix}-lvl-select`);
+  if (!sel) return;
+  const opts = (META.levelNames || ['travel-rule-sdk']).map(l => `<option value="${l}">${l}</option>`);
+  opts.push('<option value="__custom__">✏️ 自定义...</option>');
+  sel.innerHTML = opts.join('');
+  onLevelChange(prefix);
+}
+
+function onLevelChange(prefix) {
+  const isCustom = g(`${prefix}-lvl-select`).value === '__custom__';
+  g(`${prefix}-lvl-custom-col`).style.display = isCustom ? 'block' : 'none';
+}
+
+function getLevel(prefix) {
+  const sel = g(`${prefix}-lvl-select`)?.value;
+  return sel === '__custom__' ? v(`${prefix}-lvl-custom`) : (sel || '');
+}
+
+function confirmProd() {
+  if (currentEnv !== 'production') return true;
+  return confirm('⚠️ 即将对 Production 生产环境执行操作，将产生真实的 Sumsub 记录。确认继续？');
+}
+
 // ── 出金 init ─────────────────────────────────────────
 async function initOut() {
+  if (!confirmProd()) return;
   const body = {
     userId    : v('o-uid'),
     ttlInSecs : parseInt(v('o-ttl')) || 3600,
@@ -365,12 +462,13 @@ async function initOut() {
     counterpartyWalletAddress : v('o-to'),
     amount      : parseFloat(v('o-amt')) || 0,
     currencyCode: v('o-cur') || 'ETH',
+    env         : currentEnv,
   };
-  if (v('o-chain')) body.cryptoChain = v('o-chain');
-  if (v('o-txnid')) body.txnId       = v('o-txnid');
-  if (v('o-lvl'))   body.levelName   = v('o-lvl');
-  if (v('o-email')) body.email       = v('o-email');
-  if (v('o-name'))  body.name        = v('o-name');
+  if (v('o-chain'))  body.cryptoChain = v('o-chain');
+  if (v('o-txnid'))  body.txnId       = v('o-txnid');
+  if (getLevel('o')) body.levelName   = getLevel('o');
+  if (v('o-email'))  body.email       = v('o-email');
+  if (v('o-name'))   body.name        = v('o-name');
 
   try {
     const d = await api('/api/tr/init/out', 'POST', body);
@@ -391,13 +489,15 @@ async function initOut() {
 async function initIn() {
   const btid = v('i-btid');
   if (!btid) { alert('请填写 beneficiaryTxnId'); return; }
+  if (!confirmProd()) return;
 
   const body = {
     userId           : v('i-uid'),
     ttlInSecs        : parseInt(v('i-ttl')) || 3600,
     beneficiaryTxnId : btid,
+    env              : currentEnv,
   };
-  if (v('i-lvl')) body.levelName = v('i-lvl');
+  if (getLevel('i')) body.levelName = getLevel('i');
 
   try {
     const d = await api('/api/tr/init/in', 'POST', body);
@@ -463,7 +563,7 @@ async function launchSDK(dir) {
 async function queryList() {
   const wallet = v('q-wallet'), dir = v('q-dir'),
         lim = v('q-lim')||10, off = v('q-off')||0;
-  let path = `/api/tr/txns?limit=${lim}&offset=${off}`;
+  let path = `/api/tr/txns?limit=${lim}&offset=${off}&env=${currentEnv}`;
   if (dir)    path += `&direction=${dir}`;
   if (wallet) path += `&wallet=${encodeURIComponent(wallet)}`;
   try { show('q-list', await api(path)); }
@@ -473,14 +573,14 @@ async function queryList() {
 async function queryDetail() {
   const tid = v('q-tid');
   if (!tid) { alert('请输入 txnId'); return; }
-  try { show('q-detail', await api(`/api/tr/txns/${encodeURIComponent(tid)}`)); }
+  try { show('q-detail', await api(`/api/tr/txns/${encodeURIComponent(tid)}?env=${currentEnv}`)); }
   catch(e) { show('q-detail', {error:e.message}, 'er'); }
 }
 
 async function queryStatus() {
   const tid = v('q-tid');
   if (!tid) { alert('请输入 txnId'); return; }
-  try { show('q-detail', await api(`/api/tr/txns/${encodeURIComponent(tid)}/status`)); }
+  try { show('q-detail', await api(`/api/tr/txns/${encodeURIComponent(tid)}/status?env=${currentEnv}`)); }
   catch(e) { show('q-detail', {error:e.message}, 'er'); }
 }
 
@@ -527,17 +627,32 @@ async function pollHooks() {
 async function setWebhookUrl() {
   try {
     const d = await fetch('/api/ngrok-url').then(r => r.json());
-    if (d.success && d.url) {
-      g('wh-url').textContent = d.url + '/api/tr/webhook';
-    } else {
-      g('wh-url').textContent = '（ngrok 未启动）/api/tr/webhook';
+    const base = (d.success && d.url) ? d.url : null;
+    if (g('wh-url'))
+      g('wh-url').textContent = base ? base + '/api/tr/webhook' : '（ngrok 未启动）/api/tr/webhook';
+    if (g('fb-webhook-url')) {
+      const fbUrl = base ? base + '/api/fireblocks/webhook' : '（ngrok 未启动）/api/fireblocks/webhook';
+      g('fb-webhook-url').textContent = fbUrl;
+      g('fb-webhook-url').dataset.url = fbUrl;
     }
   } catch {
-    g('wh-url').textContent = '（获取失败）/api/tr/webhook';
+    if (g('wh-url'))       g('wh-url').textContent       = '（获取失败）/api/tr/webhook';
+    if (g('fb-webhook-url')) g('fb-webhook-url').textContent = '（获取失败）/api/fireblocks/webhook';
   }
 }
 
-// ── Fireblocks Webhook 轮询 ───────────────────────────
+function copyFbWebhookUrl() {
+  const url = g('fb-webhook-url')?.dataset?.url || g('fb-webhook-url')?.textContent || '';
+  if (!url || url.startsWith('（')) return;
+  navigator.clipboard?.writeText(url).then(() => {
+    const btn = g('fb-copy-btn');
+    const orig = btn.textContent;
+    btn.textContent = '✅ 已复制';
+    setTimeout(() => { btn.textContent = orig; }, 2000);
+  });
+}
+
+// ── Fireblocks Webhook 事件 ───────────────────────────
 let _fbEvents = [];
 let fbLastSeen = '';
 
@@ -545,9 +660,9 @@ async function pollFbWebhooks() {
   try {
     const d = await api('/api/fireblocks/webhook/recent');
     if (!d.success) return;
-    const newest = d.data?.[0]?._receivedAt || '';
     g('fb-poll-status').textContent = `已刷新 ${new Date().toLocaleTimeString()}`;
-    if (newest === fbLastSeen) return;
+    const newest = d.data?.[0]?._receivedAt || '';
+    if (newest === fbLastSeen && _fbEvents.length === (d.data?.length || 0)) return;
     fbLastSeen = newest;
     _fbEvents  = d.data || [];
     renderFbEvents(_fbEvents);
@@ -556,90 +671,148 @@ async function pollFbWebhooks() {
 
 function renderFbEvents(events) {
   const el = g('fb-events');
-  if (!events.length) return;
+  if (!events.length) {
+    el.innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:20px;text-align:center">尚无事件，请触发交易或点击刷新...</div>';
+    return;
+  }
   el.innerHTML = events.map((ev, i) => {
-    const ti  = ev.txnInfo || {};
-    const isB1 = ev.action === 'direct_submit';
-    const badgeStyle = isB1
-      ? 'background:#dcfce7;color:#166534'
-      : 'background:#fef3c7;color:#92400e';
-    const badge = isB1 ? '✅ 分支1 直接提交' : '📩 分支2 WebSDK';
+    const ti    = ev.txnInfo || {};
+    const isOut = ti.direction !== 'in';
+
+    const dirBadge = isOut
+      ? '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">🔼 出金</span>'
+      : '<span style="background:#d1fae5;color:#065f46;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">🔽 入金</span>';
+
+    const actionBadge = (() => {
+      if (ev.action === 'direct_submit')        return '<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">✅ 分支1 直接提交</span>';
+      if (ev.action === 'websdk_created')       return '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">📩 分支2 WebSDK</span>';
+      if (ev.action === 'inbound_tr' || ev.action === 'inbound_notification') {
+        const s = ev.trStatus;
+        if (s === 'existing')            return '<span style="background:#e0e7ff;color:#3730a3;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">📬 入金(已有TR)</span>';
+        if (s === 'error')               return '<span style="background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">⚠️ 入金TR失败</span>';
+        if (s === 'skipped_no_wallets')  return '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">⚠️ 入金(缺地址)</span>';
+        if (s)                           return '<span style="background:#d1fae5;color:#065f46;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">📥 入金TR已提交</span>';
+        return '<span style="background:#e0e7ff;color:#3730a3;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">📬 入金通知</span>';
+      }
+      return `<span style="background:#f3f4f6;color:#374151;padding:2px 8px;border-radius:10px;font-size:11px">${ev.action}</span>`;
+    })();
+
+    const freezeBadge = (() => {
+      if (ev.trRejected)   return '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">⛔ TR拒绝(冻结中)</span>';
+      if (ev.unfrozenAt)   return '<span style="background:#d1fae5;color:#065f46;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">🔓 已解冻</span>';
+      if (ev.frozen)       return '<span style="background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">🔒 已冻结</span>';
+      return '';
+    })();
+
+    const srcBadge = ev.source === 'real'
+      ? '<span style="background:#fce7f3;color:#9d174d;padding:2px 6px;border-radius:6px;font-size:10px;font-weight:600">真实</span>'
+      : '<span style="background:#f3f4f6;color:#6b7280;padding:2px 6px;border-radius:6px;font-size:10px">模拟</span>';
+
+    const emailStatus = ev.emailSent
+      ? `<span style="color:#059669;font-size:12px">✅ 邮件已发至 ${ev.emailTo || '-'}</span>`
+      : `<span style="color:#9ca3af;font-size:12px">📭 未发送${ev.emailTo ? '' : '（无邮箱配置）'}</span>`;
+
+    const loadBtn = isOut
+      ? `<button class="btn p" style="font-size:12px;padding:5px 12px" onclick="loadFbEventToForm(${i},'out')">📋 加载到出金表单</button>`
+      : `<button class="btn s" style="font-size:12px;padding:5px 12px" onclick="loadFbEventToForm(${i},'in')">📋 加载到入金表单</button>`;
+
     return `
-    <div style="border:1.5px solid #e5e7eb;border-radius:10px;padding:16px;margin-bottom:12px;background:#fafbff">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-        <div>
-          <span style="font-size:12px;background:#e0e7ff;color:#3730a3;padding:2px 8px;border-radius:10px;font-weight:600">TRANSACTION_CREATED</span>
-          <span style="font-size:11px;color:#9ca3af;margin-left:8px">${new Date(ev._receivedAt).toLocaleString()}</span>
-        </div>
-        <span style="font-size:11px;padding:3px 10px;border-radius:10px;font-weight:600;${badgeStyle}">${badge}</span>
+    <div style="border:1.5px solid #e5e7eb;border-radius:10px;padding:14px 16px;margin-bottom:10px;background:#fafbff">
+      <div style="display:flex;align-items:center;gap:7px;margin-bottom:10px;flex-wrap:wrap">
+        ${dirBadge} ${actionBadge} ${freezeBadge} ${srcBadge}
+        <span style="font-size:11px;color:#9ca3af;margin-left:auto">${new Date(ev._receivedAt).toLocaleString()}</span>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;margin-bottom:12px">
-        <div><span style="color:#6b7280">txnId:</span> <code>${ti.txnId || '-'}</code></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:12px;margin-bottom:10px">
+        <div><span style="color:#6b7280">txnId:</span> <code style="font-size:11px">${ti.txnId || '-'}</code></div>
         <div><span style="color:#6b7280">金额:</span> <strong>${ti.amount} ${ti.currencyCode}</strong></div>
-        <div style="grid-column:1/-1"><span style="color:#6b7280">发送方:</span> <code style="word-break:break-all">${ti.fromWallet || '-'}</code></div>
-        <div style="grid-column:1/-1"><span style="color:#6b7280">接收方:</span> <code style="word-break:break-all">${ti.toWallet || '-'}</code></div>
-        <div><span style="color:#6b7280">userId:</span> ${ti.userId || '-'}</div>
-        <div><span style="color:#6b7280">邮箱:</span> ${ti.userEmail || '-'}</div>
+        <div style="grid-column:1/-1"><span style="color:#6b7280">发送方:</span> <code style="font-size:11px;word-break:break-all">${ti.fromWallet || '-'}</code></div>
+        <div style="grid-column:1/-1"><span style="color:#6b7280">接收方:</span> <code style="font-size:11px;word-break:break-all">${ti.toWallet || '-'}</code></div>
+        ${ev.trTxnId ? `<div style="grid-column:1/-1"><span style="color:#6b7280">Sumsub TR ID:</span> <code style="font-size:11px;color:#4f46e5">${ev.trTxnId}</code><span style="margin-left:6px;font-size:10px;color:#6b7280">(${ev.trStatus || ''})</span></div>` : ''}
+        ${ev.frozenAt    ? `<div><span style="color:#991b1b;font-size:11px">🔒 冻结时间:</span> <code style="font-size:11px">${new Date(ev.frozenAt).toLocaleTimeString()}</code></div>` : ''}
+        ${ev.unfrozenAt  ? `<div><span style="color:#059669;font-size:11px">🔓 解冻时间:</span> <code style="font-size:11px">${new Date(ev.unfrozenAt).toLocaleTimeString()}</code></div>` : ''}
+        ${ev.trRejectedAt ? `<div style="grid-column:1/-1"><span style="color:#92400e;font-size:11px">⛔ TR拒绝时间:</span> <code style="font-size:11px">${new Date(ev.trRejectedAt).toLocaleTimeString()}</code><span style="margin-left:6px;color:#9ca3af;font-size:10px">交易保持冻结，请人工处理</span></div>` : ''}
       </div>
-      <button class="btn p" style="font-size:12px;padding:6px 14px" onclick="loadFbEventToForm(${i})">
-        📋 加载到出金表单 →
-      </button>
+      <div style="display:flex;align-items:center;gap:10px;padding-top:8px;border-top:1px solid #f0f0f0;flex-wrap:wrap">
+        <div style="flex:1;min-width:180px">📧 ${emailStatus}</div>
+        ${loadBtn}
+        <button class="btn w" style="font-size:12px;padding:5px 12px" onclick="promptResendEmail(${i})">📧 发/重发邮件</button>
+      </div>
     </div>`;
   }).join('');
 }
 
-function loadFbEventToForm(idx) {
+function loadFbEventToForm(idx, dir) {
   const ev = _fbEvents[idx];
   if (!ev) return;
   const ti = ev.txnInfo || {};
 
-  tab('out', document.querySelector('nav button'));
-
-  const map = {
-    'o-uid'  : ti.userId,
-    'o-from' : ti.fromWallet,
-    'o-to'   : ti.toWallet,
-    'o-amt'  : ti.amount,
-    'o-cur'  : ti.currencyCode,
-    'o-txnid': ti.txnId,
-    'o-email': ti.userEmail,
-    'o-name' : ti.userName,
-  };
-  for (const [id, val] of Object.entries(map)) {
-    if (val != null) g(id).value = val;
+  if (dir === 'in') {
+    tab('in', document.querySelectorAll('nav button')[1]);
+    if (ti.txnId)  g('i-btid').value = ti.txnId;
+    if (ti.userId) g('i-uid').value  = ti.userId;
+    addEv('i-tl', `📋 已从 FB 事件加载（入金），请填写 beneficiaryTxnId 后获取 Token`, 'b');
+  } else {
+    tab('out', document.querySelector('nav button'));
+    const map = { 'o-uid': ti.userId, 'o-from': ti.fromWallet, 'o-to': ti.toWallet, 'o-amt': ti.amount, 'o-cur': ti.currencyCode, 'o-txnid': ti.txnId, 'o-email': ti.userEmail, 'o-name': ti.userName };
+    for (const [id, val] of Object.entries(map)) { if (val != null) g(id).value = val; }
+    addEv('o-tl', `📋 已从 FB 事件加载 (txnId: ${ti.txnId || '?'})，可修改邮箱后获取 Token`, 'b');
   }
-  addEv('o-tl', `📋 已从 Fireblocks Webhook 加载交易数据 (txnId: ${ti.txnId || '?'})，可修改邮箱后获取 Token`, 'b');
+}
+
+function promptResendEmail(idx) {
+  const ev = _fbEvents[idx];
+  if (!ev) return;
+  const def = ev.emailTo || ev.txnInfo?.userEmail || '';
+  const email = prompt('输入目标邮箱地址（留空则使用服务器配置的默认邮箱）：', def);
+  if (email === null) return;
+  resendFbEmail(idx, email.trim());
+}
+
+async function resendFbEmail(idx, email) {
+  try {
+    const d = await api('/api/fireblocks/resend-email', 'POST', { index: idx, email: email || undefined });
+    if (d.success) {
+      alert(`✅ 邮件已发送至：${d.emailTo}`);
+      pollFbWebhooks();
+    } else {
+      alert(`❌ 发送失败：${JSON.stringify(d.error)}`);
+    }
+  } catch(e) { alert(`❌ 请求失败：${e.message}`); }
 }
 
 function clearFbLog() {
   _fbEvents  = [];
   fbLastSeen = '';
-  g('fb-events').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px 4px">已清空，等待新事件...</div>';
+  g('fb-events').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:20px;text-align:center">已清空，等待新事件...</div>';
 }
 
-async function sendMockTxn() {
-  const body = {
-    fromWallet: v('fb-from') || `0xMockNew_${Date.now()}`,
-    toWallet  : v('fb-to')   || `0xCounterparty_${Date.now().toString().slice(-6)}`,
-    amount    : v('fb-amt')  || '1.0',
-    asset     : v('fb-asset') || 'ETH',
-  };
-  if (v('fb-uid'))   body.userId = v('fb-uid');
-  if (v('fb-email')) body.email  = v('fb-email');
-  if (v('fb-name'))  body.name   = v('fb-name');
+async function sendMockTxn(dir = 'out') {
+  if (!confirmProd()) return;
+  const isOut  = dir === 'out';
+  const resId  = isOut ? 'fb-res-out' : 'fb-res-in';
+  const endpt  = isOut ? '/api/fireblocks/test/outbound' : '/api/fireblocks/test/inbound';
 
-  show('fb-res', { status: '处理中...' }, 'info');
+  const body = {
+    fromWallet: v(isOut ? 'fb-from'  : 'fbi-from') || undefined,
+    toWallet  : v(isOut ? 'fb-to'    : 'fbi-to')   || undefined,
+    amount    : v(isOut ? 'fb-amt'   : 'fbi-amt')   || (isOut ? '1.0' : '5.0'),
+    asset     : v(isOut ? 'fb-asset' : 'fbi-asset') || 'ETH',
+    email     : v(isOut ? 'fb-email' : 'fbi-email') || undefined,
+    name      : v(isOut ? 'fb-name'  : 'fbi-name')  || undefined,
+    env       : currentEnv,
+  };
+
+  show(resId, { status: '处理中...' }, 'info');
   try {
-    const d = await api('/api/fireblocks/test/outbound', 'POST', body);
-    show('fb-res', d, d.success ? 'ok' : 'er');
+    const d = await api(endpt, 'POST', body);
+    show(resId, d, d.success ? 'ok' : 'er');
     if (d.success) {
       if (d.redirectUrl) {
-        const el = g('fb-res');
-        el.innerHTML += `<div style="margin-top:8px">🌐 <a href="${d.redirectUrl}" target="_blank" style="color:#4f6ef7;font-weight:600">在出金表单中预览（新标签）→</a></div>`;
+        g(resId).innerHTML += `<div style="margin-top:8px">🌐 <a href="${d.redirectUrl}" target="_blank" style="color:#4f6ef7;font-weight:600">在出金表单中预览 →</a></div>`;
       }
-      await pollFbWebhooks();  // 立刻刷新事件列表
+      await pollFbWebhooks();
     }
-  } catch(e) { show('fb-res', { error: e.message }, 'er'); }
+  } catch(e) { show(resId, { error: e.message }, 'er'); }
 }
 
 // ── URL 参数读取（从 test/outbound 跳转或邮件链接）──────
@@ -683,14 +856,11 @@ function readUrlParams() {
 }
 
 // ── 启动 ─────────────────────────────────────────────
-window.onload = () => {
+window.onload = async () => {
+  await loadMeta();
   readUrlParams();
   health();
   setWebhookUrl();
-  pollFbWebhooks();
-  setInterval(health,         30000);
-  setInterval(pollHooks,       5000);
-  setInterval(pollFbWebhooks,  3000);
 };
 </script>
 </body>

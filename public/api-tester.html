@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Sumsub API Tester</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#f0f2f8;min-height:100vh;display:flex;flex-direction:column}
+header{background:linear-gradient(135deg,#1a1a2e,#16213e);color:#fff;padding:13px 24px;display:flex;align-items:center;gap:12px;flex-shrink:0}
+header h1{font-size:1.05rem;font-weight:700;flex:1}
+header a{color:rgba(255,255,255,.65);font-size:12px;text-decoration:none}
+header a:hover{color:#fff}
+
+/* env bar */
+#env-bar{background:#fff;border-bottom:1px solid #e5e7eb;padding:8px 24px;display:flex;align-items:center;gap:12px;font-size:13px;flex-shrink:0}
+.env-pill{padding:4px 12px;border-radius:14px;border:1.5px solid #e5e7eb;background:#fff;font-size:12px;font-weight:600;cursor:pointer;color:#6b7280}
+.env-pill.active.sandbox{border-color:#10b981;background:#f0fff4;color:#166534}
+.env-pill.active.production{border-color:#ef4444;background:#fff0f0;color:#991b1b}
+#prod-warn{display:none;color:#991b1b;font-weight:700;background:#fef2f2;padding:3px 10px;border-radius:8px;border:1px solid #fca5a5;font-size:12px}
+
+/* layout */
+.layout{display:flex;flex:1;overflow:hidden}
+
+/* sidebar */
+aside{width:290px;flex-shrink:0;background:#fff;border-right:1px solid #e5e7eb;display:flex;flex-direction:column;overflow:hidden}
+.search-box{padding:12px;border-bottom:1px solid #e5e7eb}
+.search-box input{width:100%;padding:7px 10px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;outline:none}
+.search-box input:focus{border-color:#4f6ef7}
+.api-list{flex:1;overflow-y:auto;padding:8px 0}
+.group-title{padding:10px 14px 4px;font-size:10px;font-weight:800;color:#9ca3af;text-transform:uppercase;letter-spacing:.7px;cursor:pointer;display:flex;align-items:center;gap:6px;user-select:none}
+.group-title .arrow{transition:transform .2s;display:inline-block}
+.group-title.collapsed .arrow{transform:rotate(-90deg)}
+.group-body{overflow:hidden;transition:max-height .2s}
+.group-body.collapsed{max-height:0!important}
+.api-item{padding:9px 14px 9px 20px;cursor:pointer;display:flex;align-items:flex-start;gap:8px;border-left:3px solid transparent;transition:background .12s,border-color .12s}
+.api-item:hover{background:#f5f7ff}
+.api-item.active{background:#eff2ff;border-left-color:#4f6ef7}
+.api-item-name{font-size:13px;color:#1a1a2e;line-height:1.35}
+.api-item.hidden{display:none}
+
+/* method badges */
+.mb{font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;flex-shrink:0;margin-top:1px;font-family:monospace}
+.mb-GET{background:#dcfce7;color:#166534}
+.mb-POST{background:#dbeafe;color:#1e40af}
+.mb-DELETE{background:#fee2e2;color:#991b1b}
+.mb-PATCH{background:#fef3c7;color:#92400e}
+
+/* main */
+main{flex:1;overflow-y:auto;padding:24px}
+.welcome{text-align:center;padding:80px 20px;color:#9ca3af}
+.welcome h2{font-size:1.2rem;margin-bottom:8px;color:#374151}
+
+/* api panel */
+.panel-header{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.panel-method{font-size:13px;font-weight:800;padding:5px 12px;border-radius:7px;font-family:monospace}
+.panel-path{font-size:14px;font-weight:700;color:#1a1a2e;font-family:monospace}
+.panel-desc{font-size:13px;color:#6b7280;margin-bottom:20px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px 14px}
+
+/* cards */
+.card{background:#fff;border-radius:12px;padding:18px;box-shadow:0 2px 8px rgba(0,0,0,.06);margin-bottom:14px}
+.ctitle{font-size:.85rem;font-weight:700;color:#374151;margin-bottom:12px;display:flex;align-items:center;gap:6px}
+.url-preview{font-family:monospace;font-size:12px;background:#1a1a2e;color:#a5f3fc;padding:8px 12px;border-radius:7px;margin-bottom:14px;word-break:break-all}
+
+/* form fields */
+.field{margin-bottom:10px}
+.field label{display:block;font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px}
+.field .req{color:#ef4444}
+.field input{width:100%;padding:8px 10px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;outline:none;transition:border .15s}
+.field input:focus{border-color:#4f6ef7}
+.field .hint{font-size:11px;color:#9ca3af;margin-top:3px}
+.field-row{display:flex;gap:10px}
+.field-row .field{flex:1}
+
+/* json editor */
+.json-editor{width:100%;min-height:200px;padding:10px;font-family:monospace;font-size:12px;border:1.5px solid #e5e7eb;border-radius:8px;resize:vertical;outline:none;background:#fafbff;line-height:1.6;transition:border .15s}
+.json-editor:focus{border-color:#4f6ef7}
+.json-editor.err{border-color:#ef4444}
+.json-hint{font-size:11px;color:#9ca3af;margin-top:4px;display:flex;justify-content:space-between;align-items:center}
+.json-hint a{color:#4f6ef7;cursor:pointer;text-decoration:none}
+.json-hint a:hover{text-decoration:underline}
+
+/* buttons */
+.btn{padding:9px 20px;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;transition:filter .15s}
+.btn:hover{filter:brightness(.92)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn-p{background:#4f6ef7;color:#fff}
+.btn-g{background:#6b7280;color:#fff}
+.btn-r{background:#ef4444;color:#fff}
+
+/* response */
+.resp-header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.status-badge{padding:3px 10px;border-radius:8px;font-size:12px;font-weight:700;font-family:monospace}
+.s2xx{background:#dcfce7;color:#166534}
+.s4xx{background:#fee2e2;color:#991b1b}
+.s5xx{background:#fef3c7;color:#92400e}
+.resp-time{font-size:12px;color:#9ca3af}
+.json-viewer{background:#1a1a2e;border-radius:10px;padding:14px;overflow:auto;max-height:480px;font-family:monospace;font-size:12px;line-height:1.7;color:#e2e8f0}
+.jk{color:#93c5fd}.js{color:#86efac}.jn{color:#fbbf24}.jb{color:#f9a8d4}.jz{color:#9ca3af}.jp{color:#e2e8f0}
+
+/* path override */
+.path-override{display:flex;align-items:center;gap:8px;margin-bottom:12px;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:9px;padding:10px 12px}
+.path-override input{flex:1;padding:6px 10px;border:1.5px solid #e5e7eb;border-radius:7px;font-family:monospace;font-size:13px;outline:none}
+.path-override input:focus{border-color:#4f6ef7}
+.path-override label{font-size:11px;font-weight:700;color:#92400e;white-space:nowrap}
+
+/* error type hint */
+.err-hint{margin-top:10px;padding:10px 12px;border-radius:8px;font-size:12px;display:none}
+.err-hint.show{display:block}
+.err-route{background:#fff5f5;border:1px solid #fca5a5;color:#991b1b}
+.err-biz{background:#fffbeb;border:1px solid #fcd34d;color:#92400e}
+.err-params{background:#eff6ff;border:1px solid #93c5fd;color:#1e40af}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🧪 Sumsub API Tester</h1>
+  <a href="/travel-rule.html">← SDK 面板</a>
+  <a href="/test-cases.html" style="margin-left:8px">测试用例</a>
+</header>
+
+<div id="env-bar">
+  <span style="font-weight:700;color:#6b7280;font-size:12px">环境:</span>
+  <div id="env-pills"></div>
+  <span id="prod-warn">⚠️ 正在操作 Production 生产环境</span>
+</div>
+
+<div class="layout">
+
+<!-- ══ 侧边栏 ═══════════════════════════════════════════ -->
+<aside>
+  <div class="search-box">
+    <input id="search" placeholder="🔍 搜索接口..." oninput="filterAPIs(this.value)"/>
+  </div>
+  <div class="api-list" id="api-list"></div>
+</aside>
+
+<!-- ══ 主区域 ════════════════════════════════════════════ -->
+<main>
+  <div id="welcome" class="welcome">
+    <h2>选择左侧接口开始测试</h2>
+    <p>所有请求由后端代理，自动附加 Sumsub HMAC-SHA256 签名，无需手动配置鉴权</p>
+  </div>
+
+  <div id="api-panel" style="display:none">
+    <div class="panel-header">
+      <span id="ph-method" class="panel-method mb"></span>
+      <span id="ph-path" class="panel-path"></span>
+    </div>
+    <div id="ph-desc" class="panel-desc"></div>
+
+    <!-- 路径参数 -->
+    <div class="card" id="card-path-params" style="display:none">
+      <div class="ctitle">🔗 路径参数 Path Parameters</div>
+      <div id="path-param-fields"></div>
+    </div>
+
+    <!-- 查询参数（GET） -->
+    <div class="card" id="card-query-params" style="display:none">
+      <div class="ctitle">🔍 查询参数 Query Parameters</div>
+      <div id="query-param-fields"></div>
+    </div>
+
+    <!-- 请求体（POST / PATCH） -->
+    <div class="card" id="card-body" style="display:none">
+      <div class="ctitle">📦 请求体 Request Body <span style="font-size:11px;font-weight:400;color:#9ca3af">（JSON）</span></div>
+      <textarea id="body-editor" class="json-editor" spellcheck="false"></textarea>
+      <div class="json-hint">
+        <span id="body-err" style="color:#ef4444;display:none">⚠️ JSON 格式错误</span>
+        <span></span>
+        <a onclick="formatBody()">格式化</a>
+      </div>
+    </div>
+
+    <!-- URL 预览 + 可编辑路径 -->
+    <div class="card">
+      <div class="ctitle">🌐 请求预览</div>
+      <div class="url-preview" id="url-preview">—</div>
+
+      <div class="path-override">
+        <label>✏️ 覆盖路径：</label>
+        <input id="path-override" placeholder="留空使用上方默认路径，或在此输入自定义路径（如 /resources/kyt/txns/list）" oninput="updateUrlPreview()"/>
+        <button class="btn btn-g" onclick="g('path-override').value='';updateUrlPreview()" style="padding:5px 10px;font-size:12px">清除</button>
+      </div>
+
+      <div style="display:flex;gap:10px">
+        <button class="btn btn-p" id="exec-btn" onclick="execute()">▶ 执行请求</button>
+        <button class="btn btn-g" onclick="resetForm()">重置</button>
+      </div>
+    </div>
+
+    <!-- 响应 -->
+    <div class="card" id="card-resp" style="display:none">
+      <div class="resp-header">
+        <span class="ctitle" style="margin-bottom:0">📨 响应结果</span>
+        <span id="resp-status" class="status-badge"></span>
+        <span id="resp-time" class="resp-time"></span>
+        <button class="btn btn-g" onclick="copyResp()" style="padding:4px 10px;font-size:12px;margin-left:auto">复制</button>
+      </div>
+      <div class="err-hint" id="err-hint"></div>
+      <div class="json-viewer" id="resp-body"></div>
+    </div>
+  </div>
+</main>
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════
+// API 目录
+// ════════════════════════════════════════════════════════
+const CATALOG = [
+  {
+    group: '📊 Transaction Monitoring — 交易创建',
+    apis: [
+      {
+        id: 'submit_txn',
+        name: 'Submit transaction',
+        method: 'POST',
+        path: '/resources/kyt/txns',
+        desc: '为已有 applicant 提交交易（使用 applicantId），用于 KYT/AML 监控评分。',
+        body: {
+          applicantId: '',
+          info: {
+            type: 'transfer',
+            direction: 'out',
+            applicantWalletAddress: '0x...',
+            counterpartyWalletAddress: '0x...',
+            currencyCode: 'ETH',
+            cryptoChain: 'ETH',
+            amount: '1.0',
+            txnDate: new Date().toISOString().split('T')[0]
+          }
+        }
+      },
+      {
+        id: 'submit_txn_no_applicant',
+        name: 'Submit transaction for non-existing applicant',
+        method: 'POST',
+        path: '/resources/kyt/txns',
+        desc: '无已有 applicant 时提交交易（使用 externalUserId），系统自动创建 applicant 并评分。',
+        body: {
+          externalUserId: 'user_001',
+          info: {
+            type: 'transfer',
+            direction: 'out',
+            applicantWalletAddress: '0x...',
+            counterpartyWalletAddress: '0x...',
+            currencyCode: 'ETH',
+            cryptoChain: 'ETH',
+            amount: '1.0',
+            txnDate: new Date().toISOString().split('T')[0]
+          }
+        }
+      },
+      {
+        id: 'submit_txn_bulk',
+        name: 'Submit transactions in bulk',
+        method: 'POST',
+        path: '/resources/kyt/misc/txns/import',
+        desc: '⚠️ 批量提交交易记录。注意：Sumsub 要求 Content-Type 为 application/x-ndjson（换行分隔 JSON），每行一条交易。当前编辑器以 JSON 格式发送，实际使用时需注意格式差异。',
+        body: {
+          _note: '此接口使用 NDJSON 格式，每行一个 JSON 对象（不含外层数组）',
+          applicantId: '',
+          data: {
+            txnId: '',
+            applicant: { externalUserId: '', address: '' },
+            counterparty: { externalUserId: '', fullName: '' },
+            info: { direction: 'out', amount: '1.0', currencyCode: 'ETH' }
+          }
+        }
+      },
+      {
+        id: 'import_txn_history',
+        name: 'Import transaction history',
+        method: 'POST',
+        path: '/resources/kyt/misc/txns/importHistory',
+        desc: '⚠️ 导入历史交易记录（补录存量数据）。同样使用 NDJSON 格式（application/x-ndjson）。',
+        body: {
+          _note: '此接口使用 NDJSON 格式，每行一个 JSON 对象',
+          applicantId: '',
+          data: {
+            txnId: '',
+            applicant: { externalUserId: '', address: '' },
+            counterparty: { externalUserId: '', fullName: '' },
+            info: { direction: 'out', amount: '1.0', currencyCode: 'ETH', txnDate: '2024-01-01' }
+          }
+        }
+      }
+    ]
+  },
+  {
+    group: '✈️ Travel Rule',
+    apis: [
+      {
+        id: 'find_tr_txns',
+        name: 'Find specific Travel Rule transactions',
+        method: 'GET',
+        path: '/resources/kyt/txns/list',
+        desc: '查询 Travel Rule 交易列表，支持多条件过滤。\n路径已由文档确认：/resources/kyt/txns/list（非 /resources/kyt/txns）。',
+        query: [
+          { name: 'applicantId',            label: 'applicantId',            hint: 'Applicant 内部 ID' },
+          { name: 'applicantWalletAddress', label: 'applicantWalletAddress', hint: '钱包地址，如 0x...' },
+          { name: 'direction',              label: 'direction',              hint: 'out / in' },
+          { name: 'type',                   label: 'type',                   hint: 'transfer' },
+          { name: 'limit',                  label: 'limit',                  hint: '默认 10' },
+          { name: 'offset',                 label: 'offset',                 hint: '默认 0' }
+        ]
+      },
+      {
+        id: 'init_tr_sdk',
+        name: 'Initiate SDK for Travel Rule transaction',
+        method: 'POST',
+        path: '/resources/tr/sdk/init',
+        desc: '生成 Travel Rule WebSDK token，供前端 SDK 使用。已验证可正常调用。',
+        body: {
+          userId: 'user_001',
+          ttlInSecs: 1800,
+          levelName: 'travel-rule-sdk',
+          txnInfo: {
+            applicantWalletAddress: '0x...',
+            counterpartyWalletAddress: '0x...',
+            direction: 'out',
+            amount: '1.0',
+            currencyCode: 'ETH',
+            cryptoChain: 'ETH'
+          }
+        }
+      },
+      {
+        id: 'cancel_tr_txn',
+        name: 'Cancel Travel Rule transaction',
+        method: 'POST',
+        path: '/resources/api/tr/{id}/cancel',
+        desc: '取消指定 Travel Rule 交易。无 Request Body，仅需路径中的交易 ID。',
+        pathParams: [{ name: 'id', label: 'id', hint: 'Sumsub 系统内唯一交易 ID', required: true }]
+      },
+      {
+        id: 'confirm_reject_ownership',
+        name: 'Confirm or reject transaction ownership',
+        method: 'POST',
+        path: '/resources/kyt/txns/{id}/ownership/{ownershipStatus}',
+        desc: '确认或拒绝交易归属。ownershipStatus 填 confirmed（确认）或 unconfirmed（拒绝）。无 Request Body。',
+        pathParams: [
+          { name: 'id',              label: 'id',              hint: 'Sumsub 系统内唯一交易 ID', required: true },
+          { name: 'ownershipStatus', label: 'ownershipStatus', hint: 'confirmed 或 unconfirmed',  required: true }
+        ]
+      },
+      {
+        id: 'confirm_wallet_ownership',
+        name: 'Confirm wallet ownership',
+        method: 'POST',
+        path: '/resources/kyt/txns/{id}/travelRuleOwnership',
+        desc: '将钱包与 applicant 关联（确认 Travel Rule 中的钱包归属）。提供 applicantId 或 applicantParticipant 二选一。',
+        pathParams: [{ name: 'id', label: 'id', hint: 'Sumsub 系统内唯一交易 ID', required: true }],
+        body: {
+          applicantId: '',
+          applicantParticipant: {
+            fullName: '',
+            externalUserId: '',
+            type: 'individual'
+          }
+        }
+      },
+      {
+        id: 'import_wallets',
+        name: 'Import wallet addresses',
+        method: 'POST',
+        path: '/resources/kyt/walletAddress/import',
+        desc: '批量导入钱包地址到 Wallet Address Book（WAB）。每次最多 10,000 条。walletAddress 与 walletAddressHash 二选一（或同时提供用于校验）。',
+        body: {
+          items: [
+            {
+              walletAddress: '0x...',
+              asset: 'ETH',
+              chain: 'ETH'
+            }
+          ]
+        }
+      },
+      {
+        id: 'get_wallet',
+        name: 'Get wallet address record',
+        method: 'GET',
+        path: '/resources/api/tr/walletAddress',
+        desc: '从 Wallet Address Book（WAB）查询钱包地址记录。使用 value 查询参数传入钱包地址或其 SHA256 哈希值。',
+        query: [
+          { name: 'value', label: 'value', hint: '钱包地址或 SHA256 哈希值，如 0x04135e6dAab96e127EadBBA41F345C59451A65E5' }
+        ]
+      },
+      {
+        id: 'delete_wallet',
+        name: 'Remove wallet address record',
+        method: 'DELETE',
+        path: '/resources/api/tr/walletAddress',
+        desc: '从 Wallet Address Book（WAB）删除钱包地址记录。使用 value 查询参数传入钱包地址或其 SHA256 哈希值。',
+        query: [
+          { name: 'value', label: 'value', hint: '钱包地址或 SHA256 哈希值', required: true }
+        ]
+      },
+      {
+        id: 'update_wallet',
+        name: 'Update wallet address',
+        method: 'PATCH',
+        path: '/resources/kyt/txns/{id}/applicantWalletAddress',
+        desc: '修正指定交易（txnId）上的 applicant 钱包地址。用于提交交易后发现钱包地址有误时更正。',
+        pathParams: [{ name: 'id', label: 'id（交易 ID）', hint: 'Sumsub 系统内唯一交易 ID', required: true }],
+        body: { walletAddress: '0x...' }
+      },
+      {
+        id: 'wallet_attribution',
+        name: 'Standalone wallet attribution',
+        method: 'POST',
+        path: '/resources/api/wallet-attribution',
+        desc: '独立钱包归因分析（不关联具体交易或 applicant）。cryptoChain 与 currencyCode 二选一必填。',
+        body: {
+          walletAddress: '0x...',
+          cryptoChain: 'ETH',
+          currencyCode: 'ETH',
+          contractAddress: ''
+        }
+      },
+      {
+        id: 'get_vasps',
+        name: 'Get available VASPs',
+        method: 'GET',
+        path: '/resources/vasps/-;hidden=false',
+        desc: '获取可接收 Travel Rule 数据的 VASP 列表。路径中 -;hidden=false 为 Sumsub 的矩阵参数过滤语法，表示查询所有非隐藏 VASP。',
+        query: [
+          { name: 'limit',  label: 'limit',  hint: '默认 10，最大建议 100' },
+          { name: 'offset', label: 'offset', hint: '默认 0' },
+          { name: 'order',  label: 'order',  hint: '排序字段（支持升序/降序）' }
+        ]
+      },
+      {
+        id: 'get_vasp_info',
+        name: 'Get VASP information',
+        method: 'GET',
+        path: '/resources/api/vasps/{id}/one',
+        desc: '查询指定 VASP 的详细信息。',
+        pathParams: [{ name: 'id', label: 'id', hint: '唯一 VASP 标识符', required: true }]
+      }
+    ]
+  }
+];
+
+// ════════════════════════════════════════════════════════
+// 状态
+// ════════════════════════════════════════════════════════
+let currentEnv  = 'sandbox';
+let currentApi  = null;
+
+const g   = id  => document.getElementById(id);
+const v   = id  => g(id)?.value?.trim() ?? '';
+
+// ════════════════════════════════════════════════════════
+// 环境初始化
+// ════════════════════════════════════════════════════════
+async function loadMeta() {
+  try {
+    const r = await fetch('/api/tr/meta').then(r => r.json());
+    if (!r.success) return;
+    const { environments, defaultEnv } = r.data;
+    currentEnv = defaultEnv || 'sandbox';
+
+    const el = g('env-pills');
+    el.innerHTML = environments.map(e => `
+      <button class="env-pill ${e.key === currentEnv ? 'active ' + e.key : ''}"
+              onclick="selectEnv('${e.key}','${e.configured}')">
+        ${e.key === 'production' ? '🔴' : '🧪'} ${e.label}${e.configured ? '' : ' ⚠️'}
+      </button>
+    `).join('');
+  } catch {}
+}
+
+function selectEnv(key, configured) {
+  if (key === 'production' && !window._prodConfirmed) {
+    if (!confirm('⚠️ 即将切换到 Production 生产环境，所有请求将操作真实数据。确认继续？')) return;
+    window._prodConfirmed = true;
+  }
+  currentEnv = key;
+  document.querySelectorAll('.env-pill').forEach(b => {
+    b.className = `env-pill ${b.textContent.includes(key === 'sandbox' ? '🧪' : '🔴') ? 'active ' + key : ''}`;
+  });
+  g('prod-warn').style.display = key === 'production' ? 'inline-block' : 'none';
+  updateUrlPreview();
+}
+
+// ════════════════════════════════════════════════════════
+// 侧边栏渲染
+// ════════════════════════════════════════════════════════
+function renderSidebar() {
+  const el = g('api-list');
+  el.innerHTML = CATALOG.map((grp, gi) => `
+    <div class="group-wrap" data-gi="${gi}">
+      <div class="group-title" onclick="toggleGroup(${gi},this)">
+        <span class="arrow">▾</span> ${grp.group}
+      </div>
+      <div class="group-body" id="grp-${gi}" style="max-height:9999px">
+        ${grp.apis.map(api => `
+          <div class="api-item" id="item-${api.id}" onclick="selectApi('${api.id}')">
+            <span class="mb mb-${api.method}">${api.method}</span>
+            <span class="api-item-name">${api.name}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `).join('');
+}
+
+function toggleGroup(gi, titleEl) {
+  const body = g(`grp-${gi}`);
+  const collapsed = titleEl.classList.toggle('collapsed');
+  body.classList.toggle('collapsed', collapsed);
+  if (!collapsed) body.style.maxHeight = '9999px';
+}
+
+function filterAPIs(q) {
+  q = q.toLowerCase().trim();
+  document.querySelectorAll('.api-item').forEach(el => {
+    el.classList.toggle('hidden', q && !el.textContent.toLowerCase().includes(q));
+  });
+}
+
+// ════════════════════════════════════════════════════════
+// API 选择与表单渲染
+// ════════════════════════════════════════════════════════
+function selectApi(id) {
+  const api = CATALOG.flatMap(g => g.apis).find(a => a.id === id);
+  if (!api) return;
+  currentApi = api;
+
+  document.querySelectorAll('.api-item').forEach(el => el.classList.remove('active'));
+  const item = g(`item-${id}`);
+  if (item) { item.classList.add('active'); item.scrollIntoView({ block: 'nearest' }); }
+
+  g('welcome').style.display    = 'none';
+  g('api-panel').style.display  = 'block';
+  g('card-resp').style.display  = 'none';
+
+  // Header
+  const ph = g('ph-method');
+  ph.textContent  = api.method;
+  ph.className    = `panel-method mb mb-${api.method}`;
+  g('ph-path').textContent = api.path;
+  g('ph-desc').textContent = api.desc;
+
+  // Path params
+  const hasPath = api.pathParams?.length > 0;
+  g('card-path-params').style.display = hasPath ? 'block' : 'none';
+  if (hasPath) {
+    g('path-param-fields').innerHTML = api.pathParams.map(p => `
+      <div class="field">
+        <label>${p.label}${p.required ? ' <span class="req">*</span>' : ''}</label>
+        <input id="pp-${p.name}" placeholder="${p.hint || ''}" oninput="updateUrlPreview()"/>
+      </div>
+    `).join('');
+  }
+
+  // Query params
+  const hasQuery = api.query?.length > 0;
+  g('card-query-params').style.display = hasQuery ? 'block' : 'none';
+  if (hasQuery) {
+    g('query-param-fields').innerHTML = `
+      <div class="field-row" style="flex-wrap:wrap">
+        ${api.query.map(p => `
+          <div class="field" style="min-width:180px">
+            <label>${p.label}</label>
+            <input id="qp-${p.name}" placeholder="${p.hint || ''}" oninput="updateUrlPreview()"/>
+          </div>
+        `).join('')}
+      </div>`;
+  }
+
+  // Body
+  const hasBody = api.body !== undefined;
+  g('card-body').style.display = hasBody ? 'block' : 'none';
+  if (hasBody) {
+    g('body-editor').value = JSON.stringify(api.body, null, 2);
+    g('body-editor').classList.remove('err');
+    g('body-err').style.display = 'none';
+  }
+
+  updateUrlPreview();
+}
+
+// ════════════════════════════════════════════════════════
+// URL 预览（随参数输入实时更新）
+// ════════════════════════════════════════════════════════
+function buildResolvedPath() {
+  if (!currentApi) return '';
+
+  // 用户覆盖路径优先
+  const override = v('path-override');
+  let path = override || currentApi.path;
+
+  // 替换路径参数（覆盖路径中也支持 {param} 占位符）
+  (currentApi.pathParams || []).forEach(p => {
+    const val = v(`pp-${p.name}`);
+    path = path.replace(`{${p.name}}`, val || `{${p.name}}`);
+  });
+
+  // 拼接查询参数（GET / DELETE，仅未覆盖时或覆盖路径不含 ? 时附加）
+  if (['GET', 'DELETE'].includes(currentApi.method) && currentApi.query) {
+    const qs = currentApi.query
+      .map(p => { const val = v(`qp-${p.name}`); return val ? `${p.name}=${encodeURIComponent(val)}` : ''; })
+      .filter(Boolean).join('&');
+    if (qs) path += (path.includes('?') ? '&' : '?') + qs;
+  }
+  return path;
+}
+
+function updateUrlPreview() {
+  const path = buildResolvedPath();
+  g('url-preview').textContent = `${currentApi?.method || ''} https://api.sumsub.com${path}`;
+}
+
+// ════════════════════════════════════════════════════════
+// 执行请求
+// ════════════════════════════════════════════════════════
+async function execute() {
+  if (!currentApi) return;
+
+  // 路径参数验证
+  for (const p of currentApi.pathParams || []) {
+    if (p.required && !v(`pp-${p.name}`)) {
+      alert(`请填写必填路径参数：${p.label}`);
+      return;
+    }
+  }
+
+  // 解析 body
+  let parsedBody = undefined;
+  if (currentApi.body !== undefined) {
+    try {
+      parsedBody = JSON.parse(g('body-editor').value || '{}');
+      g('body-editor').classList.remove('err');
+      g('body-err').style.display = 'none';
+    } catch {
+      g('body-editor').classList.add('err');
+      g('body-err').style.display = 'inline';
+      return;
+    }
+  }
+
+  const resolvedPath = buildResolvedPath();
+  const btn = g('exec-btn');
+  btn.disabled     = true;
+  btn.textContent  = '⏳ 请求中...';
+
+  const t0 = Date.now();
+  try {
+    const resp = await fetch('/api/tr/proxy', {
+      method : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body   : JSON.stringify({
+        method: currentApi.method,
+        path  : resolvedPath,
+        body  : parsedBody,
+        env   : currentEnv,
+      }),
+    });
+    const elapsed = Date.now() - t0;
+    const json    = await resp.json();
+    showResponse(resp.status, json, elapsed);
+  } catch (e) {
+    showResponse(0, { error: e.message }, Date.now() - t0);
+  } finally {
+    btn.disabled    = false;
+    btn.textContent = '▶ 执行请求';
+  }
+}
+
+// ════════════════════════════════════════════════════════
+// 响应展示
+// ════════════════════════════════════════════════════════
+function showResponse(httpStatus, json, ms) {
+  g('card-resp').style.display = 'block';
+  g('card-resp').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+  const sb = g('resp-status');
+  const displayStatus = json.status || httpStatus;
+  sb.textContent = displayStatus ? `HTTP ${displayStatus}` : (json.success ? 'OK' : 'Error');
+  sb.className   = `status-badge ${displayStatus >= 500 ? 's5xx' : displayStatus >= 400 ? 's4xx' : 's2xx'}`;
+
+  g('resp-time').textContent = `${ms} ms`;
+  g('resp-body').innerHTML   = colorizeJson(JSON.stringify(json, null, 2));
+  window._lastResp = JSON.stringify(json, null, 2);
+
+  // 错误类型智能提示
+  const hint   = g('err-hint');
+  const errMsg = json?.error?.description || '';
+  if (!json.success && errMsg) {
+    if (errMsg === 'HTTP 404 Not Found') {
+      hint.className = 'err-hint show err-route';
+      hint.innerHTML = `⚠️ <strong>路由级 404</strong>：API 路径不存在或当前账号无权访问该端点。<br/>
+        建议：在上方「✏️ 覆盖路径」中尝试不同的路径格式（如将 <code>/resources/kyt/txns</code> 改为 <code>/resources/kyt/txns/list</code>），或查阅 Sumsub 文档确认正确路径。`;
+    } else if (errMsg.includes('not found') || errMsg.includes('Not Found')) {
+      hint.className = 'err-hint show err-biz';
+      hint.innerHTML = `⚠️ <strong>记录级 404</strong>：路由正常，但指定的记录不存在。请确认参数值（如 applicantId / walletAddress / txnId）是否正确。`;
+    } else if (errMsg.includes('Invalid parameters') || displayStatus === 400) {
+      hint.className = 'err-hint show err-params';
+      hint.innerHTML = `⚠️ <strong>参数错误 400</strong>：路由存在，但请求参数不符合要求。<br/>
+        可能缺少必填字段，或参数格式有误。请参考 Sumsub 文档检查 Request Body / Query 参数。`;
+    } else {
+      hint.className = 'err-hint';
+    }
+  } else {
+    hint.className = 'err-hint';
+  }
+}
+
+function colorizeJson(str) {
+  return str
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/("(?:[^"\\]|\\.)*")\s*:/g,     '<span class="jk">$1</span>:')
+    .replace(/:\s*("(?:[^"\\]|\\.)*")/g,     ': <span class="js">$1</span>')
+    .replace(/:\s*(-?\d+\.?\d*(?:[eE][+-]?\d+)?)/g, ': <span class="jn">$1</span>')
+    .replace(/:\s*(true|false)/g,             ': <span class="jb">$1</span>')
+    .replace(/:\s*(null)/g,                   ': <span class="jz">$1</span>');
+}
+
+function copyResp() {
+  if (!window._lastResp) return;
+  navigator.clipboard.writeText(window._lastResp)
+    .then(() => { const b = event.target; b.textContent='已复制'; setTimeout(()=>b.textContent='复制',1500); })
+    .catch(() => alert('复制失败，请手动复制'));
+}
+
+// ════════════════════════════════════════════════════════
+// 工具
+// ════════════════════════════════════════════════════════
+function formatBody() {
+  try {
+    const parsed = JSON.parse(g('body-editor').value);
+    g('body-editor').value = JSON.stringify(parsed, null, 2);
+    g('body-editor').classList.remove('err');
+    g('body-err').style.display = 'none';
+  } catch {
+    g('body-editor').classList.add('err');
+    g('body-err').style.display = 'inline';
+  }
+}
+
+function resetForm() {
+  if (!currentApi) return;
+  g('path-override').value = '';
+  selectApi(currentApi.id);
+}
+
+// ════════════════════════════════════════════════════════
+// 初始化
+// ════════════════════════════════════════════════════════
+window.onload = async () => {
+  await loadMeta();
+  renderSidebar();
+};
+</script>
+</body>
+</html>

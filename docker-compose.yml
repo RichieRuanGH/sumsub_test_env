@@ -14,11 +14,22 @@ services:
       - SUMSUB_SECRET_KEY=${SUMSUB_SECRET_KEY}
       - SUMSUB_API_URL=${SUMSUB_API_URL:-https://api.sumsub.com}
       - WEBHOOK_SECRET=${WEBHOOK_SECRET}
+      - APP_BASE_URL=${APP_BASE_URL}
+      - DEFAULT_NOTIFY_EMAIL=${DEFAULT_NOTIFY_EMAIL}
+      - MAILTRAP_HOST=${MAILTRAP_HOST}
+      - MAILTRAP_PORT=${MAILTRAP_PORT}
+      - MAILTRAP_USER=${MAILTRAP_USER}
+      - MAILTRAP_PASS=${MAILTRAP_PASS}
+      - EMAIL_FROM_NAME=${EMAIL_FROM_NAME}
+      - EMAIL_FROM_ADDRESS=${EMAIL_FROM_ADDRESS}
+      - TR_LEVEL_NAME=${TR_LEVEL_NAME}
+      - FIREBLOCKS_API_KEY=${FIREBLOCKS_API_KEY}
       - LOG_LEVEL=debug
     volumes:
       - ./src:/app/src
       - ./logs:/app/logs
-      - ./public:/app/public	
+      - ./public:/app/public
+      - ./auth:/app/auth
     networks:
       - sumsub-network
     restart: unless-stopped

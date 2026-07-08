@@ -15,7 +15,14 @@ const fbClient    = require('./fireblocks-client');
 
 const router = express.Router();
 
-const { trLevelName, sdkTtlSecs, environments, defaultEnv, levelNames } = config.sumsub;
+const { trLevelName, sdkTtlSecs, environments, defaultEnv, levelNames, kycLevelIndividual, kycLevelCompany } = config.sumsub;
+
+// encodeURIComponent 不转义 ( ) ! * '，但 Sumsub 侧签名校验会将其按百分号编码规范化，
+// 导致我们计算 HMAC 用的 path 与服务端重建的 path 不一致（signature mismatch）。
+// 这里对查询参数值做更严格的编码，确保与服务端归一化结果一致。
+function strictEncode(str) {
+  return encodeURIComponent(str).replace(/[()!*']/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
 
 // ════════════════════════════════════════════════════════
 // Sumsub HTTP 客户端（支持按请求切换 sandbox / production）
@@ -249,11 +256,17 @@ async function findApplicant(externalUserId, envName) {
  * 查找或创建 applicant。
  * 返回 { created: bool, applicant }
  *
+ * 检查逻辑：先按 externalUserId（即传入的 userId）查找是否已有 applicant，
+ * 若存在则直接复用；若不存在，则按客户类型创建，KYC/KYB level 默认：
+ *   individual → config.sumsub.kycLevelIndividual
+ *   company    → config.sumsub.kycLevelCompany
+ * （与 Travel Rule SDK 使用的 trLevelName 是两个不同的 level，互不影响）
+ *
  * options.type:      'individual'（默认）| 'company'
  * options.info:       applicant 基础信息
  *   Individual: { firstName, lastName, country }
  *   Company:    { companyName, registrationNumber, country }
- * options.levelName: 创建时使用的 Travel Rule level（默认 config.sumsub.trLevelName）
+ * options.levelName: 显式覆盖创建时使用的 level（不传则按 type 自动选择 KYC/KYB level）
  * options.env:        'sandbox' | 'production'（默认 config.sumsub.defaultEnv）
  */
 async function getOrCreateApplicant(externalUserId, options = {}) {
@@ -261,20 +274,23 @@ async function getOrCreateApplicant(externalUserId, options = {}) {
 
   const existing = await findApplicant(externalUserId, env);
   if (existing) {
-    console.log(`[TR] Applicant 已存在: ${existing.id}`);
+    console.log(`[TR] Applicant 已存在: ${existing.id} (userId=${externalUserId})，跳过创建`);
     return { created: false, applicant: existing };
   }
+
+  const defaultKycLevel = type === 'company' ? kycLevelCompany : kycLevelIndividual;
+  const resolvedLevel   = levelName || defaultKycLevel;
 
   const body = { externalUserId };
   if (type !== 'individual') body.type = type;
   if (Object.keys(info).length > 0) body.info = info;
 
   const created = await sumsubPost(
-    `/resources/applicants?levelName=${encodeURIComponent(levelName || trLevelName)}`,
+    `/resources/applicants?levelName=${strictEncode(resolvedLevel)}`,
     body,
     env
   );
-  console.log(`[TR] Applicant 创建成功: ${created.id} (type=${type})`);
+  console.log(`[TR] Applicant 创建成功: ${created.id} (type=${type}, level=${resolvedLevel})`);
   return { created: true, applicant: created };
 }
 
@@ -489,6 +505,9 @@ router.post('/init/out', wrap(async req => {
     email, name,
     // applicant 类型与信息
     applicantType, applicantInfo,
+    // 若前端已在 Step 0 完成 Applicant 检查/创建，传入其 id，强制复用同一条记录，
+    // 不再按 userId 重新查找/创建，避免与 Step 0 使用的 applicant 产生分叉
+    applicantId,
     // VASP 信息（机构间传输）: { originatorVasp: {...}, beneficiaryVasp: {...} }
     vasp,
     // 运行环境：'sandbox' | 'production'
@@ -501,13 +520,20 @@ router.post('/init/out', wrap(async req => {
   if (!amount)                    throw new Error('amount is required');
   if (!currencyCode)              throw new Error('currencyCode is required');
 
-  // 确保 applicant 存在；支持 individual / company 类型、自选 level 和环境
-  await getOrCreateApplicant(userId, {
-    type: applicantType || 'individual',
-    info: applicantInfo || {},
-    levelName,
-    env,
-  });
+  // 步骤1+2：检查/创建 applicant（KYC/KYB level 按客户类型自动选择，与下方 TR SDK level 无关）
+  // 若显式传入 applicantId（Step 0 已确认），直接复用该记录，不再重新查找/创建
+  let applicantCreated, applicant;
+  if (applicantId) {
+    applicant        = await getApplicant(applicantId, env);
+    applicantCreated = false;
+    console.log(`[TR] 出金：复用 Step 0 确认的 Applicant (id=${applicantId})`);
+  } else {
+    ({ created: applicantCreated, applicant } = await getOrCreateApplicant(userId, {
+      type: applicantType || 'individual',
+      info: applicantInfo || {},
+      env,
+    }));
+  }
 
   const txnInfo = {
     applicantWalletAddress,
@@ -526,6 +552,7 @@ router.post('/init/out', wrap(async req => {
     txnInfo,
   };
   const result = await sumsubPost('/resources/tr/sdk/init', body, env);
+  result._applicant = { id: applicant.id, created: applicantCreated, type: applicantType || 'individual' };
 
   // 目标3：成功获取 token 后自动发邮件
   if (result.token && email) {
@@ -545,6 +572,30 @@ router.post('/init/out', wrap(async req => {
   }
 
   return result;
+}));
+
+// POST /api/tr/kyc/access-token — 检查/创建 applicant，并获取 KYC/KYB WebSDK AccessToken
+// 用于在前端页面完成身份验证（个人）/尽职调查（企业）的独立 SDK 流程，
+// 与上方 travel-rule SDK（/init/out、/init/in）是两个不同的 level/流程。
+router.post('/kyc/access-token', wrap(async req => {
+  const { userId, applicantType, applicantInfo, ttlInSecs, env } = req.body;
+  if (!userId) throw new Error('userId is required');
+
+  const type = applicantType || 'individual';
+  const { created, applicant } = await getOrCreateApplicant(userId, {
+    type,
+    info: applicantInfo || {},
+    env,
+  });
+
+  const levelName = type === 'company' ? kycLevelCompany : kycLevelIndividual;
+  const tokenData = await sumsubPost('/resources/accessTokens/sdk', {
+    userId,
+    levelName,
+    ttlInSecs: ttlInSecs || sdkTtlSecs,
+  }, env);
+
+  return { created, applicantId: applicant.id, levelName, ...tokenData };
 }));
 
 // POST /api/tr/init/in — 入金 SDK Token（手动测试用）

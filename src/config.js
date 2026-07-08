@@ -32,6 +32,10 @@ module.exports = {
     trLevelName: process.env.TR_LEVEL_NAME      || 'travel-rule-sdk',
     sdkTtlSecs : parseInt(process.env.TR_SDK_TTL_SECS) || 3600,
 
+    // Applicant 创建时使用的 KYC/KYB level（按客户类型区分，与 Travel Rule level 无关）
+    kycLevelIndividual: process.env.KYC_LEVEL_INDIVIDUAL || 'Level 1 (v4): MS_ 2.07.26',
+    kycLevelCompany   : process.env.KYC_LEVEL_COMPANY    || 'basic-kyb-level v2_MS 1.06.26',
+
     // 多环境支持：tr.js 按请求中的 env 参数动态选择
     defaultEnv : process.env.SUMSUB_DEFAULT_ENV || 'sandbox',
     // 可选 Travel Rule level 列表（逗号分隔），供前端下拉选择

@@ -115,10 +115,52 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   </div>
 
   <div class="card">
+    <div class="ctitle"><span class="sn">0</span> 客户 Applicant 检查 / 创建（KYC）</div>
+    <div class="info">
+      先通过 <strong>userId</strong>（即 Sumsub 的 <code>externalUserId</code>，是客户在 Sumsub 中的唯一标识，通常直接使用你方系统内的用户 ID）检查该客户是否已有 Applicant。
+      若已存在则直接复用；若不存在，将按下方选择的客户类型自动创建，并使用对应 KYC/KYB level：
+      Individual → <code>Level 1 (v4): MS_ 2.07.26</code>，Company → <code>basic-kyb-level v2_MS 1.06.26</code>
+      （与下方 Travel Rule SDK 使用的 level 是两个独立的概念，互不影响）。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>userId（Sumsub User ID / externalUserId）</label>
+        <input id="o-uid" value="test_out_001"/>
+      </div>
+      <div class="col">
+        <label>客户类型</label>
+        <div style="display:flex;gap:16px;align-items:center;height:35px">
+          <label style="text-transform:none;font-weight:500;font-size:13px;letter-spacing:0"><input type="radio" name="o-app-type" value="individual" checked onchange="onOutTypeChange()"/> 🧑 Individual</label>
+          <label style="text-transform:none;font-weight:500;font-size:13px;letter-spacing:0"><input type="radio" name="o-app-type" value="company" onchange="onOutTypeChange()"/> 🏢 Company</label>
+        </div>
+      </div>
+    </div>
+    <div class="row" id="o-individual-fields">
+      <div class="col"><label>名 firstName</label><input id="o-fname" placeholder="San"/></div>
+      <div class="col"><label>姓 lastName</label><input id="o-lname" placeholder="Zhang"/></div>
+      <div class="col"><label>国家 country（ISO3）</label><input id="o-country" placeholder="SGP"/></div>
+    </div>
+    <div class="row" id="o-company-fields" style="display:none">
+      <div class="col" style="flex:2"><label>公司名称 companyName</label><input id="o-cname" placeholder="Test Exchange Inc."/></div>
+      <div class="col"><label>注册号 registrationNumber</label><input id="o-creg" placeholder="REG-SG-001"/></div>
+      <div class="col"><label>国家 country（ISO3）</label><input id="o-ccountry" placeholder="SGP"/></div>
+    </div>
+    <hr class="div"/>
+    <div class="row">
+      <button class="btn p" onclick="checkOrCreateApplicant()">🔍 检查 / 创建 Applicant</button>
+      <button class="btn s" id="btn-kyc" onclick="launchKycSDK()" disabled>▶️ 启动 KYC WebSDK</button>
+    </div>
+    <div class="res" id="o-applicant-res"></div>
+    <div id="o-kyc-sdk-card" style="display:none;margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;padding:14px">
+      <div class="ctitle" style="font-size:.85rem;margin-bottom:10px">🪪 KYC WebSDK 验证界面</div>
+      <div class="sdkbox" id="out-kyc-sdk"></div>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="ctitle"><span class="sn">1</span> 填写出金交易参数</div>
     <div class="row">
-      <div class="col"><label>userId</label><input id="o-uid" value="test_out_001"/></div>
-      <div class="col"><label>levelName</label><select id="o-lvl-select" onchange="onLevelChange('o')"></select></div>
+      <div class="col"><label>levelName（Travel Rule SDK Level）</label><select id="o-lvl-select" onchange="onLevelChange('o')"></select></div>
       <div class="col" id="o-lvl-custom-col" style="display:none"><label>自定义 Level</label><input id="o-lvl-custom" placeholder="my-level"/></div>
       <div class="col"><label>ttlInSecs</label><input id="o-ttl" value="3600" type="number"/></div>
     </div>
@@ -452,16 +494,108 @@ function confirmProd() {
   return confirm('⚠️ 即将对 Production 生产环境执行操作，将产生真实的 Sumsub 记录。确认继续？');
 }
 
+// ── 出金：客户类型 / Applicant 信息 ─────────────────────
+function onOutTypeChange() {
+  const isCompany = getOutApplicantType() === 'company';
+  g('o-individual-fields').style.display = isCompany ? 'none' : 'flex';
+  g('o-company-fields').style.display    = isCompany ? 'flex' : 'none';
+}
+
+function getOutApplicantType() {
+  return document.querySelector('input[name=o-app-type]:checked')?.value || 'individual';
+}
+
+function getOutApplicantInfo() {
+  const info = {};
+  if (getOutApplicantType() === 'company') {
+    if (v('o-cname'))    info.companyName       = v('o-cname');
+    if (v('o-creg'))     info.registrationNumber = v('o-creg');
+    if (v('o-ccountry')) info.country            = v('o-ccountry');
+  } else {
+    if (v('o-fname'))   info.firstName = v('o-fname');
+    if (v('o-lname'))   info.lastName  = v('o-lname');
+    if (v('o-country')) info.country   = v('o-country');
+  }
+  return info;
+}
+
+// ── 出金：Applicant 检查/创建 + KYC WebSDK ──────────────
+const kycTokens = { out: null };
+// 记录 Step 0 实际确认过的 applicant，Step 2 强制复用这一条，不允许自行创建
+const confirmedApplicant = { out: null };
+
+async function checkOrCreateApplicant() {
+  if (!v('o-uid')) { alert('请填写 userId'); return; }
+  if (!confirmProd()) return;
+
+  const body = {
+    userId       : v('o-uid'),
+    applicantType: getOutApplicantType(),
+    applicantInfo: getOutApplicantInfo(),
+    env          : currentEnv,
+  };
+  show('o-applicant-res', { status: '处理中...' }, 'info');
+  try {
+    const d = await api('/api/tr/kyc/access-token', 'POST', body);
+    show('o-applicant-res', d, d.success ? 'ok' : 'er');
+    if (d.success) {
+      kycTokens.out = d.data?.token || null;
+      g('btn-kyc').disabled = !kycTokens.out;
+      confirmedApplicant.out = { userId: v('o-uid'), id: d.data?.applicantId || null };
+      const msg = d.data?.created
+        ? `✅ Applicant 已创建 (id=${d.data.applicantId}, level=${d.data.levelName})`
+        : `♻️ Applicant 已存在 (id=${d.data.applicantId})，复用现有记录`;
+      addEv('o-tl', msg, 'g');
+    } else {
+      confirmedApplicant.out = null;
+      addEv('o-tl', `❌ Applicant 检查/创建失败：${JSON.stringify(d.error)}`, 'r');
+    }
+  } catch(e) { show('o-applicant-res', {error: e.message}, 'er'); }
+}
+
+async function launchKycSDK() {
+  const token = kycTokens.out;
+  if (!token) { alert('请先获取 KYC Token'); return; }
+  g('o-kyc-sdk-card').style.display = 'block';
+  addEv('o-tl', '▶️ 正在启动 KYC WebSDK...', 'b');
+  try {
+    window.snsWebSdk
+      .init(token, async () => { await checkOrCreateApplicant(); return kycTokens.out; })
+      .withConf({ lang: 'zh' })
+      .withOptions({ addViewportTag: false, adaptIframeHeight: true })
+      .on('idCheck.onStepCompleted', p => addEv('o-tl', `✅ KYC 步骤完成：${p?.idDocType || JSON.stringify(p)}`, 'g'))
+      .on('idCheck.onApplicantStatusChanged', p => addEv('o-tl', `🔄 KYC 状态变更：${p?.reviewStatus || JSON.stringify(p)}`, 'y'))
+      .on('idCheck.onApplicantSubmitted', () => addEv('o-tl', '📤 KYC 信息已提交', 'g'))
+      .on('idCheck.onError', e => addEv('o-tl', `❌ KYC SDK 错误：${JSON.stringify(e)}`, 'r'))
+      .build()
+      .launch('#out-kyc-sdk');
+  } catch(e) {
+    addEv('o-tl', `❌ KYC WebSDK 启动失败：${e.message}`, 'r');
+  }
+}
+
 // ── 出金 init ─────────────────────────────────────────
 async function initOut() {
   if (!confirmProd()) return;
+
+  // 强制要求先在 Step 0 完成 Applicant 检查/创建，且 userId 未被改动，
+  // 避免此步骤绕过 Step 0 自行创建/复用出不一致的 applicant
+  const confirmed = confirmedApplicant.out;
+  if (!confirmed || confirmed.userId !== v('o-uid')) {
+    alert('请先完成 Step 0：检查 / 创建 Applicant（且 userId 需与当前一致），再获取 Travel Rule SDK Token');
+    return;
+  }
+
   const body = {
-    userId    : v('o-uid'),
-    ttlInSecs : parseInt(v('o-ttl')) || 3600,
+    userId      : v('o-uid'),
+    applicantId : confirmed.id,
+    ttlInSecs   : parseInt(v('o-ttl')) || 3600,
     applicantWalletAddress    : v('o-from'),
     counterpartyWalletAddress : v('o-to'),
     amount      : parseFloat(v('o-amt')) || 0,
     currencyCode: v('o-cur') || 'ETH',
+    applicantType: getOutApplicantType(),
+    applicantInfo: getOutApplicantInfo(),
     env         : currentEnv,
   };
   if (v('o-chain'))  body.cryptoChain = v('o-chain');
@@ -477,6 +611,10 @@ async function initOut() {
       tokens.out = d.data.token;
       g('btn-out').disabled = false;
       addEv('o-tl', `✅ Token 获取成功，有效 ${v('o-ttl')}s`, 'g');
+      if (d.data._applicant) {
+        const a = d.data._applicant;
+        addEv('o-tl', a.created ? `✅ Applicant 已创建 (id=${a.id}, type=${a.type})` : `♻️ Applicant 已存在 (id=${a.id})`, 'g');
+      }
       if (d.data._emailSent) addEv('o-tl', `📧 SDK 链接已自动发送至 ${v('o-email')}`, 'g');
       if (d.data.link) addEv('o-tl', `🔗 WebSDK 链接：${d.data.link}`, 'b');
     } else {

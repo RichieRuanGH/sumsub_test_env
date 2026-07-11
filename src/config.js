@@ -82,4 +82,10 @@ module.exports = {
     port         : parseInt(process.env.PORT) || 3000,
     webhookSecret: process.env.WEBHOOK_SECRET,
   },
+
+  // PostgreSQL（可选）：未配置 DATABASE_URL 时，依赖它的模块（db-client.js 等）
+  // 均会通过 isConfigured() 优雅降级，不影响现有 Sumsub/Fireblocks 流程
+  database: {
+    url: process.env.DATABASE_URL || null,
+  },
 };

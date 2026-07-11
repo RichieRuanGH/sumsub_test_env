@@ -124,6 +124,14 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
     <div class="row">
       <div class="col" style="flex:2">
+        <label>从数据库选择已批准的发送方（可选）</label>
+        <select id="o-applicant-select" onchange="onSelectApplicant('out')">
+          <option value="">— 手动输入 userId —</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
         <label>userId（Sumsub User ID / externalUserId）</label>
         <input id="o-uid" value="test_out_001"/>
       </div>
@@ -206,6 +214,14 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
 
   <div class="card">
     <div class="ctitle"><span class="sn">1</span> 填写入金参数</div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>从数据库选择已批准的受益人（可选）</label>
+        <select id="i-applicant-select" onchange="onSelectApplicant('in')">
+          <option value="">— 手动输入 userId —</option>
+        </select>
+      </div>
+    </div>
     <div class="row">
       <div class="col"><label>userId（受益方）</label><input id="i-uid" value="test_in_001"/></div>
       <div class="col"><label>levelName</label><select id="i-lvl-select" onchange="onLevelChange('i')"></select></div>

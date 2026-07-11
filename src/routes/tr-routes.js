@@ -14,6 +14,7 @@ const applicantService  = require('../services/applicant-service');
 const trService          = require('../services/travel-rule-service');
 const notify              = require('../services/notification-service');
 const freezeCoordinator  = require('../services/freeze-coordinator-service');
+const applicantPersist   = require('../services/applicant-persistence-service');
 const trEventLog          = require('../services/tr-event-log');
 const { verifySumsubSignature } = require('../webhooks/sumsub-signature');
 
@@ -192,6 +193,14 @@ router.post('/init/in', wrap(async req => {
   return sumsubPost('/resources/tr/sdk/init', body, env);
 }));
 
+// GET /api/tr/applicants — 查询已批准的 Applicant 列表（供前端下拉框选择发送方/受益人）
+// 数据库未配置或查询失败时返回空数组，前端应据此回退为手动输入
+router.get('/applicants', wrap(async req => {
+  const { type, env } = req.query;
+  const rows = await applicantPersist.listApprovedApplicants({ type, env });
+  return { items: rows };
+}));
+
 // GET /api/tr/txns — 查询交易列表
 router.get('/txns', wrap(async req => {
   const { limit = 10, offset = 0, direction, wallet, env } = req.query;
@@ -241,6 +250,12 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       await freezeCoordinator.handleTrStatusChange(payload);
     } else if (trType === 'applicantKytTxnAwaitingUser') {
       console.log(`[TR Webhook] TR 等待对方 VASP 响应 (kytTxnId=${payload.kytTxnId})，交易保持冻结`);
+    } else if (trType === 'applicantCreated') {
+      // Applicant 创建确认 → 登记表 PostgreSQL 持久化流程的第一个条件（见 applicant-persistence-service.js）
+      await applicantPersist.handleApplicantCreatedWebhook(payload);
+    } else if (trType === 'applicantReviewed') {
+      // Applicant 审核结果 → 登记表 PostgreSQL 持久化流程的第二个条件（仅 GREEN 才写入）
+      await applicantPersist.handleApplicantReviewedWebhook(payload);
     }
   } catch (e) {
     console.error('[TR Webhook] 异常:', e.message);

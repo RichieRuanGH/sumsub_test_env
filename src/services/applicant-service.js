@@ -3,7 +3,8 @@
  * Sumsub Applicant 查找/创建服务（KYC/KYB）。
  */
 const config       = require('../config');
-const { sumsubGet, sumsubPost, strictEncode } = require('./sumsub-client');
+const { sumsubGet, sumsubPost, strictEncode, resolveEnv } = require('./sumsub-client');
+const reviewStore  = require('./applicant-review-store');
 
 const { kycLevelIndividual, kycLevelCompany } = config.sumsub;
 
@@ -68,6 +69,22 @@ async function getOrCreateApplicant(externalUserId, options = {}) {
     env
   );
   console.log(`[Applicant] 创建成功: ${created.id} (type=${type}, level=${resolvedLevel})`);
+
+  // 登记为「待确认」状态，等待 Sumsub Webhook 依次确认创建完成 + 审核通过后，
+  // 由 applicant-persistence-service.js 写入数据库（仅本系统创建的 Applicant 会被追踪，
+  // 见 applicant-review-store.js；数据库层完全旁路，不影响本函数的返回值/异常行为）
+  try {
+    reviewStore.set(created.id, {
+      externalUserId  : externalUserId,
+      type,
+      info,
+      levelName       : resolvedLevel,
+      env             : resolveEnv(env).key,
+      createdConfirmed: false,
+      approved        : false,
+    });
+  } catch (_) { /* 静默忽略，不影响 Applicant 创建结果 */ }
+
   return { created: true, applicant: created };
 }
 

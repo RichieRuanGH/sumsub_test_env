@@ -56,6 +56,58 @@ async function loadMeta() {
   renderEnvBar();
   renderLevelSelect('o');
   renderLevelSelect('i');
+  loadApplicantOptions('out');
+  loadApplicantOptions('in');
+}
+
+// ── 数据库已批准 Applicant 下拉（发送方/受益人选择） ──────
+// 数据库未配置或查询失败时接口返回空数组，下拉框保持仅有"手动输入"选项，不影响现有手动填写流程
+async function loadApplicantOptions(direction) {
+  const selectId = direction === 'out' ? 'o-applicant-select' : 'i-applicant-select';
+  const sel = g(selectId);
+  if (!sel) return;
+  try {
+    const resp = await api(`/api/tr/applicants?env=${currentEnv}`);
+    const items = resp.success ? (resp.data?.items || []) : [];
+    const opts = ['<option value="">— 手动输入 userId —</option>'];
+    items.forEach(it => {
+      const name = it.applicant_type === 'company'
+        ? (it.info?.companyName || it.external_user_id)
+        : [it.info?.firstName, it.info?.lastName].filter(Boolean).join(' ') || it.external_user_id;
+      const label = `${it.applicant_type === 'company' ? '🏢' : '🧑'} ${name} (${it.external_user_id})`;
+      opts.push(`<option value="${it.external_user_id}" data-type="${it.applicant_type}" data-info='${JSON.stringify(it.info || {})}'>${label}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+  } catch { /* 静默失败，保留仅"手动输入"选项 */ }
+}
+
+function onSelectApplicant(direction) {
+  const selectId = direction === 'out' ? 'o-applicant-select' : 'i-applicant-select';
+  const sel = g(selectId);
+  const opt = sel?.selectedOptions?.[0];
+  if (!opt || !opt.value) return;
+
+  if (direction === 'in') {
+    g('i-uid').value = opt.value;
+    return;
+  }
+
+  // 出金：同时回填客户类型与基础信息，供 Step 0 校验时展示（Step 0 仍会正常调用
+  // 检查/创建 Applicant，只是会发现该 userId 已存在，直接复用，不产生新记录）
+  g('o-uid').value = opt.value;
+  const type = opt.dataset.type || 'individual';
+  const info = opt.dataset.info ? JSON.parse(opt.dataset.info) : {};
+  const radio = document.querySelector(`input[name=o-app-type][value="${type}"]`);
+  if (radio) { radio.checked = true; onOutTypeChange(); }
+  if (type === 'company') {
+    if (info.companyName)       g('o-cname').value    = info.companyName;
+    if (info.registrationNumber) g('o-creg').value     = info.registrationNumber;
+    if (info.country)           g('o-ccountry').value  = info.country;
+  } else {
+    if (info.firstName) g('o-fname').value   = info.firstName;
+    if (info.lastName)  g('o-lname').value   = info.lastName;
+    if (info.country)   g('o-country').value = info.country;
+  }
 }
 
 function renderEnvBar() {
@@ -71,6 +123,8 @@ function renderEnvBar() {
 function selectEnv(key) {
   currentEnv = key;
   renderEnvBar();
+  loadApplicantOptions('out');
+  loadApplicantOptions('in');
 }
 
 function updateEnvBadge() {

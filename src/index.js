@@ -20,8 +20,8 @@ app.use(cors());
 app.use(morgan('dev'));
 
 // ── 路由 ─────────────────────────────────────────────────
-const fireblocksRouter = require('./fireblocks');
-const trRouter         = require('./tr');
+const fireblocksRouter = require('./routes/fireblocks-routes');
+const trRouter         = require('./routes/tr-routes');
 app.use('/api/fireblocks', fireblocksRouter);
 app.use('/api/tr', trRouter);
 

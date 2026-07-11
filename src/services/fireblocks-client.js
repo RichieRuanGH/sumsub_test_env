@@ -19,7 +19,7 @@ const FB_API_BASE = 'https://api.fireblocks.io';
 // lazy-load config to avoid circular require
 let _cfg;
 function cfg() {
-  if (!_cfg) _cfg = require('./config').fireblocks;
+  if (!_cfg) _cfg = require('../config').fireblocks;
   return _cfg;
 }
 

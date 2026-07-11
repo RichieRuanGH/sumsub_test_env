@@ -1,8 +1,8 @@
 # Product Requirements Document (PRD)
 
 **Project**: Fireblocks × Sumsub Travel Rule Compliance Integration Platform
-**Document Version**: v2.0
-**Date**: 2026-07-06
+**Document Version**: v2.2
+**Date**: 2026-07-12
 **Status**: Draft
 **Owner**: Richie Ruan
 
@@ -87,8 +87,10 @@ Fireblocks receives an external inbound transaction
        ↓
 System identifies direction as inbound (external address → our Vault)
        ↓
-Step 1: Dedup check — query Sumsub by paymentTxnId + beneficiary wallet
-        for an existing inbound TR record
+Step 1: Dedup check — if paymentTxnId is known, query Sumsub by it alone
+        (the reliable unique key); otherwise require both the sender and
+        beneficiary wallet plus the amount (±1 tolerance) to check for an
+        existing inbound TR record
        ↓ not found
 Step 2a: Attempt direct API creation (POST /resources/kyt/txns,
          type=travelRule, direction=in)
@@ -114,8 +116,8 @@ Input userId (Sumsub externalUserId) + customer type (individual/company)
 Look up whether an Applicant already exists
        ↓ exists                          ↓ does not exist
    Reuse directly                Create by type:
-       │                         Individual → Level 1 (v4): MS_ 2.07.26
-       │                         Company    → basic-kyb-level v2_MS 1.06.26
+       │                         Individual → Level 1: OTC_MS 10.07.26
+       │                         Company    → basic-kyb-level OTC
        └───────────────┬──────────────────┘
                        ↓
             Generate KYC/KYB WebSDK AccessToken
@@ -178,7 +180,9 @@ This Applicant record is subsequently forced to be reused by the outbound Travel
 
 As the beneficiary VASP, when an on-chain deposit arrives without an accompanying Travel Rule data exchange, the system proactively initiates an after-the-fact review and freezes the funds until it clears:
 
-1. **Dedup check**: `findInboundTxn(paymentTxnId, beneficiaryWallet)` queries Sumsub by `paymentTxnId` + beneficiary wallet for an existing inbound TR record, avoiding duplicate creation
+1. **Dedup check**: `findInboundTxn(paymentTxnId, beneficiaryWallet, env, { counterpartyWallet, amount })` queries Sumsub for an existing inbound TR record, avoiding duplicate creation. Query strategy (per Sumsub's "Find specific TR transactions" reference):
+   - If `paymentTxnId` is known, it is trusted as the reliable unique key and used alone (plus the fixed `type=travelRule` / `direction=in` filters) — no wallet or amount filters are layered on top
+   - If `paymentTxnId` is unavailable, the sender wallet (`data.counterparty.paymentMethod.accountId`), beneficiary wallet (`data.applicant.paymentMethod.accountId`), and amount are all required; the amount uses a range filter (`data.info.amount__gte`/`__lte`) with **±1 tolerance**, not an exact match. If any of the three is missing, the dedup check is skipped and treated as "not found" (better to risk a duplicate creation than a false-positive match against an unrelated transaction)
 2. **Submission**:
    - First attempts the direct API: `POST /resources/kyt/txns` (`type=travelRule`, `direction=in`), which requires the Travel Rule rule pack to be enabled in Sumsub Dashboard → Rules Library
    - On HTTP 404 (rule pack not enabled), falls back to the WebSDK approach: check/create the Applicant, then call `POST /resources/tr/sdk/init` (`direction=in`) to generate a confirmation link
@@ -186,7 +190,7 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 4. **Notification**: Send a notification email to the beneficiary (with a confirmation link if the WebSDK path was used)
 
 **Freeze/unfreeze state tracking**:
-- Uses the `txn-freeze-store.js` in-memory Map with a dual-key strategy (`sumsub_trTxnId` and `'app:' + applicantId` both point to the same entry), supporting later state updates from either the direct-API or WebSDK path
+- Uses the `services/freeze-store.js` in-memory Map with a dual-key strategy (`sumsub_trTxnId` and `'app:' + applicantId` both point to the same entry), supporting later state updates from either the direct-API or WebSDK path
 - Sumsub pushes `applicantKytTxnApproved` → automatically calls `POST /v1/transactions/{txId}/unfreeze`
 - Sumsub pushes `applicantKytTxnRejected` → keeps the transaction frozen, records `trRejectedAt`, and flags it for manual handling
 - **Important limitation**: the Fireblocks freeze API only supports inbound transactions; calling it on an outbound transaction returns HTTP 400 (`code: 1434`) — fully consistent with this feature being scoped to inbound only
@@ -222,6 +226,7 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 - **Steps 1-3: Outbound Travel Rule** — forces reuse of the Applicant confirmed in Step 0 (see F-11); launches the Travel Rule WebSDK after obtaining the TR SDK Token
 - Supports Sandbox / Production environment switching
 - Displays real-time Sumsub / Fireblocks Webhook event logs (including freeze/unfreeze/status badges)
+- Plain static HTML + vanilla JS (no build step); page logic has been extracted from inline `<script>` blocks into standalone files under `public/js/*.js` (page structure and behavior unchanged — only the code organization changed, see Integration Guide Section 6)
 
 **Page**: `/travel-rule.html`
 
@@ -246,8 +251,8 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 #### F-11: Applicant KYC/KYB Segmentation (Core New Capability)
 
 - Supports both Individual and Company applicant types, auto-matching the appropriate KYC/KYB Level at creation time:
-  - Individual → `Level 1 (v4): MS_ 2.07.26`
-  - Company → `basic-kyb-level v2_MS 1.06.26`
+  - Individual → `Level 1: OTC_MS 10.07.26`
+  - Company → `basic-kyb-level OTC`
   (Both overridable via the `KYC_LEVEL_INDIVIDUAL` / `KYC_LEVEL_COMPANY` environment variables, and fully independent from the Travel Rule `trLevelName`)
 - Reuses existing Applicants (looked up by `externalUserId`), avoiding duplicate creation
 - Dedicated KYC/KYB WebSDK AccessToken endpoint: `POST /api/tr/kyc/access-token`
@@ -281,26 +286,29 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
                │ Webhook Push              │ API Calls / Webhook
                ▼                          ▼
 ┌─────────────────────────────────────────────────────────────┐
-│               This System (Node.js Express)                  │
+│         This System (Node.js Express, layered architecture)  │
 │                                                              │
-│  POST /api/fireblocks/webhook                                │
-│      ↓                                                       │
-│  fireblocks.js (signature verification → parsing → direction)│
-│      ↓                    ↓                                  │
-│  Outbound: Branch 1/2  Inbound: After Deposit                │
-│                        (dedup → submit → freeze → notify)    │
-│      ↓                    ↓                    ↓             │
-│  tr.js service (business logic + Applicant KYC/KYB segments)│
-│      ↓                    ↓                    ↓             │
-│  Sumsub API          nodemailer          fireblocks-client.js│
-│  (KYT/TR/Applicant)  (email sending)     (freeze/unfreeze/JWT)│
-│      ↑                                          │             │
-│      │           txn-freeze-store.js (in-memory freeze map)  │
-│      │                     ↑                    │             │
-│  POST /api/tr/webhook ─────┘                    │             │
-│  (Sumsub TR status change → drives unfreeze/keep-frozen) ─────┘│
+│  routes/ (HTTP layer, only parses requests/assembles responses) │
+│    fireblocks-routes.js   tr-routes.js                       │
+│      ↓                      ↓                                │
+│  webhooks/ (signature verification)                          │
+│    fireblocks-signature.js   sumsub-signature.js              │
+│      ↓                      ↓                                │
+│  services/ (business logic layer, no Express dependency,     │
+│             reusable by any caller)                           │
+│    fireblocks-transaction-service.js (outbound Branch 1/2 +   │
+│      inbound After Deposit orchestration)                     │
+│      ↓                ↓                ↓                      │
+│    applicant-service.js  travel-rule-service.js  notification- │
+│    (KYC/KYB Level)        (TR outbound/inbound)     service.js │
+│      ↓                ↓                ↓                      │
+│    sumsub-client.js   fireblocks-client.js   freeze-store.js /│
+│    (signing+requests)  (JWT+freeze/unfreeze)  fb/tr-event-log  │
+│      ↓                      ↓                                │
+│  Sumsub API              nodemailer                            │
 │                                                              │
-│  GET  /travel-rule.html (frontend: Step0 KYC + TR WebSDK)   │
+│  GET  /travel-rule.html (frontend: Step0 KYC + TR WebSDK; JS  │
+│         extracted from inline <script> into public/js/*.js)  │
 │  POST /api/tr/proxy      (API proxy)                         │
 │  GET  /health            (health check)                      │
 └───────────────────────────┬─────────────────────────────────┘
@@ -310,6 +318,8 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
           PostgreSQL       Redis       ngrok
           (users/records) (cache/session) (tunneling)
 ```
+
+**Layered dependency direction** (one-directional, no circular references): `routes/` → `webhooks/` + `services/*-service.js` → `services/sumsub-client.js` / `services/fireblocks-client.js`. See Integration Guide Section 3 for the full module reference and Section 4 for "Reusing the Backend Logic Elsewhere."
 
 ### 5.2 Technology Stack
 
@@ -352,7 +362,7 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 
 ### 6.2 In-Memory Data Structures
 
-**fbWebhookStore** (most recent 20 Fireblocks events, `src/fireblocks.js`)
+**fbWebhookStore** (most recent 20 Fireblocks events, `src/services/fb-event-log.js`)
 
 ```json
 {
@@ -384,7 +394,7 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 }
 ```
 
-**freezeStore** (freeze state map, `src/txn-freeze-store.js`, in-process `Map`, lost on restart)
+**freezeStore** (freeze state map, `src/services/freeze-store.js`, in-process `Map`, lost on restart)
 
 ```
 key: sumsub_trTxnId  or  'app:' + sumsub_applicantId   (both keys may point to the same entry object)
@@ -456,8 +466,8 @@ value: {
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `KYC_LEVEL_INDIVIDUAL` | `Level 1 (v4): MS_ 2.07.26` | KYC Level used when creating an individual customer's Applicant |
-| `KYC_LEVEL_COMPANY` | `basic-kyb-level v2_MS 1.06.26` | KYB Level used when creating a company customer's Applicant |
+| `KYC_LEVEL_INDIVIDUAL` | `Level 1: OTC_MS 10.07.26` | KYC Level used when creating an individual customer's Applicant |
+| `KYC_LEVEL_COMPANY` | `basic-kyb-level OTC` | KYB Level used when creating a company customer's Applicant |
 
 ### 8.3 Email Notification
 
@@ -494,7 +504,7 @@ value: {
 | Replace SMTP Service | Replace Mailtrap with a production SMTP provider (e.g. SendGrid, AWS SES) |
 | Remove ngrok | Use a real domain in production; remove the ngrok container from docker-compose |
 | Database persistence | PostgreSQL table schemas are reserved; business code integration is required to persist transaction records |
-| **Freeze-state persistence** | `txn-freeze-store.js` is currently a pure in-memory `Map` and is wiped on every service restart; before going to production this **must** be migrated to durable storage (SQLite/PostgreSQL/Redis), otherwise already-frozen transactions cannot be auto-unfrozen by a later Sumsub webhook after a restart and require manual intervention |
+| **Freeze-state persistence** | `services/freeze-store.js` is currently a pure in-memory `Map` and is wiped on every service restart; before going to production this **must** be migrated to durable storage (SQLite/PostgreSQL/Redis), otherwise already-frozen transactions cannot be auto-unfrozen by a later Sumsub webhook after a restart and require manual intervention |
 | Redis integration | Redis is included in docker-compose but unused; wire it in if session management or distributed caching is needed |
 | Travel Rule Level confirmation | Confirm the TR Level Name with Sumsub for the production environment; configure via `TR_LEVEL_NAME` |
 | **KYC/KYB Level confirmation** | Confirm with Sumsub the actual production individual/company Level names, configured via `KYC_LEVEL_INDIVIDUAL` / `KYC_LEVEL_COMPANY` (Sandbox and Production Level names may differ) |
@@ -513,7 +523,7 @@ value: {
 | In-memory event cache loss | Service restart causes Webhook history to be lost | Integrate PostgreSQL for persistence in production |
 | Email not configured | TR email cannot be sent for outbound/inbound transactions | System logs a warning and continues; set up monitoring alerts |
 | Fireblocks API rate limits | Wallet address lookup and freeze/unfreeze call frequency may be throttled | Cache address lookup results locally (current implementation re-queries each time; optimization possible) |
-| **Sumsub query-parameter signature mismatch** | Strings containing parentheses `()` (e.g. Level names) can be encoded differently than the server's normalization, causing `401 app-token-signature-mismatch` | `strictEncode()` in `tr.js` percent-encodes `( ) ! * '` explicitly, matching Sumsub's server-side normalization |
+| **Sumsub query-parameter signature mismatch** | Strings containing parentheses `()` (e.g. Level names) can be encoded differently than the server's normalization, causing `401 app-token-signature-mismatch` | `strictEncode()` in `services/sumsub-client.js` percent-encodes `( ) ! * '` explicitly, matching Sumsub's server-side normalization |
 | **Sandbox mock document overwrites real info** | A tester who clicks the "generate test document" shortcut during the WebSDK document-capture step ends up with a review result name that doesn't match the `info` submitted at Applicant creation | Upload a real/custom document image manually instead; or submit the document image directly via API to avoid triggering the Sandbox shortcut |
 
 ---

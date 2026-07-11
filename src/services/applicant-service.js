@@ -1,0 +1,78 @@
+'use strict';
+/**
+ * Sumsub Applicant 查找/创建服务（KYC/KYB）。
+ */
+const config       = require('../config');
+const { sumsubGet, sumsubPost, strictEncode } = require('./sumsub-client');
+
+const { kycLevelIndividual, kycLevelCompany } = config.sumsub;
+
+/**
+ * 通过 applicantId 获取 applicant 详情。
+ */
+async function getApplicant(applicantId, envName) {
+  return sumsubGet(`/resources/applicants/${applicantId}/one`, envName);
+}
+
+/**
+ * 通过 externalUserId 查找 applicant，不存在返回 null。
+ */
+async function findApplicant(externalUserId, envName) {
+  try {
+    return await sumsubGet(
+      `/resources/applicants/-;externalUserId=${encodeURIComponent(externalUserId)}/one`,
+      envName
+    );
+  } catch (e) {
+    if (e?.response?.status === 404) return null;
+    throw e;
+  }
+}
+
+/**
+ * 查找或创建 applicant。
+ * 返回 { created: bool, applicant }
+ *
+ * 检查逻辑：先按 externalUserId（即传入的 userId）查找是否已有 applicant，
+ * 若存在则直接复用；若不存在，则按客户类型创建，KYC/KYB level 默认：
+ *   individual → config.sumsub.kycLevelIndividual
+ *   company    → config.sumsub.kycLevelCompany
+ * （与 Travel Rule SDK 使用的 trLevelName 是两个不同的 level，互不影响）
+ *
+ * options.type:      'individual'（默认）| 'company'
+ * options.info:       applicant 基础信息
+ *   Individual: { firstName, lastName, country }
+ *   Company:    { companyName, registrationNumber, country }
+ * options.levelName: 显式覆盖创建时使用的 level（不传则按 type 自动选择 KYC/KYB level）
+ * options.env:        'sandbox' | 'production'（默认 config.sumsub.defaultEnv）
+ */
+async function getOrCreateApplicant(externalUserId, options = {}) {
+  const { type = 'individual', info = {}, levelName, env } = options;
+
+  const existing = await findApplicant(externalUserId, env);
+  if (existing) {
+    console.log(`[Applicant] 已存在: ${existing.id} (userId=${externalUserId})，跳过创建`);
+    return { created: false, applicant: existing };
+  }
+
+  const defaultKycLevel = type === 'company' ? kycLevelCompany : kycLevelIndividual;
+  const resolvedLevel   = levelName || defaultKycLevel;
+
+  const body = { externalUserId };
+  if (type !== 'individual') body.type = type;
+  if (Object.keys(info).length > 0) body.info = info;
+
+  const created = await sumsubPost(
+    `/resources/applicants?levelName=${strictEncode(resolvedLevel)}`,
+    body,
+    env
+  );
+  console.log(`[Applicant] 创建成功: ${created.id} (type=${type}, level=${resolvedLevel})`);
+  return { created: true, applicant: created };
+}
+
+module.exports = {
+  getApplicant,
+  findApplicant,
+  getOrCreateApplicant,
+};

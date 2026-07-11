@@ -1,9 +1,9 @@
 # Integration Guide
 
 **Project**: Fireblocks × Sumsub Travel Rule Compliance Integration Platform
-**Version**: v2.0
+**Version**: v2.2
 **Audience**: Backend engineers, DevOps, compliance technical integrators
-**Last Updated**: 2026-07-06
+**Last Updated**: 2026-07-12
 
 ---
 
@@ -12,11 +12,12 @@
 1. [Quick Start](#1-quick-start)
 2. [Environment Variables](#2-environment-variables)
 3. [Core Module Reference](#3-core-module-reference)
-4. [API Usage Guide](#4-api-usage-guide)
-5. [Frontend Page Guide](#5-frontend-page-guide)
-6. [Webhook Integration](#6-webhook-integration)
-7. [Testing & Debugging](#7-testing--debugging)
-8. [Production Integration Checklist](#8-production-integration-checklist)
+4. [Reusing the Backend Logic Elsewhere](#4-reusing-the-backend-logic-elsewhere)
+5. [API Usage Guide](#5-api-usage-guide)
+6. [Frontend Page Guide](#6-frontend-page-guide)
+7. [Webhook Integration](#7-webhook-integration)
+8. [Testing & Debugging](#8-testing--debugging)
+9. [Production Integration Checklist](#9-production-integration-checklist)
 
 ---
 
@@ -56,8 +57,8 @@ DEFAULT_NOTIFY_EMAIL=your_email@example.com
 FIREBLOCKS_API_KEY=your_fireblocks_api_key
 
 # Applicant KYC/KYB Levels (optional; defaults shown below apply if unset)
-KYC_LEVEL_INDIVIDUAL=Level 1 (v4): MS_ 2.07.26
-KYC_LEVEL_COMPANY=basic-kyb-level v2_MS 1.06.26
+KYC_LEVEL_INDIVIDUAL=Level 1: OTC_MS 10.07.26
+KYC_LEVEL_COMPANY=basic-kyb-level OTC
 ```
 
 ### 1.3 Start with Docker Compose
@@ -77,7 +78,7 @@ curl http://localhost:3000/health
 ```json
 {
   "status": "ok",
-  "timestamp": "2026-07-06T...",
+  "timestamp": "2026-07-12T...",
   "config": {
     "apiUrl": "https://api.sumsub.com",
     "tokenConfigured": true,
@@ -107,10 +108,10 @@ curl http://localhost:3000/api/ngrok-url
 
 Take the returned `https://xxxx.ngrok-free.dev` and set it in:
 1. `.env`'s `APP_BASE_URL`
-2. The Webhook URL in the Sumsub console (see Section 6)
-3. The Webhook URL in the Fireblocks console (see Section 6)
+2. The Webhook URL in the Sumsub console (see Section 7)
+3. The Webhook URL in the Fireblocks console (see Section 7)
 
-**A `docker compose restart app` is required after any code change to take effect** (Node.js `require()` caches modules at process startup; hot reload only applies when running via `npm run dev`'s nodemon).
+**A `docker compose restart app` is required after any code change to take effect** (Node.js `require()` caches modules at process startup; hot reload only applies when running via `npm run dev`'s nodemon). `public/` is a bind-mounted static directory, so frontend file changes need no restart.
 
 ---
 
@@ -131,8 +132,8 @@ Take the returned `https://xxxx.ngrok-free.dev` and set it in:
 | `TR_LEVEL_NAME` | No | `travel-rule-sdk` | Travel Rule SDK flow name |
 | `TR_LEVEL_NAMES` | No | same as above | Comma-separated list of Levels (frontend dropdown) |
 | `TR_SDK_TTL_SECS` | No | `3600` | SDK Token TTL (seconds) |
-| **`KYC_LEVEL_INDIVIDUAL`** | No | `Level 1 (v4): MS_ 2.07.26` | KYC Level used when creating an individual customer's Applicant |
-| **`KYC_LEVEL_COMPANY`** | No | `basic-kyb-level v2_MS 1.06.26` | KYB Level used when creating a company customer's Applicant |
+| `KYC_LEVEL_INDIVIDUAL` | No | `Level 1: OTC_MS 10.07.26` | KYC Level used when creating an individual customer's Applicant |
+| `KYC_LEVEL_COMPANY` | No | `basic-kyb-level OTC` | KYB Level used when creating a company customer's Applicant |
 | `FIREBLOCKS_API_KEY` | No | — | Fireblocks REST API Key (needed for both wallet lookup and freeze/unfreeze) |
 | `FIREBLOCKS_PUBLIC_KEY` | No | Built-in sandbox key | Production Webhook RSA public key (PEM format) |
 | `MAILTRAP_HOST` | No | `sandbox.smtp.mailtrap.io` | SMTP server |
@@ -162,11 +163,58 @@ Download the key file from Fireblocks Console → Settings → API Keys, rename 
 
 ## 3. Core Module Reference
 
+The backend follows a layered architecture: **routes (HTTP layer) → services (business logic layer) → webhooks (signature verification)**. Dependencies between the three layers flow in one direction only — there is no circular reference. `config.js` is the shared configuration center for every layer.
+
+```
+src/
+├── index.js               Application entry point (Express init + middleware + route mounting)
+├── config.js               Configuration center
+├── routes/                 HTTP layer: parses requests, assembles responses; logic delegates to services/
+│   ├── tr-routes.js         /api/tr/*
+│   └── fireblocks-routes.js /api/fireblocks/*
+├── services/                Business logic layer: no Express dependency, can be require()'d by anyone
+│   ├── sumsub-client.js               Sumsub signed HTTP client
+│   ├── applicant-service.js           Applicant find/create (KYC/KYB)
+│   ├── travel-rule-service.js         Travel Rule outbound Branch 1/2 + inbound After Deposit
+│   ├── fireblocks-client.js           Fireblocks REST API client (JWT)
+│   ├── fireblocks-transaction-service.js  Transaction info extraction + core orchestration
+│   ├── freeze-coordinator-service.js  TR status change → freeze/unfreeze coordination
+│   ├── freeze-store.js                In-memory freeze state map
+│   ├── event-log-store.js             Generic ring-buffer event log factory
+│   ├── fb-event-log.js / tr-event-log.js  Singleton event logs built on the factory above
+│   └── notification-service.js        Email notification (shared mailer + two templates)
+└── webhooks/                Webhook signature verification
+    ├── fireblocks-signature.js  RSA-SHA512 verification + payload parsing
+    └── sumsub-signature.js      HMAC-SHA256 verification
+```
+
+**Dependency graph** (all one-directional, no circular references):
+
+```
+routes/*-routes.js
+   → services/*-service.js, services/*-event-log.js, services/freeze-store.js, webhooks/*
+
+services/freeze-coordinator-service.js
+   → services/freeze-store.js, services/fireblocks-client.js, services/fb-event-log.js
+
+services/fireblocks-transaction-service.js
+   → services/fireblocks-client.js, services/applicant-service.js,
+     services/travel-rule-service.js, services/notification-service.js, services/freeze-store.js
+
+services/applicant-service.js, services/travel-rule-service.js
+   → services/sumsub-client.js
+
+services/sumsub-client.js, services/fireblocks-client.js, services/notification-service.js
+   → config.js
+```
+
+Route files (`routes/*-routes.js`) **export only the Express router itself** — unlike the old version, no extra properties (`.service`, `.fbWebhookStore`) are bolted onto the router object. Any caller that needs the business logic or event history `require()`s the relevant `services/*` module directly — this is exactly what makes Section 4's "reuse elsewhere" story possible.
+
 ### 3.1 config.js — Configuration Center
 
 **File**: [src/config.js](../src/config.js)
 
-All environment variables are parsed here once; other modules access configuration via `require('./config')` — direct `process.env` reads elsewhere are disallowed.
+All environment variables are parsed here once; other modules access configuration via `require('../config')` (from within `services/`, `routes/`, `webhooks/`) or `require('./config')` (from `src/` root) — direct `process.env` reads elsewhere are disallowed.
 
 **Key structure**:
 ```javascript
@@ -182,156 +230,71 @@ config.app.baseUrl                    // Application public URL
 
 **Multi-environment switching**: every API call accepts an optional `env` parameter (`'sandbox'` | `'production'`), defaulting to `config.sumsub.defaultEnv`.
 
-### 3.2 tr.js — Travel Rule Core Module
+### 3.2 services/sumsub-client.js — Sumsub Signed HTTP Client
 
-**File**: [src/tr.js](../src/tr.js)
+**File**: [src/services/sumsub-client.js](../src/services/sumsub-client.js)
 
-The most central business module in the system, with three responsibilities:
-
-**Responsibility A: Express routes (`/api/tr/*`)**
-
-Mounted onto Express via `module.exports = router`.
-
-**Responsibility B: Service functions (called by fireblocks.js)**
-
-Exported via `module.exports.service` — the core inter-module communication interface:
+The lowest-level communication module — only handles signing and requests, no business logic:
 
 ```javascript
-const trService = require('./tr').service;
-
-// Outbound
-trService.findExistingCase(walletAddress, env)        // Look up an existing KYT case (outbound Branch 1)
-trService.getApplicant(applicantId, env)              // Get Applicant details
-trService.getOrCreateApplicant(userId, options)        // Find or create Applicant (auto-selects KYC/KYB Level by type)
-trService.submitTravelRuleDirect(applicantId, txnInfo, env)  // Branch 1: direct TR submission
-trService.initWebSDKToken(userId, txnInfo, env)        // Branch 2: generate outbound WebSDK Token
-
-// Inbound After Deposit
-trService.findInboundTxn(paymentTxnId, beneficiaryWallet, env)  // Dedup check: existing inbound TR record?
-trService.createInboundTravelRule(txnInfo, env)        // Direct API creation of inbound TR (requires Dashboard rule pack)
-trService.initInboundWebSDK(txnInfo, env)              // WebSDK fallback (direction=in)
+const { sumsubGet, sumsubPost, sumsubDelete, sumsubPatch, strictEncode, resolveEnv, sign } =
+  require('./services/sumsub-client');
 ```
 
-**Responsibility C: Sumsub Webhook handling + freeze/unfreeze coordination**
-
-```javascript
-router.post('/webhook', ...)   // Receive Sumsub Webhook
-handleTrStatusChange(payload)  // applicantKytTxnApproved → unfreeze; applicantKytTxnRejected → keep frozen
-```
-
-**Applicant KYC/KYB Level auto-selection logic** (`getOrCreateApplicant` in [src/tr.js](../src/tr.js)):
-
-```javascript
-// When options.levelName is not explicitly given, select by customer type:
-const defaultKycLevel = type === 'company' ? kycLevelCompany : kycLevelIndividual;
-```
-
-This is fully independent from the `trLevelName` used by the Travel Rule SDK — neither overrides the other.
-
-**Strict encoding for signed parameters (`strictEncode()`)**:
-
-`encodeURIComponent` does not escape `( ) ! * '`, but Sumsub's server-side signature verification normalizes them to percent-encoding, causing the locally-computed HMAC to mismatch the path the server reconstructs (`401 app-token-signature-mismatch`). `strictEncode()` in `tr.js` additionally escapes these characters and is currently applied to the `levelName` query parameter during Applicant creation (KYC Level names themselves contain parentheses, e.g. `Level 1 (v4): MS_ 2.07.26`).
-
-**Sumsub API signing mechanism**:
-
-Every API call automatically generates an HMAC-SHA256 signature header:
-
+**Sumsub API signing mechanism**: every call automatically generates an HMAC-SHA256 signature header:
 ```
 X-App-Token:      <appToken>
 X-App-Access-Ts:  <unix_timestamp>
 X-App-Access-Sig: HMAC-SHA256(secretKey, ts + METHOD + path + bodyStr)
 ```
 
-The signing logic lives in the `sign()` function; callers don't need to worry about it.
+**Strict encoding for signed parameters (`strictEncode()`)**: `encodeURIComponent` does not escape `( ) ! * '`, but Sumsub's server-side signature verification normalizes them to percent-encoding, causing the locally-computed HMAC to mismatch the path the server reconstructs (`401 app-token-signature-mismatch`). `strictEncode()` additionally escapes these characters and is applied to the `levelName` query parameter during Applicant creation (KYC Level names themselves contain parentheses, e.g. `Level 1: OTC_MS 10.07.26`).
 
-### 3.3 fireblocks.js — Fireblocks Webhook Handler
+### 3.3 services/applicant-service.js — Applicant Find/Create
 
-**File**: [src/fireblocks.js](../src/fireblocks.js)
-
-**Core call chain**:
-
-```
-POST /api/fireblocks/webhook
-  ↓
-verifyFireblocksSignature()     ← RSA-SHA512 signature verification
-  ↓
-parseWebhookPayload()           ← compatible with new/legacy event formats
-  ↓
-handleTransactionCreated()      ← main business logic
-  ↓
-extractTxnInfo()                ← extracts normalized transaction info;
-                                   direction determined by source.type/destination.type
-  ↓
-(test-only) amount===0.014 and not already inbound → swap wallets, force inbound path
-  ↓
-if direction==='in':
-    Step 1  trService.findInboundTxn()                ← dedup check
-      ├── found=true  → skip creation, trStatus='existing'
-      └── found=false → Step 2a trService.createInboundTravelRule() (direct API)
-                           ├── success → trStatus='created'
-                           └── 404    → Step 2b getOrCreateApplicant() + initInboundWebSDK()
-                                        → trStatus='sdk_created'
-    Step 3 (only when trStatus is created/sdk_created):
-        fbClient.freezeTransaction(txnInfo.txnId)      ← freeze the inbound transaction
-        freezeStore.set(trTxnId, entry)
-        freezeStore.set('app:'+applicantId, entry)
-    Step 4  sendTREmail(sdkToken)                       ← send notification email
-else:
-    trService.findExistingCase()
-      ├── found=true → submitTravelRuleDirect()         ← Branch 1
-      └── found=false → getOrCreateApplicant()
-                           ↓
-                        initWebSDKToken()                ← Branch 2
-                           ↓
-                        sendTREmail(token)                ← send SDK link email
-```
-
-**Fireblocks Webhook signature verification**:
+**File**: [src/services/applicant-service.js](../src/services/applicant-service.js)
 
 ```javascript
-// Verify the fireblocks-signature header (Base64-encoded) with an RSA public key
-crypto.createVerify('RSA-SHA512')
-  .update(rawBodyString)
-  .verify(publicKey, signature, 'base64')
+const applicantService = require('./services/applicant-service');
+
+applicantService.findApplicant(externalUserId, env)     // Find by userId; returns null if not found
+applicantService.getApplicant(applicantId, env)          // Get details by applicantId
+applicantService.getOrCreateApplicant(userId, options)   // Find or create; auto-selects KYC/KYB Level by type
 ```
 
-Make sure to set `FIREBLOCKS_PUBLIC_KEY` to the production public key in production (sandbox and production use different keys).
+**Applicant KYC/KYB Level auto-selection logic** (`getOrCreateApplicant`):
+```javascript
+// When options.levelName is not explicitly given, select by customer type:
+const defaultKycLevel = type === 'company' ? kycLevelCompany : kycLevelIndividual;
+```
+This is fully independent from the `trLevelName` used by the Travel Rule SDK — neither overrides the other.
 
-**Direction detection reference** (per Fireblocks official documentation):
+### 3.4 services/travel-rule-service.js — Travel Rule Business Logic
 
-| `source.type` | `destination.type` | Result |
-|----------------|---------------------|--------|
-| `VAULT_ACCOUNT` / `INTERNAL_WALLET` | any | Outbound |
-| External type: `UNKNOWN` / `ONE_TIME_ADDRESS` / `EXTERNAL_WALLET`, etc. | `VAULT_ACCOUNT` / `INTERNAL_WALLET` | Inbound |
-
-### 3.4 txn-freeze-store.js — Freeze State Map (New Module)
-
-**File**: [src/txn-freeze-store.js](../src/txn-freeze-store.js)
-
-An in-process `Map` used to pass state between two asynchronous events — "an inbound transaction was frozen" and "Sumsub later pushes a TR status change" — while avoiding a circular dependency between `fireblocks.js` and `tr.js` (`tr.js` references `fireblocks.js`'s `fbWebhookStore` via a lazy `require('./fireblocks')` executed only inside `syncFbStore()`, avoiding a load-time circular-require error).
-
-**Dual-key strategy**:
+**File**: [src/services/travel-rule-service.js](../src/services/travel-rule-service.js)
 
 ```javascript
-// Key 1: Sumsub Travel Rule transaction ID (known in the direct-API path)
-freezeStore.set(trTxnId, entry);
+const trService = require('./services/travel-rule-service');
 
-// Key 2: 'app:' + applicantId (WebSDK path — the TR txnId doesn't exist yet, so applicantId is the fallback key)
-freezeStore.set(`app:${applicantId}`, entry);
+// Outbound
+trService.findExistingCase(walletAddress, env)               // Look up an existing KYT case (outbound Branch 1)
+trService.submitTravelRuleDirect(applicantId, txnInfo, env)  // Branch 1: direct TR submission
+trService.initWebSDKToken(userId, txnInfo, env)              // Branch 2: generate outbound WebSDK Token
 
-// Both keys point to the same entry object, so updating via either key
-// is reflected when reading through the other
+// Inbound After Deposit
+trService.findInboundTxn(paymentTxnId, beneficiaryWallet, env, { counterpartyWallet, amount })
+  // Dedup check: paymentTxnId alone decides the match if known (the reliable unique key);
+  // otherwise the sender wallet, beneficiary wallet, and amount (±1 range) are all required —
+  // missing any of the three is treated as "not found"
+trService.createInboundTravelRule(txnInfo, env)  // Direct API creation of inbound TR (requires Dashboard rule pack)
+trService.initInboundWebSDK(txnInfo, env)        // WebSDK fallback (direction=in)
 ```
 
-**Known limitation**: this Map lives entirely in memory and is wiped on every service restart. To restore a transaction's freeze mapping after a restart, call `POST /api/fireblocks/freeze/register` (see Section 4.6) to manually re-register it. Before going to production, this **must** be migrated to durable storage (SQLite / PostgreSQL / Redis) — see the checklist in Section 8.
+### 3.5 services/fireblocks-client.js — Fireblocks REST API Client
 
-### 3.5 fireblocks-client.js — Fireblocks REST API Client
-
-**File**: [src/fireblocks-client.js](../src/fireblocks-client.js)
+**File**: [src/services/fireblocks-client.js](../src/services/fireblocks-client.js)
 
 Only enabled when both `FIREBLOCKS_API_KEY` and the private key file are configured (checked via `isConfigured()`).
-
-**Main functions**:
 
 | Function | Endpoint | Purpose |
 |----------|----------|---------|
@@ -340,32 +303,148 @@ Only enabled when both `FIREBLOCKS_API_KEY` and the private key file are configu
 | `unfreezeTransaction(txId)` | `POST /v1/transactions/{txId}/unfreeze` | Unfreeze a transaction |
 
 **JWT authentication format**:
-
 ```
 Header: X-API-Key: <apiKey>
 Header: Authorization: Bearer <jwt>
 
 JWT payload:
-{
-  "uri": "/v1/transactions/{txId}/freeze",
-  "nonce": "<uuid>",
-  "iat": <now>,
-  "exp": <now+30>,
-  "sub": "<apiKey>",
-  "bodyHash": "<sha256(body)>"
-}
+{ "uri": "/v1/transactions/{txId}/freeze", "nonce": "<uuid>", "iat": <now>,
+  "exp": <now+30>, "sub": "<apiKey>", "bodyHash": "<sha256(body)>" }
 ```
-
 The JWT is signed with RS256 using the RSA private key in `auth/fireblocks_secret.key`, with a 30-second TTL.
 
-### 3.6 index.js — Application Entry Point
+### 3.6 services/fireblocks-transaction-service.js — Core Business Orchestration
+
+**File**: [src/services/fireblocks-transaction-service.js](../src/services/fireblocks-transaction-service.js)
+
+The orchestration center for the entire outbound/inbound flow, pure business logic with no Express dependency:
+
+```javascript
+const txnService = require('./services/fireblocks-transaction-service');
+
+txnService.extractTxnInfo(data, resourceId)          // Extract normalized transaction info from Fireblocks webhook data
+txnService.handleTransactionCreated(data, env, resourceId)  // Main orchestrator: outbound Branch 1/2 or inbound After Deposit
+```
+
+**`handleTransactionCreated` call chain**:
+
+```
+extractTxnInfo()                ← direction determined by source.type/destination.type
+  ↓
+(test-only) amount===0.014 and not already inbound → swap wallets, force inbound path
+  ↓
+if direction==='in':
+    Step 1  trService.findInboundTxn()                ← dedup check
+      ├── found=true  → skip creation, trStatus='existing'
+      └── found=false → Step 2a trService.createInboundTravelRule() (direct API)
+                           ├── success → trStatus='created'
+                           └── 404    → Step 2b applicantService.getOrCreateApplicant() + trService.initInboundWebSDK()
+                                        → trStatus='sdk_created'
+    Step 3 (only when trStatus is created/sdk_created):
+        fbClient.freezeTransaction(txnInfo.txnId)      ← freeze the inbound transaction
+        freezeStore.set(trTxnId, entry)
+        freezeStore.set('app:'+applicantId, entry)
+    Step 4  notify.sendTransactionEmail(...)            ← send notification email
+else:
+    trService.findExistingCase()
+      ├── found=true → submitTravelRuleDirect()         ← Branch 1
+      └── found=false → applicantService.getOrCreateApplicant()
+                           ↓
+                        trService.initWebSDKToken()      ← Branch 2
+                           ↓
+                        notify.sendTransactionEmail(...) ← send SDK link email
+```
+
+**Direction detection reference** (per Fireblocks official documentation):
+
+| `source.type` | `destination.type` | Result |
+|----------------|---------------------|--------|
+| `VAULT_ACCOUNT` / `INTERNAL_WALLET` | any | Outbound |
+| External type: `UNKNOWN` / `ONE_TIME_ADDRESS` / `EXTERNAL_WALLET`, etc. | `VAULT_ACCOUNT` / `INTERNAL_WALLET` | Inbound |
+
+### 3.7 services/freeze-coordinator-service.js — Freeze/Unfreeze Coordination
+
+**File**: [src/services/freeze-coordinator-service.js](../src/services/freeze-coordinator-service.js)
+
+```javascript
+const freezeCoordinator = require('./services/freeze-coordinator-service');
+freezeCoordinator.handleTrStatusChange(payload)  // applicantKytTxnApproved → unfreeze; Rejected → keep frozen
+```
+
+Internally depends on `services/freeze-store.js` (look up freeze records), `services/fireblocks-client.js` (call the unfreeze API), and `services/fb-event-log.js` (write freeze/unfreeze state back to the event panel) — all three are leaf modules, so there is no circular dependency, eliminating the old `tr.js` lazy `require('./fireblocks')` circular-reference hack.
+
+### 3.8 services/freeze-store.js — Freeze State Map
+
+**File**: [src/services/freeze-store.js](../src/services/freeze-store.js)
+
+An in-process `Map` with a dual-key strategy:
+
+```javascript
+// Key 1: Sumsub Travel Rule transaction ID (known in the direct-API path)
+freezeStore.set(trTxnId, entry);
+// Key 2: 'app:' + applicantId (WebSDK path — TR txnId doesn't exist yet, applicantId is the fallback key)
+freezeStore.set(`app:${applicantId}`, entry);
+// Both keys point to the same entry object, so updating via either key is reflected via the other
+```
+
+**Known limitation**: this Map lives entirely in memory and is wiped on every service restart. To restore a transaction's freeze mapping after a restart, call `POST /api/fireblocks/freeze/register` (see Section 5.6) to manually re-register it. Before going to production, this **must** be migrated to durable storage (SQLite / PostgreSQL / Redis) — see the checklist in Section 9.
+
+### 3.9 services/event-log-store.js, fb-event-log.js, tr-event-log.js — Event Logs
+
+**File**: [src/services/event-log-store.js](../src/services/event-log-store.js)
+
+A generic ring-buffer factory; `fb-event-log.js` (capacity 20, Fireblocks events) and `tr-event-log.js` (capacity 50, Sumsub webhook events) are both singletons built on it:
+
+```javascript
+const fbEventLog = require('./services/fb-event-log');
+fbEventLog.add(event)          // Insert a new event at the front; oldest is dropped once over capacity
+fbEventLog.recent(limit)       // Get the most recent N entries
+fbEventLog.find(predicate)     // Find by condition (returns the original object reference, mutable in place)
+fbEventLog.at(index)           // Get by index (used by /resend-email to locate an event)
+```
+
+### 3.10 services/notification-service.js — Email Notification
+
+**File**: [src/services/notification-service.js](../src/services/notification-service.js)
+
+Two historically-independent email-sending functions now share one mailer singleton, but each keeps its own template:
+
+```javascript
+const notify = require('./services/notification-service');
+notify.sendOutboundManualEmail({ toEmail, toName, sdkToken, amount, currencyCode, direction, fromWallet, toWallet, txnId })
+  // Used by the /api/tr/init/out manual test route
+notify.sendTransactionEmail({ toEmail, toName, sdkToken, txnInfo })
+  // Used by the real outbound/inbound flow driven by the Fireblocks webhook
+  // (including the inbound "notification only, no SDK link" scenario)
+```
+
+### 3.11 webhooks/fireblocks-signature.js, sumsub-signature.js — Signature Verification
+
+**File**: [src/webhooks/fireblocks-signature.js](../src/webhooks/fireblocks-signature.js), [src/webhooks/sumsub-signature.js](../src/webhooks/sumsub-signature.js)
+
+```javascript
+const { verifyFireblocksSignature, parseWebhookPayload } = require('./webhooks/fireblocks-signature');
+// Verify the fireblocks-signature header (Base64-encoded) with an RSA public key
+crypto.createVerify('RSA-SHA512').update(rawBodyString).verify(publicKey, signature, 'base64')
+
+const { verifySumsubSignature } = require('./webhooks/sumsub-signature');
+// Compares HMAC-SHA256(WEBHOOK_SECRET, rawBody) against the x-payload-digest header
+```
+Make sure to set `FIREBLOCKS_PUBLIC_KEY` to the production public key in production (sandbox and production use different keys).
+
+### 3.12 routes/tr-routes.js, fireblocks-routes.js — HTTP Route Layer
+
+**File**: [src/routes/tr-routes.js](../src/routes/tr-routes.js), [src/routes/fireblocks-routes.js](../src/routes/fireblocks-routes.js)
+
+Do exactly three things: parse `req.body`/`req.query`, call the corresponding `services/*` function, assemble the JSON response. No business decisions live here — this is precisely what lets Section 4 reuse the same business logic without ever starting Express.
+
+### 3.13 index.js — Application Entry Point
 
 **File**: [src/index.js](../src/index.js)
 
-Handles Express app initialization, middleware configuration, route mounting, and the legacy KYC endpoints.
+Handles Express app initialization, middleware configuration, route mounting (`routes/tr-routes.js` and `routes/fireblocks-routes.js`), and the legacy KYC endpoints (`/api/sumsub/*`, single-environment, legacy).
 
 **Middleware notes**:
-
 ```javascript
 // Webhook endpoints need the raw body for signature verification; everything else uses JSON parsing
 app.use((req, res, next) => {
@@ -374,14 +453,92 @@ app.use((req, res, next) => {
   express.json()(req, res, next);
 });
 ```
-
 Note: any new endpoint that requires webhook signature verification must be added to this path check.
 
 ---
 
-## 4. API Usage Guide
+## 4. Reusing the Backend Logic Elsewhere
 
-### 4.1 Check/Create Applicant + Get a KYC/KYB WebSDK Token (New)
+Every module under `services/` is a **plain Node.js module** — it only depends on `config.js` and on each other, never on Express, `req`, or `res`. That means any future caller — a CLI script, another Node service, a message-queue consumer, a scheduled job — can `require()` these modules directly to reuse the exact same business logic, without going through the HTTP layer and without starting this application's Express server.
+
+### 4.1 Prerequisites
+
+- The caller needs access to the same `.env` (or equivalent environment variables), since `services/sumsub-client.js` and `services/fireblocks-client.js` both read credentials via `config.js`
+- If the caller lives inside the same Node process / same `node_modules` (e.g. a script under `scripts/`), a relative `require('../src/services/...')` is sufficient
+- If the caller is a fully separate project, `src/services/`, `src/config.js` (and their dependencies: `axios`, `nodemailer`) need to be copied over or brought in as an internal package
+
+### 4.2 Example: Creating an Applicant and Generating a KYC WebSDK Token from a Script
+
+Bypassing the `POST /api/tr/kyc/access-token` HTTP route and calling the underlying services directly:
+
+```javascript
+// e.g. scripts/create-applicant.js
+const applicantService = require('../src/services/applicant-service');
+const { sumsubPost }    = require('../src/services/sumsub-client');
+const config            = require('../src/config');
+
+async function main() {
+  const { created, applicant } = await applicantService.getOrCreateApplicant('user_001', {
+    type: 'individual',
+    info: { firstName: 'Richie', lastName: 'Ruan', country: 'AUS' },
+    env: 'sandbox',
+  });
+
+  const levelName = config.sumsub.kycLevelIndividual;
+  const tokenData = await sumsubPost('/resources/accessTokens/sdk', {
+    userId: 'user_001', levelName, ttlInSecs: 3600,
+  }, 'sandbox');
+
+  console.log({ created, applicantId: applicant.id, token: tokenData.token });
+}
+
+main();
+```
+
+### 4.3 Example: Processing a Fireblocks Transaction from a Non-Express Trigger Source
+
+Suppose the future trigger isn't the official Fireblocks webhook but a message consumed from a queue (SQS/RabbitMQ) — the business logic is fully reused; only the trigger mechanism changes from "HTTP POST" to "queue consumer callback":
+
+```javascript
+const txnService = require('../src/services/fireblocks-transaction-service');
+
+async function onQueueMessage(fireblocksEventData, resourceId) {
+  const result = await txnService.handleTransactionCreated(
+    fireblocksEventData,
+    'sandbox',   // or select the env dynamically per your business rules
+    resourceId
+  );
+  // result.action: 'direct_submit' | 'websdk_created' | 'inbound_tr' | 'skipped'
+  console.log(`Processed: action=${result.action}, trStatus=${result.trStatus}`);
+}
+```
+
+`handleTransactionCreated` already handles direction detection, dedup checks, TR submission/WebSDK fallback, freezing, email sending, and event-log updates internally (to plug in a separate event log, additionally call `services/fb-event-log.js`'s `.add()`) — the caller doesn't need to reimplement any of it.
+
+### 4.4 Example: Triggering Freeze/Unfreeze Coordination Independently of `/api/tr/webhook`
+
+```javascript
+const freezeCoordinator = require('../src/services/freeze-coordinator-service');
+
+// Assume the TR review result was learned via a different channel than Sumsub's HTTP webhook
+await freezeCoordinator.handleTrStatusChange({
+  type: 'applicantKytTxnApproved',   // or 'applicantKytTxnRejected'
+  applicantId: '6a4...',
+  kytTxnId: 'd162baeb-...',
+});
+```
+
+### 4.5 Reuse Boundaries and Caveats
+
+- **Stateful modules are process-level singletons**: `services/freeze-store.js`, `services/fb-event-log.js`, and `services/tr-event-log.js` are all module-level singletons (`module.exports = new Map()` / `createEventLogStore(...)`). If the caller runs in the same Node process as the Express app, they share the same in-memory state; if running in a different process or on a different machine, each holds independent state — in that scenario, complete the persistence work required in Section 9.3 first, otherwise freeze records cannot be shared across processes
+- **Don't bypass `applicant-service.js` to call the raw Sumsub API directly**: Applicant creation involves the KYC/KYB Level auto-selection logic (Section 3.3) — calling `sumsub-client.js` directly against `/resources/applicants` risks missing this business rule
+- **`fireblocks-client.js`'s JWT has a 30-second TTL**: don't cache or reuse a generated JWT — a fresh one is generated on every call, which is expected behavior
+
+---
+
+## 5. API Usage Guide
+
+### 5.1 Check/Create Applicant + Get a KYC/KYB WebSDK Token
 
 **Purpose**: Before starting a Travel Rule flow, ensure the customer's KYC/KYB Applicant has been created with the correct type and Level. This is outbound Step 0, and can also be used standalone.
 
@@ -409,16 +566,16 @@ Content-Type: application/json
   "data": {
     "created": true,               // whether a new Applicant was created (false = reused existing)
     "applicantId": "6a4...",
-    "levelName": "Level 1 (v4): MS_ 2.07.26",
+    "levelName": "Level 1: OTC_MS 10.07.26",
     "token": "_act-sbx-...",       // KYC WebSDK Token
     "userId": "user_001"
   }
 }
 ```
 
-Record the `applicantId` and pass it into a subsequent `/api/tr/init/out` call to force reuse of the same Applicant (see Section 4.2).
+Record the `applicantId` and pass it into a subsequent `/api/tr/init/out` call to force reuse of the same Applicant (see Section 5.2).
 
-### 4.2 Generate a Travel Rule SDK Token (Outbound)
+### 5.2 Generate a Travel Rule SDK Token (Outbound)
 
 **Purpose**: Manually generate a TR confirmation link for a user, typically called by a back-office admin system.
 
@@ -459,7 +616,7 @@ Content-Type: application/json
 
 > **Important**: If `applicantId` is provided, the backend calls `getApplicant(applicantId)` directly to reuse that record, completely bypassing the `userId`-based lookup/creation logic — guaranteeing the same Applicant is used as in Step 0 (`/api/tr/kyc/access-token`).
 
-### 4.3 Query the KYT Transaction List
+### 5.3 Query the KYT Transaction List
 
 ```bash
 GET /api/tr/txns?limit=10&offset=0&direction=out&env=sandbox
@@ -470,7 +627,7 @@ GET /api/tr/txns?limit=10&offset=0&direction=out&env=sandbox
 - `direction`: `in` / `out` (optional; returns all if omitted)
 - `wallet`: filter by sender wallet address
 
-### 4.4 Generic API Proxy (Debugging)
+### 5.4 Generic API Proxy (Debugging)
 
 ```bash
 POST /api/tr/proxy
@@ -487,23 +644,23 @@ The proxy automatically attaches Sumsub signature headers, so the frontend doesn
 
 **Note**: if a query-parameter value in `path` contains `( ) ! * '` (e.g. a custom Level name), you must strictly encode it yourself (see `strictEncode()` in Section 3.2) — otherwise you may trigger `401 app-token-signature-mismatch`.
 
-### 4.5 Resend TR/KYC Email
+### 5.5 Resend TR/KYC Email
 
 ```bash
 POST /api/fireblocks/resend-email
 Content-Type: application/json
 
 {
-  "index": 0,                     # Index into fbWebhookStore (0 = most recent)
+  "index": 0,                     # Index into the event log (0 = most recent, see Section 3.9 fb-event-log.js)
   "email": "other@example.com"   # Optional, overrides the original recipient
 }
 ```
 
 The system automatically picks the correct token-regeneration path based on the event's direction: `initWebSDKToken` for outbound, `initInboundWebSDK` for inbound.
 
-### 4.6 Restore a Freeze Record (New — Use After a Service Restart)
+### 5.6 Restore a Freeze Record (Use After a Service Restart)
 
-**Purpose**: `txn-freeze-store.js` is a pure in-memory Map, so a service restart (`docker compose restart app`) wipes all freeze mappings. If a transaction is still in the "frozen, awaiting a later Sumsub webhook to unfreeze" state, its mapping must be manually re-registered — otherwise the `applicantKytTxnApproved` event Sumsub pushes will have no matching `fbTxnId` and cannot trigger an automatic unfreeze.
+**Purpose**: `services/freeze-store.js` is a pure in-memory Map, so a service restart (`docker compose restart app`) wipes all freeze mappings. If a transaction is still in the "frozen, awaiting a later Sumsub webhook to unfreeze" state, its mapping must be manually re-registered — otherwise the `applicantKytTxnApproved` event Sumsub pushes will have no matching `fbTxnId` and cannot trigger an automatic unfreeze.
 
 ```bash
 POST /api/fireblocks/freeze/register
@@ -518,22 +675,40 @@ Content-Type: application/json
 
 Provide at least one of `kytTxnId` / `applicantId` (both is recommended, for the dual-key storage to be more robust). The corresponding `kytTxnId` can be looked up via `GET /api/tr/txns` or the Sumsub Dashboard.
 
-### 4.7 Simulate Outbound/Inbound Tests
+### 5.7 Simulate Outbound/Inbound Tests
 
 ```bash
 POST /api/fireblocks/test/outbound
 POST /api/fireblocks/test/inbound
 ```
 
-Parameters are similar to Sections 4.1/4.2 (`fromWallet` / `toWallet` / `amount` / `asset` / `email` / `name` / `env`) and trigger exactly the same business logic as a real webhook, but skip signature verification. **The inbound test runs the full After Deposit flow (dedup check → submit TR → freeze → notify).**
+Parameters are similar to Sections 5.1/5.2 (`fromWallet` / `toWallet` / `amount` / `asset` / `email` / `name` / `env`) and trigger exactly the same business logic as a real webhook (internally calling the same `handleTransactionCreated` in `services/fireblocks-transaction-service.js`), but skip signature verification. **The inbound test runs the full After Deposit flow (dedup check → submit TR → freeze → notify).**
 
 **Magic test amount**: for a transaction in either direction, if `amount` is exactly `0.014`, the system automatically swaps the sender/receiver wallets and forces the inbound path — this lets you verify the full inbound freeze flow even if it's only convenient to initiate an "outbound" transaction on the Fireblocks side, without constructing a real inbound transaction.
 
 ---
 
-## 5. Frontend Page Guide
+## 6. Frontend Page Guide
 
-### 5.1 Travel Rule / KYC Page `/travel-rule.html`
+The frontend is plain static HTML + vanilla JS (no build step), served directly by Express's `express.static('public')`. Each page's JS logic has been extracted from its inline `<script>` block into a standalone file under `public/js/`; the HTML pages themselves now only contain markup plus `<script src="...">` references:
+
+```
+public/
+├── js/
+│   ├── dom-utils.js     shared DOM helpers g()/v() (used by all three main pages, byte-level dedup)
+│   ├── index.js         logic for index.html (health-check polling)
+│   ├── travel-rule.js   logic for travel-rule.html (Step0 KYC + TR WebSDK + event panels)
+│   ├── test-cases.js    logic for test-cases.html (pre-built test cases)
+│   └── api-tester.js    logic for api-tester.html (generic API debugging console)
+├── index.html
+├── travel-rule.html
+├── test-cases.html
+└── api-tester.html
+```
+
+These `<script>` tags are all classic (non-`type="module"`) scripts, so the functions referenced by inline `onclick="fn()"` attributes throughout each page are declared in global scope exactly as before — load order and execution timing are identical to the previous inline `<script>` blocks; no page behavior changed.
+
+### 6.1 Travel Rule / KYC Page `/travel-rule.html`
 
 **Outbound tab structure**:
 
@@ -567,7 +742,7 @@ Parameters are similar to Sections 4.1/4.2 (`fromWallet` / `toWallet` / `amount`
 https://your-app.com/travel-rule.html?token=eyJ...&direction=out&amount=1.5&currency=ETH
 ```
 
-### 5.2 API Tester `/api-tester.html`
+### 6.2 API Tester `/api-tester.html`
 
 Provides a visual interface for calling all backend APIs — ideal for development debugging:
 
@@ -576,7 +751,7 @@ Provides a visual interface for calling all backend APIs — ideal for developme
 - Response highlighting
 - Sandbox / Production environment switching
 
-### 5.3 Test Cases Page `/test-cases.html`
+### 6.3 Test Cases Page `/test-cases.html`
 
 Pre-built integration test scenarios, including:
 - Outbound flow (Branch 1 / Branch 2, including individual/company Applicant type toggling)
@@ -588,24 +763,24 @@ Each test case can be run independently, with automatic comparison against expec
 
 ---
 
-## 6. Webhook Integration
+## 7. Webhook Integration
 
-### 6.1 Sumsub Webhook Configuration
+### 7.1 Sumsub Webhook Configuration
 
 1. Log into the [Sumsub Console](https://cockpit.sumsub.com) → Settings → Webhooks
 2. Add the webhook URL: `https://your-app.com/api/tr/webhook`
 3. Copy the Sumsub-generated Webhook Secret into `.env`'s `WEBHOOK_SECRET`
 4. Select the event types to subscribe to — **must include**: `applicantKytTxnApproved`, `applicantKytTxnRejected`, `applicantKytTxnAwaitingUser` (these drive the freeze/unfreeze logic)
 
-**Signature verification**: Sumsub includes an HMAC-SHA256 signature in the `x-payload-digest` header of every webhook request:
+**Signature verification**: Sumsub includes an HMAC-SHA256 signature in the `x-payload-digest` header of every webhook request, verified by `webhooks/sumsub-signature.js`'s `verifySumsubSignature()`:
 
 ```
 HMAC-SHA256(WEBHOOK_SECRET, rawBody) → hex string
 ```
 
-The system verifies this automatically and returns HTTP 403 on mismatch.
+Returns HTTP 403 on mismatch.
 
-**TR status change → freeze/unfreeze coordination**:
+**TR status change → freeze/unfreeze coordination** (handled by `services/freeze-coordinator-service.js`):
 
 ```
 applicantKytTxnApproved     → look up the transaction in freezeStore → fbClient.unfreezeTransaction() → auto-unfreeze
@@ -621,13 +796,13 @@ curl -X POST http://localhost:3000/api/tr/webhook \
   -d '{"type":"applicantKytTxnApproved","applicantId":"...","kytTxnId":"..."}'
 ```
 
-### 6.2 Fireblocks Webhook Configuration
+### 7.2 Fireblocks Webhook Configuration
 
 1. Log into the [Fireblocks Console](https://console.fireblocks.io) → Settings → Webhooks
 2. Add the webhook URL: `https://your-app.com/api/fireblocks/webhook`
 3. Select the event type: `TRANSACTION_CREATED`
 
-**Signature verification**: Fireblocks uses asymmetric RSA-SHA512 signing, delivered via the Base64-encoded `fireblocks-signature` header.
+**Signature verification**: Fireblocks uses asymmetric RSA-SHA512 signing, delivered via the Base64-encoded `fireblocks-signature` header, verified by `webhooks/fireblocks-signature.js`'s `verifyFireblocksSignature()`.
 
 **Obtaining the production public key**:
 - Sandbox key: already built into `src/config.js` (`FIREBLOCKS_SANDBOX_PUBLIC_KEY`)
@@ -635,9 +810,9 @@ curl -X POST http://localhost:3000/api/tr/webhook \
 
 **Important**: the webhook handler executes its business logic **after** returning HTTP 200, preventing processing timeouts from causing Fireblocks to retry.
 
-### 6.3 User Email Extraction Rules
+### 7.3 User Email Extraction Rules
 
-The Fireblocks webhook itself carries no user email; the system extracts one in this priority order:
+The Fireblocks webhook itself carries no user email; `services/fireblocks-transaction-service.js`'s `extractTxnInfo()` extracts one in this priority order:
 
 ```
 data.customerRefId        → used as the email if it contains '@'
@@ -650,9 +825,9 @@ DEFAULT_NOTIFY_EMAIL      → the default configured in .env
 
 ---
 
-## 7. Testing & Debugging
+## 8. Testing & Debugging
 
-### 7.1 CLI Test Scripts
+### 8.1 CLI Test Scripts
 
 ```bash
 # Test the full outbound flow (Branch 2: new wallet)
@@ -672,7 +847,9 @@ node scripts/test-mock-tr.js \
   --name="Test User"
 ```
 
-### 7.2 Verify Sumsub Connectivity
+`scripts/test-mock-tr.js` calls the local HTTP API (`/api/fireblocks/test/*`) via `axios` — it does not `require()` `src/services/*` directly, so it is unaffected by the backend directory restructuring. If you'd like to bypass HTTP and call the business logic directly for scripted testing, see the patterns in Section 4.
+
+### 8.2 Verify Sumsub Connectivity
 
 ```bash
 # Health check (confirms credentials are configured)
@@ -685,7 +862,7 @@ curl "http://localhost:3000/api/tr/txns?limit=5"
 curl http://localhost:3000/api/tr/meta
 ```
 
-### 7.3 View Webhook Event History
+### 8.3 View Webhook Event History
 
 ```bash
 # View recent Fireblocks webhook events (including freeze/unfreeze status)
@@ -695,7 +872,7 @@ curl http://localhost:3000/api/fireblocks/webhook/recent
 curl http://localhost:3000/api/tr/webhook/recent
 ```
 
-### 7.4 Manually Verify the Full Inbound Freeze/Unfreeze Flow
+### 8.4 Manually Verify the Full Inbound Freeze/Unfreeze Flow
 
 ```bash
 # 1. Simulate an inbound transaction to trigger the After Deposit flow
@@ -726,20 +903,20 @@ curl -X POST http://localhost:3000/api/tr/webhook \
 curl http://localhost:3000/api/fireblocks/webhook/recent | jq '.data[0]'
 ```
 
-### 7.5 Troubleshooting Common Issues
+### 8.5 Troubleshooting Common Issues
 
 **Issue: Sumsub API returns 401 `app-token-signature-mismatch`**
 - Common cause: check that `.env`'s `SUMSUB_APP_TOKEN` and `SUMSUB_SECRET_KEY` are correct, and that you're using the Sandbox Token (`sbx:` prefix), not a Production Token
-- **Special cause (special characters in query parameters)**: if the request path's query string contains `( ) ! * '` (typical example: a Level name like `Level 1 (v4): MS_ 2.07.26`), `encodeURIComponent` won't escape these characters, but Sumsub's server-side signature check normalizes them to percent-encoding, so the locally computed HMAC won't match the server-reconstructed path. Fix: use `strictEncode()` from `tr.js` instead of the native `encodeURIComponent()` for these parameters
+- **Special cause (special characters in query parameters)**: if the request path's query string contains `( ) ! * '` (typical example: a Level name like `Level 1: OTC_MS 10.07.26`), `encodeURIComponent` won't escape these characters, but Sumsub's server-side signature check normalizes them to percent-encoding, so the locally computed HMAC won't match the server-reconstructed path. Fix: use `strictEncode()` from `services/sumsub-client.js` instead of the native `encodeURIComponent()` for these parameters
 
 **Issue: an inbound transaction's Travel Rule record was created but the transaction wasn't frozen**
-- Check that `FIREBLOCKS_API_KEY` and `auth/fireblocks_secret.key` are correctly configured (`fbClient.isConfigured()` returning false skips the freeze step)
+- Check that `FIREBLOCKS_API_KEY` and `auth/fireblocks_secret.key` are correctly configured (`services/fireblocks-client.js`'s `isConfigured()` returning false skips the freeze step)
 - Check the transaction's `trStatus` — if it's `created` or `sdk_created` the freeze should have run; if the dedup check found an existing TR record (`trStatus='existing'`), the system intentionally skips freezing (treated as already handled)
 - The Fireblocks freeze API **only supports inbound transactions** — calling it on an outbound transaction by mistake returns `HTTP 400 code:1434 "Outbound transaction is not supported for freeze"`, which is expected behavior
 
 **Issue: Sumsub pushed `applicantKytTxnApproved` but the transaction wasn't auto-unfrozen**
-- Most common cause: the service restarted between the freeze and the Sumsub push, wiping the in-memory `freezeStore`. Use `POST /api/fireblocks/freeze/register` to manually restore the mapping (see Section 4.6), then have Sumsub re-push the event (Dashboard event-history Resend, or simulate locally via `POST /api/tr/webhook`)
-- Check whether the `applicantId` / `kytTxnId` in the webhook payload match the keys stored in `freezeStore` when the freeze happened
+- Most common cause: the service restarted between the freeze and the Sumsub push, wiping `services/freeze-store.js`'s in-memory map. Use `POST /api/fireblocks/freeze/register` to manually restore the mapping (see Section 5.6), then have Sumsub re-push the event (Dashboard event-history Resend, or simulate locally via `POST /api/tr/webhook`)
+- Check whether the `applicantId` / `kytTxnId` in the webhook payload match the keys stored in `freeze-store.js` when the freeze happened
 
 **Issue: an Applicant created via the WebSDK shows the name `John Sandbox Mock-Doe`, not matching the `applicantInfo` submitted**
 - This is not a data bug: the Applicant creation API (`/resources/applicants`) correctly stores whatever `info.firstName/lastName` you pass — verify via `GET /resources/applicants/{id}/one`
@@ -763,11 +940,11 @@ curl http://localhost:3000/api/fireblocks/webhook/recent | jq '.data[0]'
 
 ---
 
-## 8. Production Integration Checklist
+## 9. Production Integration Checklist
 
 Complete all of the following steps before the system runs in production.
 
-### 8.1 Sumsub Configuration
+### 9.1 Sumsub Configuration
 
 - [ ] Create an App in the Sumsub production console; obtain the production `APP_TOKEN` and `SECRET_KEY`
 - [ ] Set `SUMSUB_APP_TOKEN_PRODUCTION` and `SUMSUB_SECRET_KEY_PRODUCTION`
@@ -778,7 +955,7 @@ Complete all of the following steps before the system runs in production.
 - [ ] In the production Dashboard, confirm the Travel Rule webhook event types (`applicantKytTxnApproved` / `Rejected` / `AwaitingUser`) are subscribed
 - [ ] Adjust `TR_SDK_TTL_SECS` (default 1 hour) as needed
 
-### 8.2 Fireblocks Configuration
+### 9.2 Fireblocks Configuration
 
 - [ ] Obtain the production Fireblocks API Key; set `FIREBLOCKS_API_KEY`
 - [ ] Download the production RSA private key; place it at `auth/fireblocks_secret.key`
@@ -787,13 +964,13 @@ Complete all of the following steps before the system runs in production.
 - [ ] Subscribe to the `TRANSACTION_CREATED` event type
 - [ ] **Confirm freeze/unfreeze API access is enabled in production** (some Fireblocks workspaces require a separate request to enable transaction freezing)
 
-### 8.3 Freeze-State Persistence (Mandatory for Production)
+### 9.3 Freeze-State Persistence (Mandatory for Production)
 
-- [ ] Migrate `txn-freeze-store.js` from a pure in-memory `Map` to durable storage (SQLite recommended, or reuse the existing PostgreSQL/Redis), ensuring already-frozen transactions can still be correctly unfrozen by a later Sumsub webhook after a service restart
+- [ ] Migrate `services/freeze-store.js` from a pure in-memory `Map` to durable storage (SQLite recommended, or reuse the existing PostgreSQL/Redis), ensuring already-frozen transactions can still be correctly unfrozen by a later Sumsub webhook after a service restart — since every other module accesses freeze state only through this one file (none touch the Map directly), the migration only needs to change this file's internal implementation; callers (`freeze-coordinator-service.js`, `fireblocks-transaction-service.js`, `fireblocks-routes.js`) need no changes
 - [ ] After migrating, validate the full chain: "freeze → restart the service → Sumsub pushes an approval event → auto-unfreeze," confirming no manual intervention is needed
 - [ ] Keep `POST /api/fireblocks/freeze/register` as an operational emergency tool even after persistence is implemented
 
-### 8.4 Email Service
+### 9.4 Email Service
 
 - [ ] Replace Mailtrap with a production SMTP provider (SendGrid / AWS SES / Postmark, etc.)
 - [ ] Update `MAILTRAP_HOST` / `MAILTRAP_PORT` / `MAILTRAP_USER` / `MAILTRAP_PASS`
@@ -801,7 +978,7 @@ Complete all of the following steps before the system runs in production.
 - [ ] Verify SPF/DKIM records on the sending domain to prevent emails landing in spam
 - [ ] Set `DEFAULT_NOTIFY_EMAIL` to the compliance team's mailbox
 
-### 8.5 Application Deployment
+### 9.5 Application Deployment
 
 - [ ] Set `APP_BASE_URL` to the production domain (`https://prod-domain.com`)
 - [ ] Configure HTTPS (TLS certificate) — the Sumsub SDK requires HTTPS
@@ -809,21 +986,21 @@ Complete all of the following steps before the system runs in production.
 - [ ] Set `NODE_ENV=production` and `LOG_LEVEL=info`
 - [ ] Configure the container restart policy (`restart: always`)
 
-### 8.6 Data Persistence (Optional but Recommended)
+### 9.6 Data Persistence (Optional but Recommended)
 
 - [ ] Complete PostgreSQL integration, writing webhook events to the database (replacing the in-memory cache)
 - [ ] Configure a database backup strategy
 - [ ] Enable Redis persistence (AOF mode) to prevent cache loss on restart
 
-### 8.7 Monitoring & Alerting
+### 9.7 Monitoring & Alerting
 
 - [ ] Configure external health checks against `/health` (every 30 seconds)
 - [ ] Monitor the webhook signature-verification failure rate (alert on spikes)
 - [ ] Monitor the email delivery failure rate
 - [ ] Set up alerting for Sumsub TR status changes (via the Sumsub webhook)
-- [ ] **Monitor transactions that are "frozen but not unfrozen/rejected for an extended period"** (may indicate a missed Sumsub webhook or lost freezeStore state); set a timeout alert
+- [ ] **Monitor transactions that are "frozen but not unfrozen/rejected for an extended period"** (may indicate a missed Sumsub webhook or lost freeze-store state); set a timeout alert
 
-### 8.8 Security Hardening
+### 9.8 Security Hardening
 
 - [ ] Disable or restrict access to the test endpoints `/api/fireblocks/test/*` and `/api/fireblocks/freeze/register` in production
 - [ ] Confirm `.env` is not committed to the Git repository (already in `.gitignore`)
@@ -837,33 +1014,53 @@ Complete all of the following steps before the system runs in production.
 ```
 sumsub_test_env/
 ├── src/
-│   ├── index.js              # Application entry point, Express server
-│   ├── config.js             # Configuration center (all env vars, including KYC Levels)
-│   ├── tr.js                 # Travel Rule module (routes + service functions + Applicant KYC/KYB management)
-│   ├── fireblocks.js         # Fireblocks webhook handler (outbound Branch 1/2 + inbound After Deposit)
-│   ├── fireblocks-client.js  # Fireblocks REST API client (JWT auth + freeze/unfreeze)
-│   └── txn-freeze-store.js   # Freeze state map (in-process Map, dual-key storage)
+│   ├── index.js                            # Application entry point, Express server + middleware + route mounting
+│   ├── config.js                           # Configuration center (all env vars, including KYC Levels)
+│   ├── routes/
+│   │   ├── tr-routes.js                    # /api/tr/* routes (thin controllers, logic delegates to services/)
+│   │   └── fireblocks-routes.js            # /api/fireblocks/* routes
+│   ├── services/
+│   │   ├── sumsub-client.js                # Sumsub signed HTTP client
+│   │   ├── applicant-service.js            # Applicant find/create (KYC/KYB)
+│   │   ├── travel-rule-service.js          # Travel Rule outbound Branch 1/2 + inbound After Deposit
+│   │   ├── fireblocks-client.js            # Fireblocks REST API client (JWT auth + freeze/unfreeze)
+│   │   ├── fireblocks-transaction-service.js  # Transaction info extraction + core orchestration
+│   │   ├── freeze-coordinator-service.js   # TR status change → freeze/unfreeze coordination
+│   │   ├── freeze-store.js                 # In-memory freeze state map (dual-key storage)
+│   │   ├── event-log-store.js              # Generic ring-buffer event log factory
+│   │   ├── fb-event-log.js                 # Fireblocks event log singleton (capacity 20)
+│   │   ├── tr-event-log.js                 # Sumsub webhook event log singleton (capacity 50)
+│   │   └── notification-service.js         # Email notification (shared mailer + two templates)
+│   └── webhooks/
+│       ├── fireblocks-signature.js         # RSA-SHA512 verification + payload parsing
+│       └── sumsub-signature.js             # HMAC-SHA256 verification
 ├── public/
-│   ├── travel-rule.html      # User Travel Rule/KYC confirmation page (Step0 KYC + TR WebSDK)
-│   ├── api-tester.html       # Developer API testing tool
-│   ├── test-cases.html       # Integration test cases page
-│   └── index.html            # Main dashboard page
+│   ├── js/
+│   │   ├── dom-utils.js                    # Shared DOM helper functions (g/v)
+│   │   ├── index.js                        # Logic for index.html
+│   │   ├── travel-rule.js                  # Logic for travel-rule.html
+│   │   ├── test-cases.js                   # Logic for test-cases.html
+│   │   └── api-tester.js                   # Logic for api-tester.html
+│   ├── travel-rule.html                    # User Travel Rule/KYC confirmation page (Step0 KYC + TR WebSDK)
+│   ├── api-tester.html                     # Developer API testing tool
+│   ├── test-cases.html                     # Integration test cases page
+│   └── index.html                          # Main dashboard page
 ├── scripts/
-│   └── test-mock-tr.js       # CLI test script
+│   └── test-mock-tr.js                     # CLI test script (goes through the HTTP API, not a direct require of backend modules)
 ├── docker/
-│   └── init.sql              # PostgreSQL initialization SQL
+│   └── init.sql                            # PostgreSQL initialization SQL
 ├── auth/
-│   └── fireblocks_secret.key # Fireblocks RSA private key (not committed to Git)
-├── react-app/                # React frontend app (standalone Vite project)
+│   └── fireblocks_secret.key               # Fireblocks RSA private key (not committed to Git)
+├── react-app/                              # React frontend app (standalone Vite project, out of scope for this document)
 ├── docs/
-│   ├── PRD.md                # Product Requirements Document (Chinese)
-│   ├── PRD_EN.md             # Product Requirements Document (English)
-│   ├── INTEGRATION_GUIDE.md  # This document (Chinese)
-│   └── INTEGRATION_GUIDE_EN.md # This document (English)
-├── .env                       # Environment variables (not committed to Git)
-├── docker-compose.yml         # Docker service orchestration
-├── Dockerfile                  # Node.js application image
-└── package.json                # NPM dependencies and scripts
+│   ├── PRD.md                              # Product Requirements Document (Chinese)
+│   ├── PRD_EN.md                           # Product Requirements Document (English)
+│   ├── INTEGRATION_GUIDE.md                # This document (Chinese)
+│   └── INTEGRATION_GUIDE_EN.md             # This document (English)
+├── .env                                     # Environment variables (not committed to Git)
+├── docker-compose.yml                       # Docker service orchestration
+├── Dockerfile                                # Node.js application image
+└── package.json                              # NPM dependencies and scripts
 ```
 
 ---

@@ -1,13 +1,17 @@
 'use strict';
 /**
  * Fireblocks REST API 客户端
+ * Fireblocks REST API client
  * 使用 RS256 JWT 签名认证（API Key + RSA 私钥）
+ * Uses RS256 JWT signature authentication (API Key + RSA private key)
  *
  * 认证格式：
+ * Authentication format:
  *   Header: X-API-Key: <apiKey>
  *   Header: Authorization: Bearer <jwt>
  *   JWT payload: { uri, nonce, iat, exp, sub: apiKey, bodyHash }
  *   JWT 使用 RSA-SHA256 + auth/fireblocks_secret.key 签名
+ *   JWT is signed using RSA-SHA256 + auth/fireblocks_secret.key
  */
 
 const crypto = require('crypto');
@@ -24,6 +28,7 @@ function cfg() {
 }
 
 // 缓存私钥（避免每次请求重复读文件）
+// Cache the private key (avoid re-reading the file on every request)
 let _privateKey;
 function getPrivateKey() {
   if (_privateKey) return _privateKey;
@@ -36,6 +41,7 @@ function getPrivateKey() {
 }
 
 // Base64URL 编码（Node 18 原生支持）
+// Base64URL encoding (natively supported in Node 18)
 function b64url(obj) {
   const str = typeof obj === 'string' ? obj : JSON.stringify(obj);
   return Buffer.from(str).toString('base64url');
@@ -43,8 +49,11 @@ function b64url(obj) {
 
 /**
  * 为每个请求生成 JWT（TTL 30秒）
+ * Generates a JWT for each request (TTL 30 seconds)
  * @param {string} apiPath - 请求路径，如 /v1/vault/accounts/1/ETH/addresses
+ * @param {string} apiPath - Request path, e.g. /v1/vault/accounts/1/ETH/addresses
  * @param {string} [bodyStr=''] - 请求体字符串（GET 请求传空字符串）
+ * @param {string} [bodyStr=''] - Request body string (pass an empty string for GET requests)
  */
 function makeJwt(apiPath, bodyStr = '') {
   const apiKey = cfg().apiKey;
@@ -96,6 +105,7 @@ async function fbPost(apiPath, bodyStr = '') {
 }
 
 /** 是否已配置 Fireblocks API 凭证 */
+/** Whether Fireblocks API credentials are configured */
 function isConfigured() {
   const c = cfg();
   return !!(c.apiKey && c.secretKeyPath && fs.existsSync(c.secretKeyPath));
@@ -103,6 +113,7 @@ function isConfigured() {
 
 /**
  * 冻结 Fireblocks 交易（阻止资金划转）
+ * Freezes a Fireblocks transaction (blocks the fund transfer)
  * POST /v1/transactions/{txId}/freeze
  */
 async function freezeTransaction(txId) {
@@ -114,6 +125,7 @@ async function freezeTransaction(txId) {
 
 /**
  * 解冻 Fireblocks 交易（恢复资金划转）
+ * Unfreezes a Fireblocks transaction (restores the fund transfer)
  * POST /v1/transactions/{txId}/unfreeze
  */
 async function unfreezeTransaction(txId) {
@@ -125,17 +137,22 @@ async function unfreezeTransaction(txId) {
 
 /**
  * 查询 Vault 账户指定资产的钱包地址
+ * Queries the wallet address for a given asset in a Vault account
  * GET /v1/vault/accounts/{vaultAccountId}/{assetId}/addresses
  *
  * 优先返回 Permanent 类型地址，否则返回列表第一项
+ * Prefers returning a Permanent-type address, otherwise returns the first item in the list
  * @param {string|number} vaultAccountId
  * @param {string} assetId - 如 "ETH", "ETH_TEST5"
+ * @param {string} assetId - e.g. "ETH", "ETH_TEST5"
  * @returns {Promise<string|null>} 钱包地址字符串，失败返回 null
+ * @returns {Promise<string|null>} Wallet address string, or null on failure
  */
 async function getVaultAddress(vaultAccountId, assetId) {
   const path = `/v1/vault/accounts/${encodeURIComponent(vaultAccountId)}/${encodeURIComponent(assetId)}/addresses`;
   const data = await fbGet(path);
   // Fireblocks API 返回直接数组 [{address, type, ...}]，非 {addresses:[...]}
+  // Fireblocks API returns a direct array [{address, type, ...}], not {addresses:[...]}
   const addrs = Array.isArray(data) ? data : (data?.addresses || []);
   if (!addrs.length) {
     console.warn(`[FB API] vault=${vaultAccountId} asset=${assetId} 无地址记录`);

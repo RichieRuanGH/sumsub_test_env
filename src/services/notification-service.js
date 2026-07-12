@@ -1,12 +1,18 @@
 'use strict';
 /**
  * 邮件通知服务。
+ * Email notification service.
  *
  * 两个历史上独立演化的邮件发送函数在此共享同一个 mailer 单例，
+ * Two historically independently-evolved email-sending functions share the same mailer singleton here,
  * 但各自的模板/文案保持原样（不做合并），避免改变任一调用方现有的邮件输出：
+ * but each keeps its own template/copy as-is (not merged), to avoid changing either caller's existing email output:
  *   - sendOutboundManualEmail：原 tr.js 的 sendSDKEmail，供 /api/tr/init/out 手动测试路由使用
+ *   - sendOutboundManualEmail: originally tr.js's sendSDKEmail, used by the /api/tr/init/out manual test route
  *   - sendTransactionEmail：  原 fireblocks.js 的 sendTREmail，供 Fireblocks Webhook 驱动的
+ *   - sendTransactionEmail:   originally fireblocks.js's sendTREmail, used by the Fireblocks-Webhook-driven
  *                             出金/入金真实流程使用（含入金无 SDK 链接的纯通知场景）
+ *                             real outbound/inbound flow (including the plain-notification case for inbound with no SDK link)
  */
 const nodemailer = require('nodemailer');
 const config      = require('../config');
@@ -25,6 +31,7 @@ function getMailer() {
 
 // ════════════════════════════════════════════════════════
 // sendOutboundManualEmail（原 tr.js: buildSDKEmailHtml + sendSDKEmail）
+// sendOutboundManualEmail (originally tr.js: buildSDKEmailHtml + sendSDKEmail)
 // ════════════════════════════════════════════════════════
 function buildSDKEmailHtml({ toName, sdkUrl, amount, currencyCode, direction, fromWallet, toWallet, txnId }) {
   const isOut    = direction !== 'in';
@@ -138,6 +145,7 @@ async function sendOutboundManualEmail({ toEmail, toName, sdkToken, amount, curr
 
 // ════════════════════════════════════════════════════════
 // sendTransactionEmail（原 fireblocks.js: buildEmailHtml + sendTREmail）
+// sendTransactionEmail (originally fireblocks.js: buildEmailHtml + sendTREmail)
 // ════════════════════════════════════════════════════════
 function buildTransactionEmailHtml({ dirLabel, isOut, sdkUrl, amount, currencyCode, fromWallet, toWallet, txnId, toName }) {
   const color    = isOut ? '#f59e0b' : '#10b981';

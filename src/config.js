@@ -14,11 +14,13 @@ IwIDAQAB
 -----END PUBLIC KEY-----`;
 
 // Sandbox 凭证：优先使用 _SANDBOX 后缀变量，否则回退到原有不带后缀的变量
+// Sandbox credentials: prefer _SANDBOX-suffixed vars, otherwise fall back to the original unsuffixed vars
 const SANDBOX_API_URL    = process.env.SUMSUB_API_URL_SANDBOX    || process.env.SUMSUB_API_URL || 'https://api.sumsub.com';
 const SANDBOX_APP_TOKEN  = process.env.SUMSUB_APP_TOKEN_SANDBOX  || process.env.SUMSUB_APP_TOKEN;
 const SANDBOX_SECRET_KEY = process.env.SUMSUB_SECRET_KEY_SANDBOX || process.env.SUMSUB_SECRET_KEY;
 
 // Production 凭证：上线前需在 .env 中配置，未配置时该环境在前端会显示为"未配置"
+// Production credentials: must be configured in .env before going live; if unset, the frontend shows this environment as "not configured"
 const PROD_API_URL    = process.env.SUMSUB_API_URL_PRODUCTION || 'https://api.sumsub.com';
 const PROD_APP_TOKEN  = process.env.SUMSUB_APP_TOKEN_PRODUCTION;
 const PROD_SECRET_KEY = process.env.SUMSUB_SECRET_KEY_PRODUCTION;
@@ -26,6 +28,7 @@ const PROD_SECRET_KEY = process.env.SUMSUB_SECRET_KEY_PRODUCTION;
 module.exports = {
   sumsub: {
     // 向后兼容字段：index.js 等旧代码直接读取，默认等同 sandbox 环境
+    // Backward-compatible fields: read directly by legacy code like index.js, defaults to the sandbox environment
     apiUrl     : SANDBOX_API_URL,
     appToken   : SANDBOX_APP_TOKEN,
     secretKey  : SANDBOX_SECRET_KEY,
@@ -33,23 +36,26 @@ module.exports = {
     sdkTtlSecs : parseInt(process.env.TR_SDK_TTL_SECS) || 3600,
 
     // Applicant 创建时使用的 KYC/KYB level（按客户类型区分，与 Travel Rule level 无关）
+    // KYC/KYB level used when creating an Applicant (differs by customer type, unrelated to the Travel Rule level)
     kycLevelIndividual: process.env.KYC_LEVEL_INDIVIDUAL || 'Level 1: OTC_MS 10.07.26',
     kycLevelCompany   : process.env.KYC_LEVEL_COMPANY    || 'basic-kyb-level OTC',
 
     // 多环境支持：tr.js 按请求中的 env 参数动态选择
+    // Multi-environment support: tr.js dynamically selects based on the env param in the request
     defaultEnv : process.env.SUMSUB_DEFAULT_ENV || 'sandbox',
     // 可选 Travel Rule level 列表（逗号分隔），供前端下拉选择
+    // Optional Travel Rule level list (comma-separated), for the frontend dropdown selection
     levelNames : (process.env.TR_LEVEL_NAMES || process.env.TR_LEVEL_NAME || 'travel-rule-sdk')
                    .split(',').map(s => s.trim()).filter(Boolean),
     environments: {
       sandbox: {
-        label    : 'Sandbox 测试环境',
+        label    : 'Sandbox 测试环境', // Sandbox test environment
         apiUrl   : SANDBOX_API_URL,
         appToken : SANDBOX_APP_TOKEN,
         secretKey: SANDBOX_SECRET_KEY,
       },
       production: {
-        label    : 'Production 生产环境',
+        label    : 'Production 生产环境', // Production live environment
         apiUrl   : PROD_API_URL,
         appToken : PROD_APP_TOKEN,
         secretKey: PROD_SECRET_KEY,
@@ -59,8 +65,10 @@ module.exports = {
 
   fireblocks: {
     // Webhook 签名验证公钥（沙盒/生产不同）
+    // Webhook signature verification public key (differs between sandbox/production)
     publicKey: process.env.FIREBLOCKS_PUBLIC_KEY || FIREBLOCKS_SANDBOX_PUBLIC_KEY,
     // REST API 认证
+    // REST API authentication
     apiKey       : process.env.FIREBLOCKS_API_KEY || null,
     secretKeyPath: process.env.FIREBLOCKS_SECRET_KEY_PATH
                    || path.join(__dirname, '..', 'auth', 'fireblocks_secret.key'),
@@ -84,7 +92,9 @@ module.exports = {
   },
 
   // PostgreSQL（可选）：未配置 DATABASE_URL 时，依赖它的模块（db-client.js 等）
+  // PostgreSQL (optional): when DATABASE_URL is not configured, modules depending on it (db-client.js, etc.)
   // 均会通过 isConfigured() 优雅降级，不影响现有 Sumsub/Fireblocks 流程
+  // will all gracefully degrade via isConfigured(), without affecting existing Sumsub/Fireblocks flows
   database: {
     url: process.env.DATABASE_URL || null,
   },

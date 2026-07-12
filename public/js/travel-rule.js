@@ -1,4 +1,5 @@
 // ── 工具 ─────────────────────────────────────────────
+// Utilities
 
 async function api(path, method='GET', body=null) {
   const opt = { method, headers: { 'Content-Type':'application/json' } };
@@ -44,6 +45,7 @@ async function health() {
 const tokens = { out: null, in: null };
 
 // ── 环境 / Level 元信息 ────────────────────────────────
+// Environment / Level metadata
 let META = { environments: [], defaultEnv: 'sandbox', levelNames: ['travel-rule-sdk'] };
 let currentEnv = 'sandbox';
 
@@ -61,7 +63,9 @@ async function loadMeta() {
 }
 
 // ── 数据库已批准 Applicant 下拉（发送方/受益人选择） ──────
+// Approved-applicant dropdown from the database (sender/beneficiary selection)
 // 数据库未配置或查询失败时接口返回空数组，下拉框保持仅有"手动输入"选项，不影响现有手动填写流程
+// If the database isn't configured or the query fails, the API returns an empty array; the dropdown keeps only the "manual entry" option and the existing manual-fill flow is unaffected
 async function loadApplicantOptions(direction) {
   const selectId = direction === 'out' ? 'o-applicant-select' : 'i-applicant-select';
   const sel = g(selectId);
@@ -78,7 +82,7 @@ async function loadApplicantOptions(direction) {
       opts.push(`<option value="${it.external_user_id}" data-type="${it.applicant_type}" data-info='${JSON.stringify(it.info || {})}'>${label}</option>`);
     });
     sel.innerHTML = opts.join('');
-  } catch { /* 静默失败，保留仅"手动输入"选项 */ }
+  } catch { /* 静默失败，保留仅"手动输入"选项 */ /* Fail silently, keep only the "manual entry" option */ }
 }
 
 function onSelectApplicant(direction) {
@@ -94,6 +98,8 @@ function onSelectApplicant(direction) {
 
   // 出金：同时回填客户类型与基础信息，供 Step 0 校验时展示（Step 0 仍会正常调用
   // 检查/创建 Applicant，只是会发现该 userId 已存在，直接复用，不产生新记录）
+  // Outbound: also backfill customer type and basic info for display during Step 0 validation (Step 0 still calls
+  // check/create Applicant as normal, but it will find the userId already exists and just reuse it, without creating a new record)
   g('o-uid').value = opt.value;
   const type = opt.dataset.type || 'individual';
   const info = opt.dataset.info ? JSON.parse(opt.dataset.info) : {};
@@ -159,6 +165,7 @@ function confirmProd() {
 }
 
 // ── 出金：客户类型 / Applicant 信息 ─────────────────────
+// Outbound: customer type / Applicant info
 function onOutTypeChange() {
   const isCompany = getOutApplicantType() === 'company';
   g('o-individual-fields').style.display = isCompany ? 'none' : 'flex';
@@ -184,8 +191,10 @@ function getOutApplicantInfo() {
 }
 
 // ── 出金：Applicant 检查/创建 + KYC WebSDK ──────────────
+// Outbound: Applicant check/create + KYC WebSDK
 const kycTokens = { out: null };
 // 记录 Step 0 实际确认过的 applicant，Step 2 强制复用这一条，不允许自行创建
+// Records the applicant actually confirmed in Step 0; Step 2 is forced to reuse this one and may not create its own
 const confirmedApplicant = { out: null };
 
 async function checkOrCreateApplicant() {
@@ -239,11 +248,14 @@ async function launchKycSDK() {
 }
 
 // ── 出金 init ─────────────────────────────────────────
+// Outbound init
 async function initOut() {
   if (!confirmProd()) return;
 
   // 强制要求先在 Step 0 完成 Applicant 检查/创建，且 userId 未被改动，
   // 避免此步骤绕过 Step 0 自行创建/复用出不一致的 applicant
+  // Requires that Applicant check/create was already completed in Step 0 and userId hasn't been changed since,
+  // preventing this step from bypassing Step 0 to create/reuse an inconsistent applicant
   const confirmed = confirmedApplicant.out;
   if (!confirmed || confirmed.userId !== v('o-uid')) {
     alert('请先完成 Step 0：检查 / 创建 Applicant（且 userId 需与当前一致），再获取 Travel Rule SDK Token');
@@ -288,6 +300,7 @@ async function initOut() {
 }
 
 // ── 入金 init ─────────────────────────────────────────
+// Inbound init
 async function initIn() {
   const btid = v('i-btid');
   if (!btid) { alert('请填写 beneficiaryTxnId'); return; }
@@ -315,6 +328,7 @@ async function initIn() {
 }
 
 // ── 启动 WebSDK ───────────────────────────────────────
+// Launch WebSDK
 async function launchSDK(dir) {
   const token = tokens[dir];
   if (!token) { alert('请先获取 Token'); return; }
@@ -362,6 +376,7 @@ async function launchSDK(dir) {
 }
 
 // ── 查询 ─────────────────────────────────────────────
+// Query
 async function queryList() {
   const wallet = v('q-wallet'), dir = v('q-dir'),
         lim = v('q-lim')||10, off = v('q-off')||0;
@@ -400,6 +415,7 @@ function logWebhook(type, data) {
 function clearLog() { g('wlog').innerHTML = '<div style="color:#6b7280;font-size:13px">已清空</div>'; }
 
 // ── 轮询服务端 webhook ────────────────────────────────
+// Poll server-side webhook
 let lastSeen = '';
 async function pollHooks() {
   try {
@@ -416,6 +432,7 @@ async function pollHooks() {
 }
 
 // ── 尝试从 ngrok 获取公网地址 ────────────────────────
+// Attempt to obtain the public address from ngrok
 // async function setWebhookUrl() {
 //   try {
 //     const d = await fetch('http://localhost:4040/api/tunnels').then(r=>r.json());
@@ -455,6 +472,7 @@ function copyFbWebhookUrl() {
 }
 
 // ── Fireblocks Webhook 事件 ───────────────────────────
+// Fireblocks webhook events
 let _fbEvents = [];
 let fbLastSeen = '';
 
@@ -618,6 +636,7 @@ async function sendMockTxn(dir = 'out') {
 }
 
 // ── URL 参数读取（从 test/outbound 跳转或邮件链接）──────
+// URL parameter reading (from test/outbound navigation or email links)
 function readUrlParams() {
   const sp  = new URLSearchParams(location.search);
   const dir = sp.get('direction') || 'out';
@@ -634,6 +653,7 @@ function readUrlParams() {
   }
 
   // direction === 'out'（默认）
+  // direction === 'out' (default)
   const fieldMap = {
     userId    : 'o-uid',
     fromWallet: 'o-from',
@@ -658,6 +678,7 @@ function readUrlParams() {
 }
 
 // ── 启动 ─────────────────────────────────────────────
+// Startup
 window.onload = async () => {
   await loadMeta();
   readUrlParams();

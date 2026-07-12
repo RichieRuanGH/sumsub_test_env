@@ -1,9 +1,12 @@
 'use strict';
 /**
  * Fireblocks Webhook 路由
+ * Fireblocks webhook routes
  * 路由前缀：/api/fireblocks（挂载于 index.js）
+ * Route prefix: /api/fireblocks (mounted in index.js)
  *
  * 本文件只负责 HTTP 层（解析请求、组装响应），业务逻辑全部委托给 services/*。
+ * This file only handles the HTTP layer (parsing requests, assembling responses); all business logic is delegated to services/*.
  */
 const express      = require('express');
 const config        = require('../config');
@@ -12,11 +15,13 @@ const notify         = require('../services/notification-service');
 const freezeStore    = require('../services/freeze-store');
 const fbEventLog     = require('../services/fb-event-log');
 const txnService     = require('../services/fireblocks-transaction-service');
+const trHashSync     = require('../services/tr-hash-sync-service');
 const { verifyFireblocksSignature, parseWebhookPayload } = require('../webhooks/fireblocks-signature');
 
 const router = express.Router();
 
 // 把 handleTransactionCreated 的结果落一条事件到 fbEventLog（真实 Webhook / 模拟测试共用）
+// Record the result of handleTransactionCreated as an event in fbEventLog (shared by real webhook / mock test)
 function recordEvent(result, env, source) {
   if (result.action === 'skipped') return;
   fbEventLog.add({
@@ -38,9 +43,11 @@ function recordEvent(result, env, source) {
 
 // ════════════════════════════════════════════════════════
 // 路由：POST /api/fireblocks/webhook（真实 Fireblocks 推送）
+// Route: POST /api/fireblocks/webhook (real Fireblocks push)
 // ════════════════════════════════════════════════════════
 router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
   // 先立即返回 200，防止 Fireblocks 因超时重发
+  // Return 200 immediately first, to prevent Fireblocks from retrying due to timeout
   res.json({ success: true, received: true });
 
   try {
@@ -58,12 +65,24 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       console.warn('[FB] 无签名头（测试模式）');
     }
 
-    const { eventType, isCreate, data, resourceId } = parseWebhookPayload(rawBody);
+    const { eventType, isCreate, isCompleted, data, resourceId } = parseWebhookPayload(rawBody);
     console.log(`[FB] 收到事件: ${eventType} | resourceId=${resourceId || '-'} | id=${data?.id || '-'}`);
 
     if (isCreate) {
       const result = await txnService.handleTransactionCreated(data, config.sumsub.defaultEnv, resourceId);
       recordEvent(result, config.sumsub.defaultEnv, 'real');
+    } else if (isCompleted) {
+      // 出金交易链上确认完成 → 把 txHash 回传更新到对应的 Sumsub Travel Rule 记录
+      // Outbound transaction confirmed on-chain → write the txHash back to the corresponding Sumsub Travel Rule record
+      // （分支1/2 提交时已在 tr-hash-sync-store.js 登记待同步条目，此处仅补上哈希）
+      // (a pending-sync entry was already registered in tr-hash-sync-store.js when Branch 1/2 submitted; here we just fill in the hash)
+      const fbTxnId = resourceId || data.id;
+      const txHash  = data.txHash;
+      if (!txHash) {
+        console.warn(`[FB] 交易已完成但缺少 txHash (fbTxnId=${fbTxnId})，跳过哈希回传`);
+      } else {
+        await trHashSync.handleTransactionCompleted(fbTxnId, txHash);
+      }
     }
   } catch (e) {
     console.error('[FB] Webhook 处理异常:', e.message, e.stack?.split('\n')[1] || '');
@@ -72,9 +91,11 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
 
 // ════════════════════════════════════════════════════════
 // 路由：模拟测试接口（开发调试用）
+// Routes: mock test endpoints (for dev/debug use)
 // ════════════════════════════════════════════════════════
 
 // ── 模拟出金 ────────────────────────────────────────────
+// Mock outbound
 router.post('/test/outbound', async (req, res) => {
   try {
     const mockData = {
@@ -119,6 +140,7 @@ router.post('/test/outbound', async (req, res) => {
 });
 
 // ── 模拟入金 ────────────────────────────────────────────
+// Mock inbound
 router.post('/test/inbound', async (req, res) => {
   try {
     const mockData = {
@@ -153,6 +175,7 @@ router.post('/test/inbound', async (req, res) => {
 });
 
 // ── 重新发送邮件 ─────────────────────────────────────────
+// Resend email
 router.post('/resend-email', async (req, res) => {
   try {
     const { index = 0, email: overrideEmail } = req.body;
@@ -170,10 +193,12 @@ router.post('/resend-email', async (req, res) => {
     let sdkToken = null;
     if (txnInfo.direction === 'in') {
       // 入金：重新生成 WebSDK token（After Deposit 方式）
+      // Inbound: regenerate the WebSDK token (After Deposit method)
       const tokenData = await trService.initInboundWebSDK(txnInfo, envName);
       sdkToken = tokenData.token;
     } else if (event.applicantId) {
       // 出金：通过 applicantId 重新生成 WebSDK token
+      // Outbound: regenerate the WebSDK token via applicantId
       const tokenData = await trService.initWebSDKToken(txnInfo.userId, txnInfo, envName);
       sdkToken = tokenData.token;
     }
@@ -192,6 +217,7 @@ router.post('/resend-email', async (req, res) => {
 });
 
 // ── 恢复冻结记录（重启后内存丢失时用） ───────────────────
+// Restore freeze record (used when in-memory state is lost after a restart)
 // POST /api/fireblocks/freeze/register
 // body: { fbTxnId, kytTxnId?, applicantId?, frozenAt? }
 router.post('/freeze/register', (req, res) => {
@@ -213,6 +239,7 @@ router.post('/freeze/register', (req, res) => {
 });
 
 // ── 获取最近事件 ─────────────────────────────────────────
+// Get recent events
 router.get('/webhook/recent', (req, res) => {
   res.json({ success: true, data: fbEventLog.recent(20) });
 });

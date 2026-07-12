@@ -1,5 +1,6 @@
 
 // ══ 环境 / Level 元信息 ════════════════════════════════════
+// ══ Environment / Level metadata ════════════════════════════════════
 let META = { environments: [], defaultEnv: 'sandbox', levelNames: ['travel-rule-sdk'] };
 let currentEnv = 'sandbox';
 
@@ -62,15 +63,16 @@ function getSelectedLevel() {
 }
 
 // ══ 预设用例数据 ════════════════════════════════════════
+// ══ Preset test case data ════════════════════════════════════════
 const PRESETS = {
   ind_b2: {
     name     : '个人用户 · 新钱包（分支2）',
     type     : 'individual',
     indInfo  : { firstName: 'Zhang', lastName: 'Wei', country: 'CHN' },
-    fromWallet: '',           // 空 = 运行时随机生成
+    fromWallet: '',           // 空 = 运行时随机生成 / empty = randomly generated at runtime
     toWallet : '0xCounterpartyIndividual001',
     amount   : '1.5', currency: 'ETH', chain: '',
-    uid      : '',            // 空 = 运行时用 timestamp
+    uid      : '',            // 空 = 运行时用 timestamp / empty = use timestamp at runtime
     email    : '',
     note     : '全新个人钱包，将触发分支2：创建 applicant → 生成 WebSDK → 发邮件',
   },
@@ -78,7 +80,7 @@ const PRESETS = {
     name     : '个人用户 · 已有 case（分支1）',
     type     : 'individual',
     indInfo  : { firstName: 'Existing', lastName: 'User', country: 'CHN' },
-    fromWallet: 'FETCH_EXISTING',  // 运行时从 API 查询
+    fromWallet: 'FETCH_EXISTING',  // 运行时从 API 查询 / fetched from the API at runtime
     toWallet : '0xCounterpartyExisting001',
     amount   : '2.0', currency: 'ETH', chain: '',
     uid      : 'user_existing_001',
@@ -117,8 +119,10 @@ const PRESETS = {
 };
 
 // ══ 加载预设 ═════════════════════════════════════════════
+// ══ Load preset ═════════════════════════════════════════════
 async function loadPreset(key) {
   // 高亮选中按钮
+  // Highlight the selected button
   document.querySelectorAll('.case-btn').forEach(b => b.classList.remove('active'));
   const btnId = { ind_b2:'btn-ind-b2', ind_b1:'btn-ind-b1', co_basic:'btn-co-basic', co_vasp:'btn-co-vasp', custom:'btn-custom' }[key];
   if (btnId) g(btnId).classList.add('active');
@@ -131,10 +135,12 @@ async function loadPreset(key) {
   g('case-name').value = p.name;
 
   // Applicant 类型
+  // Applicant type
   document.querySelector(`input[name=app-type][value="${p.type}"]`).checked = true;
   onTypeChange();
 
   // 个人信息
+  // Individual info
   if (p.indInfo) {
     g('i-fname').value   = p.indInfo.firstName  || '';
     g('i-lname').value   = p.indInfo.lastName   || '';
@@ -143,6 +149,7 @@ async function loadPreset(key) {
   }
 
   // 机构信息
+  // Company info
   if (p.compInfo) {
     g('c-name').value    = p.compInfo.companyName        || '';
     g('c-regno').value   = p.compInfo.registrationNumber || '';
@@ -164,6 +171,7 @@ async function loadPreset(key) {
   }
 
   // 交易信息
+  // Transaction info
   if (p.fromWallet === 'FETCH_EXISTING') {
     g('t-from').value = '（正在查询已有 KYT 记录...）';
     g('t-from').disabled = true;
@@ -196,6 +204,7 @@ async function loadPreset(key) {
 }
 
 // ══ Applicant 类型切换 ══════════════════════════════════
+// ══ Applicant type switch ══════════════════════════════════
 function onTypeChange() {
   const type = document.querySelector('input[name=app-type]:checked')?.value;
   const isCompany = type === 'company';
@@ -205,6 +214,7 @@ function onTypeChange() {
 }
 
 // ══ 运行测试 ═════════════════════════════════════════════
+// ══ Run test ═════════════════════════════════════════════
 async function runTest() {
   const type = document.querySelector('input[name=app-type]:checked')?.value || 'individual';
   const isCompany = type === 'company';
@@ -214,6 +224,7 @@ async function runTest() {
   const userId     = v('t-uid')  || `user_${Date.now()}`;
 
   // 构造 applicantInfo
+  // Build applicantInfo
   let applicantInfo = {};
   if (!isCompany) {
     if (v('i-fname'))   applicantInfo.firstName  = v('i-fname');
@@ -227,6 +238,7 @@ async function runTest() {
   }
 
   // 构造 VASP info
+  // Build VASP info
   let vasp = null;
   if (isCompany && (v('ov-name') || v('bv-name'))) {
     vasp = {};
@@ -247,6 +259,7 @@ async function runTest() {
   const selectedLevel = getSelectedLevel();
 
   // 生产环境二次确认，避免误操作产生真实记录
+  // Double confirmation for production environment to avoid creating real records by mistake
   if (currentEnv === 'production') {
     const ok = confirm('⚠️ 即将对 Production 生产环境运行此测试用例，将产生真实的 Sumsub 记录。确认继续？');
     if (!ok) return;
@@ -317,6 +330,7 @@ async function runTest() {
 }
 
 // ══ 工具函数 ═════════════════════════════════════════════
+// ══ Utility functions ═════════════════════════════════════════════
 function genWallet(inputId) {
   const chars = '0123456789abcdef';
   let addr = '0x';
@@ -369,6 +383,7 @@ function showRaw(data, success) {
 }
 
 // ══ 初始化 ════════════════════════════════════════════════
+// ══ Initialization ════════════════════════════════════════════════
 window.onload = async () => {
   await loadMeta();
   loadPreset('ind_b2');

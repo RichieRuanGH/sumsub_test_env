@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 /**
  * CLI 测试脚本：模拟 Fireblocks 出金交易 → Sumsub Travel Rule
+ * CLI test script: simulate a Fireblocks outbound transaction → Sumsub Travel Rule
  *
  * 用法：
- *   node scripts/test-mock-tr.js                              # 分支2：新钱包，生成 WebSDK + 发邮件
- *   node scripts/test-mock-tr.js --branch1                   # 分支1：自动查询已有 case 的钱包，直接提交 TR
- *   node scripts/test-mock-tr.js --wallet=0xABC --branch1    # 分支1：指定已有 case 的钱包
- *   node scripts/test-mock-tr.js --email=you@example.com     # 指定邮件收件人
- *   node scripts/test-mock-tr.js --amount=5 --asset=BTC      # 指定金额和币种
+ * Usage:
+ *   node scripts/test-mock-tr.js                              # 分支2：新钱包，生成 WebSDK + 发邮件 / Branch 2: new wallet, generate WebSDK + send email
+ *   node scripts/test-mock-tr.js --branch1                   # 分支1：自动查询已有 case 的钱包，直接提交 TR / Branch 1: auto-query wallet of an existing case, submit TR directly
+ *   node scripts/test-mock-tr.js --wallet=0xABC --branch1    # 分支1：指定已有 case 的钱包 / Branch 1: specify the wallet of an existing case
+ *   node scripts/test-mock-tr.js --email=you@example.com     # 指定邮件收件人 / specify the email recipient
+ *   node scripts/test-mock-tr.js --amount=5 --asset=BTC      # 指定金额和币种 / specify amount and currency
  *
  * 快捷 npm scripts（package.json 中已配置）：
- *   npm run test:mock               → 分支2
- *   npm run test:mock:email         → 分支2 + 发送到 DEFAULT_NOTIFY_EMAIL
- *   npm run test:mock:branch1       → 分支1
+ * Shortcut npm scripts (already configured in package.json):
+ *   npm run test:mock               → 分支2 / Branch 2
+ *   npm run test:mock:email         → 分支2 + 发送到 DEFAULT_NOTIFY_EMAIL / Branch 2 + send to DEFAULT_NOTIFY_EMAIL
+ *   npm run test:mock:branch1       → 分支1 / Branch 1
  */
 'use strict';
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
@@ -21,6 +24,7 @@ const axios  = require('axios');
 const BASE   = 'http://localhost:3000';
 
 // ── 参数解析 ──────────────────────────────────────────
+// ── Argument parsing ──────────────────────────────────────────
 function getArg(args, key) {
   const byEq    = args.find(a => a.startsWith(`--${key}=`));
   const bySpace = args.indexOf(`--${key}`);
@@ -46,6 +50,7 @@ async function main() {
   console.log('═══════════════════════════════════════════════════\n');
 
   // ── 分支1：自动查找已有 case 的钱包 ──────────────────
+  // ── Branch 1: automatically find the wallet of an existing case ──────────────────
   if (branch1 && !wallet) {
     console.log('🔍 查询已有 KYT 记录，寻找可触发分支1的钱包...\n');
     try {

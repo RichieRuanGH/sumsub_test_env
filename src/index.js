@@ -9,7 +9,9 @@ const app  = express();
 const PORT = config.app.port;
 
 // ── 中间件 ────────────────────────────────────────────────
+// Middleware
 // /api/tr/webhook 和 /api/fireblocks/webhook 需要 raw body，其余用 JSON
+// /api/tr/webhook and /api/fireblocks/webhook need raw body, others use JSON
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/tr/webhook') || req.path.startsWith('/api/fireblocks/webhook')) return next();
   express.json()(req, res, next);
@@ -20,12 +22,16 @@ app.use(cors());
 app.use(morgan('dev'));
 
 // ── 路由 ─────────────────────────────────────────────────
+// Routes
 const fireblocksRouter = require('./routes/fireblocks-routes');
 const trRouter         = require('./routes/tr-routes');
+const walletRouter     = require('./routes/wallet-routes');
 app.use('/api/fireblocks', fireblocksRouter);
 app.use('/api/tr', trRouter);
+app.use('/api/wallet', walletRouter);
 
 // ── 健康检查 ──────────────────────────────────────────────
+// Health check
 app.get('/health', (req, res) => {
   res.json({
     status   : 'ok',
@@ -39,6 +45,7 @@ app.get('/health', (req, res) => {
 });
 
 // ── Sumsub 工具（共用签名函数）────────────────────────────
+// Sumsub utilities (shared signing function)
 function sign(method, path, bodyStr = '') {
   const ts   = Math.floor(Date.now() / 1000).toString();
   const hmac = crypto.createHmac('sha256', config.sumsub.secretKey);
@@ -51,6 +58,7 @@ function sign(method, path, bodyStr = '') {
 }
 
 // ── 1. 生成 AccessToken ───────────────────────────────────
+// 1. Generate AccessToken
 app.post('/api/sumsub/access-token', async (req, res) => {
   try {
     const { userId, levelName = 'basic-kyc-level', ttlInSecs = 600 } = req.body;
@@ -73,6 +81,7 @@ app.post('/api/sumsub/access-token', async (req, res) => {
 });
 
 // ── 2. 查询申请人（by userId）────────────────────────────
+// 2. Query applicant (by userId)
 app.get('/api/sumsub/applicant', async (req, res) => {
   try {
     const { userId } = req.query;
@@ -90,6 +99,7 @@ app.get('/api/sumsub/applicant', async (req, res) => {
 });
 
 // ── 3. 查询审核状态 ───────────────────────────────────────
+// 3. Query review status
 app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
   try {
     const { applicantId } = req.params;
@@ -105,6 +115,7 @@ app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
 });
 
 // ── 4. 查询审核详情 ───────────────────────────────────────
+// 4. Query review details
 app.get('/api/sumsub/applicant/:applicantId/review', async (req, res) => {
   try {
     const { applicantId } = req.params;
@@ -120,6 +131,7 @@ app.get('/api/sumsub/applicant/:applicantId/review', async (req, res) => {
 });
 
 // ── 5. 获取 ngrok 公网 URL ────────────────────────────────
+// 5. Get ngrok public URL
 app.get('/api/ngrok-url', async (req, res) => {
   try {
     const response = await axios.get('http://ngrok:4040/api/tunnels');
@@ -131,6 +143,7 @@ app.get('/api/ngrok-url', async (req, res) => {
 });
 
 // ── 全局错误处理 ──────────────────────────────────────────
+// Global error handling
 app.use((err, req, res, next) => {
   console.error(err);
   res.status(500).json({ error: err.message });

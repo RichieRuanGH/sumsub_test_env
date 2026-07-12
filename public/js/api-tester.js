@@ -1,5 +1,6 @@
 // ════════════════════════════════════════════════════════
 // API 目录
+// API catalog
 // ════════════════════════════════════════════════════════
 const CATALOG = [
   {
@@ -238,6 +239,7 @@ const CATALOG = [
 
 // ════════════════════════════════════════════════════════
 // 状态
+// State
 // ════════════════════════════════════════════════════════
 let currentEnv  = 'sandbox';
 let currentApi  = null;
@@ -245,6 +247,7 @@ let currentApi  = null;
 
 // ════════════════════════════════════════════════════════
 // 环境初始化
+// Environment initialization
 // ════════════════════════════════════════════════════════
 async function loadMeta() {
   try {
@@ -278,6 +281,7 @@ function selectEnv(key, configured) {
 
 // ════════════════════════════════════════════════════════
 // 侧边栏渲染
+// Sidebar rendering
 // ════════════════════════════════════════════════════════
 function renderSidebar() {
   const el = g('api-list');
@@ -314,6 +318,7 @@ function filterAPIs(q) {
 
 // ════════════════════════════════════════════════════════
 // API 选择与表单渲染
+// API selection and form rendering
 // ════════════════════════════════════════════════════════
 function selectApi(id) {
   const api = CATALOG.flatMap(g => g.apis).find(a => a.id === id);
@@ -376,21 +381,25 @@ function selectApi(id) {
 
 // ════════════════════════════════════════════════════════
 // URL 预览（随参数输入实时更新）
+// URL preview (updates live as parameters are entered)
 // ════════════════════════════════════════════════════════
 function buildResolvedPath() {
   if (!currentApi) return '';
 
   // 用户覆盖路径优先
+  // User-overridden path takes priority
   const override = v('path-override');
   let path = override || currentApi.path;
 
   // 替换路径参数（覆盖路径中也支持 {param} 占位符）
+  // Substitute path parameters (the {param} placeholder is also supported in the overridden path)
   (currentApi.pathParams || []).forEach(p => {
     const val = v(`pp-${p.name}`);
     path = path.replace(`{${p.name}}`, val || `{${p.name}}`);
   });
 
   // 拼接查询参数（GET / DELETE，仅未覆盖时或覆盖路径不含 ? 时附加）
+  // Append query parameters (GET / DELETE only, and only when not overridden or the overridden path has no ?)
   if (['GET', 'DELETE'].includes(currentApi.method) && currentApi.query) {
     const qs = currentApi.query
       .map(p => { const val = v(`qp-${p.name}`); return val ? `${p.name}=${encodeURIComponent(val)}` : ''; })
@@ -407,11 +416,13 @@ function updateUrlPreview() {
 
 // ════════════════════════════════════════════════════════
 // 执行请求
+// Execute request
 // ════════════════════════════════════════════════════════
 async function execute() {
   if (!currentApi) return;
 
   // 路径参数验证
+  // Path parameter validation
   for (const p of currentApi.pathParams || []) {
     if (p.required && !v(`pp-${p.name}`)) {
       alert(`请填写必填路径参数：${p.label}`);
@@ -420,6 +431,7 @@ async function execute() {
   }
 
   // 解析 body
+  // Parse body
   let parsedBody = undefined;
   if (currentApi.body !== undefined) {
     try {
@@ -463,6 +475,7 @@ async function execute() {
 
 // ════════════════════════════════════════════════════════
 // 响应展示
+// Response display
 // ════════════════════════════════════════════════════════
 function showResponse(httpStatus, json, ms) {
   g('card-resp').style.display = 'block';
@@ -478,6 +491,7 @@ function showResponse(httpStatus, json, ms) {
   window._lastResp = JSON.stringify(json, null, 2);
 
   // 错误类型智能提示
+  // Smart error-type hint
   const hint   = g('err-hint');
   const errMsg = json?.error?.description || '';
   if (!json.success && errMsg) {
@@ -519,6 +533,7 @@ function copyResp() {
 
 // ════════════════════════════════════════════════════════
 // 工具
+// Utilities
 // ════════════════════════════════════════════════════════
 function formatBody() {
   try {
@@ -540,6 +555,7 @@ function resetForm() {
 
 // ════════════════════════════════════════════════════════
 // 初始化
+// Initialization
 // ════════════════════════════════════════════════════════
 window.onload = async () => {
   await loadMeta();

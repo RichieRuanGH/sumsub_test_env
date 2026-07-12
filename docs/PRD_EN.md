@@ -1,8 +1,8 @@
 # Product Requirements Document (PRD)
 
 **Project**: Fireblocks × Sumsub Travel Rule Compliance Integration Platform
-**Document Version**: v2.2
-**Date**: 2026-07-12
+**Document Version**: v2.3
+**Date**: 2026-07-13
 **Status**: Draft
 **Owner**: Richie Ruan
 
@@ -64,20 +64,34 @@ POST /api/fireblocks/webhook  (real webhook)
        ↓
 System parses transaction info (amount, wallet addresses, asset type)
        ↓
-        ┌────────────────────┬──────────────────────────┐
-        │ Branch 1           │ Branch 2                  │
-        │ Wallet has existing│ New wallet, no KYT record │
-        │ KYT record         │                           │
-        ↓                    ↓                           │
-Direct API submission    Check/create Applicant          │
-(applicantId known)      (KYC Level by customer type)    │
-                             ↓                            │
-                       Generate WebSDK Token              │
-                             ↓                            │
-                       Send email to user                 │
-                       (with SDK confirmation link)       │
-                             ↓
-                   User clicks link → Completes Travel Rule confirmation
+Check/create the sender Applicant (shared by Branch 1/2; identity comes
+straight from the Sumsub response)
+       ↓
+Look up whether a persisted counterparty identity/VASP profile already
+exists for this "sender Applicant + counterparty wallet" pair
+       ↓
+        ┌──────────────────────────┬──────────────────────────────┐
+        │ Branch 1 (fully automated)│ Branch 2 (WebSDK collection) │
+        │ Profile already on file   │ No known counterparty profile│
+        ↓                          ↓                              │
+Skip the SDK, submit the full   Generate WebSDK Token             │
+TR directly (sender + counter-  (KYC Level by customer type)      │
+party identity, VASP included)      ↓                             │
+        ↓                       Send email to user                │
+Register a pending on-chain     (with SDK confirmation link)      │
+hash-sync entry                     ↓                             │
+                              User clicks link → completes Travel │
+                              Rule confirmation                    │
+                                     ↓                             │
+                              Sumsub approves → the identity +     │
+                              VASP just collected is automatically │
+                              captured and persisted (the next     │
+                              outbound transfer for the same       │
+                              sender/counterparty pair will hit    │
+                              Branch 1)
+       ↓ (shared by both branches)
+Once the outbound transaction confirms on-chain, the on-chain hash is
+synced back to the corresponding Sumsub record
 ```
 
 #### Use Case B: Inbound Transaction — After Deposit Compliance Interception
@@ -163,17 +177,19 @@ This Applicant record is subsequently forced to be reused by the outbound Travel
 
 #### F-03: Outbound Travel Rule Dual-Branch Processing
 
-**Branch 1 (Direct Submission)**
-- Trigger condition: sender wallet address already has an existing record in Sumsub KYT
-- Action: Call `POST /resources/kyt/txns` to submit a Travel Rule record directly
-- No user action required; compliance record is created automatically
+**Branch 1 (Fully Automated Direct Submission — redesigned in v2.3)**
+- Trigger condition: this system has already persisted a counterparty identity + VASP `internalId` profile for this specific "sender Applicant + counterparty wallet" pairing (see F-13) — in essence, the sender and this counterparty have already completed one full Travel Rule round-trip via Branch 2
+- Action: skip the SDK and call `POST /resources/applicants/{applicantId}/kyt/txns/-/data` to submit a complete Travel Rule record containing both the sender's identity (from its own Applicant record, no extra DB lookup needed) and the counterparty's persisted identity + VASP
+- No user action required; compliance record is created automatically; on success, a pending entry is registered for on-chain hash sync (see F-12)
+- **v2.3 change note**: the v2.2-and-earlier Branch 1 decided based on "does the sender wallet address already have an existing record in Sumsub KYT" and submitted a flat request body to `POST /resources/kyt/txns` — that logic didn't match Sumsub's official fully-automated scheme's trigger condition, submission endpoint, or request-body shape, and has been fully retired in v2.3 in favor of the logic above
 
 **Branch 2 (WebSDK Guided)**
-- Trigger condition: sender wallet is new with no existing KYT record
+- Trigger condition: no persisted identity profile yet exists for this "sender Applicant + counterparty wallet" pairing (includes first-time outbound transfers, or a brand-new counterparty wallet)
 - Actions:
   1. Check/create a Sumsub Applicant (`externalUserId` = Fireblocks userId; KYC/KYB Level auto-selected by customer type, see F-11)
   2. Call `POST /resources/tr/sdk/init` to generate a WebSDK Token
   3. Send a notification email to the user containing the SDK link
+  4. Register a pending counterparty-profile-capture entry (see F-13), so once Sumsub approves the review, the profile is automatically persisted for the next transfer between this pair to hit Branch 1
 - User must click the link in the email and complete the Travel Rule information form in the Sumsub WebSDK
 
 #### F-04: Inbound After Deposit Compliance Interception + Asset Freeze (Core New Capability)
@@ -257,6 +273,43 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 - Reuses existing Applicants (looked up by `externalUserId`), avoiding duplicate creation
 - Dedicated KYC/KYB WebSDK AccessToken endpoint: `POST /api/tr/kyc/access-token`
 - **Applicant binding enforcement**: the outbound Travel Rule flow (`/api/tr/init/out`) accepts an explicit `applicantId` confirmed in Step 0, forcing reuse of that exact record instead of re-deriving/re-creating by `userId` — eliminating the risk of the TR flow silently diverging onto a different, auto-created Applicant than the one the tester believes was used
+- **KYC Applicant persistence**: an Applicant genuinely newly created by this system (not reused) is written to the `travel_rule_applicants` table once both the Sumsub `applicantCreated` confirmation and `applicantReviewed` approval (`reviewAnswer=GREEN`) webhooks have arrived, backing `GET /api/tr/applicants` for the frontend's sender/counterparty dropdown; the database being unconfigured or the write failing degrades silently and never affects Applicant creation itself
+
+#### F-12: Outbound On-Chain Hash Sync (New in v2.3)
+
+Once an outbound transaction confirms on-chain, its blockchain transaction hash is synced back to the corresponding Sumsub Travel Rule record, closing the compliance loop of "submit TR → user confirms → on-chain execution → hash sync-back":
+
+- After a successful Branch 1 or Branch 2 submission, a pending sync entry is registered (Branch 1 already knows the Sumsub record ID at this point; Branch 2 needs to wait for the `applicantKytTxnCreated` webhook to fill it in)
+- Once Fireblocks pushes a `TRANSACTION_STATUS_UPDATED` (`status=COMPLETED`) event, the on-chain hash is extracted and `PATCH /resources/kyt/txns/{kytTxnId}/data` is called to sync it back
+- The sync only fires once both async conditions are met (Sumsub record ID known + on-chain hash known); this is a plain in-memory map, so a service restart requires manually patching the record via `POST /api/tr/proxy`
+- **Known limitation**: this PATCH endpoint currently returns 404 for existing records on the sandbox account — suspected to require a Sumsub-side feature toggle for the account, to be confirmed with the Sumsub customer success team before going live
+
+#### F-13: Automatic Outbound Counterparty Profile Capture (Supports F-03 Branch 1, New in v2.3)
+
+Branch 2's WebSDK flow already collects the counterparty's (beneficiary's) identity and VASP information, but historically this was never persisted, forcing every outbound transfer through the SDK again. v2.3 adds an automatic capture mechanism:
+
+- After a Branch 2 submission, a pending capture entry is registered (linked to the sender Applicant and counterparty wallet)
+- Sumsub pushes `applicantKytTxnCreated` → fills in the Sumsub record ID
+- Sumsub pushes `applicantKytTxnApproved` (review passed) → fetches the full Travel Rule record, extracts the counterparty's identity (name/company name) and VASP `internalId`, writes to `travel_rule_counterparty_profiles`
+- The next outbound transfer for the same "sender Applicant + counterparty wallet" pairing will hit F-03 Branch 1 and skip the SDK entirely
+- Database unavailability, a KYT record missing counterparty fields, or a write failure all degrade silently, without affecting freeze/unfreeze coordination or other webhook handlers running in parallel
+
+#### F-14: Wallet Address Whitelist Management (New in v2.3, Standalone Capability)
+
+Integrates with the Sumsub Wallet Address Book, supporting bulk import of wallet addresses and linking them to existing Applicants, for automating inbound Travel Rule data transfer:
+
+- `POST /api/wallet/import`: bulk-import wallet addresses into the whitelist (max 10,000 per batch; supports either plaintext addresses or SHA-256 hashes)
+- `POST /api/wallet/applicants/:applicantId/link`: link a wallet address to a specific Applicant
+- Prerequisites (all configured on the Sumsub Dashboard): the account must be registered as a VASP; after linking, Automated Wallet Ownership and Applicant Data Confirmation must be enabled under Travel Rule Settings
+- This feature is fully decoupled from the existing Travel Rule / KYC / Fireblocks business flows and currently has no automatic caller — available to wire up as needed
+
+#### F-15: Local VASP Directory Cache (New in v2.3, Standalone Utility)
+
+Caches the Sumsub VASP directory locally (`travel_rule_vasp_cache` table) for future manual/frontend VASP selection:
+
+- `POST /api/tr/vasps/refresh`: paginates through the full Sumsub VASP list and refreshes the local cache
+- `GET /api/tr/vasps`: fuzzy name search against the local cache
+- **Not a hard dependency**: the counterparty VASP `internalId` captured automatically by F-13 comes directly from the completed KYT record, independent of this cache table
 
 ---
 
@@ -289,21 +342,25 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 │         This System (Node.js Express, layered architecture)  │
 │                                                              │
 │  routes/ (HTTP layer, only parses requests/assembles responses) │
-│    fireblocks-routes.js   tr-routes.js                       │
-│      ↓                      ↓                                │
+│    fireblocks-routes.js   tr-routes.js   wallet-routes.js     │
+│      ↓                      ↓                ↓                │
 │  webhooks/ (signature verification)                          │
 │    fireblocks-signature.js   sumsub-signature.js              │
 │      ↓                      ↓                                │
 │  services/ (business logic layer, no Express dependency,     │
 │             reusable by any caller)                           │
-│    fireblocks-transaction-service.js (outbound Branch 1/2 +   │
-│      inbound After Deposit orchestration)                     │
+│    fireblocks-transaction-service.js (outbound Branch 1        │
+│      fully-automated/Branch 2 + inbound After Deposit orch.)   │
 │      ↓                ↓                ↓                      │
 │    applicant-service.js  travel-rule-service.js  notification- │
-│    (KYC/KYB Level)        (TR outbound/inbound)     service.js │
+│    (KYC/KYB Level)        (TR out/in + hash sync)   service.js │
 │      ↓                ↓                ↓                      │
 │    sumsub-client.js   fireblocks-client.js   freeze-store.js /│
 │    (signing+requests)  (JWT+freeze/unfreeze)  fb/tr-event-log  │
+│      ↓                                                       │
+│    counterparty-profile-*.js / tr-hash-sync-*.js / applicant- │
+│    -persistence-service.js / vasp-directory-service.js         │
+│    (db-client.js → PostgreSQL, degrades gracefully if unset)   │
 │      ↓                      ↓                                │
 │  Sumsub API              nodemailer                            │
 │                                                              │
@@ -316,10 +373,12 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
                ┌────────────┼────────────┐
                ▼            ▼            ▼
           PostgreSQL       Redis       ngrok
-          (users/records) (cache/session) (tunneling)
+      (KYC/counterparty    (cache/     (tunneling)
+       profiles/VASP        session)
+       cache, now wired up)
 ```
 
-**Layered dependency direction** (one-directional, no circular references): `routes/` → `webhooks/` + `services/*-service.js` → `services/sumsub-client.js` / `services/fireblocks-client.js`. See Integration Guide Section 3 for the full module reference and Section 4 for "Reusing the Backend Logic Elsewhere."
+**Layered dependency direction** (one-directional, no circular references): `routes/` → `webhooks/` + `services/*-service.js` → `services/sumsub-client.js` / `services/fireblocks-client.js` / `services/db-client.js`. See Integration Guide Section 3 for the full module reference and Section 4 for "Reusing the Backend Logic Elsewhere."
 
 ### 5.2 Technology Stack
 
@@ -329,7 +388,7 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 | Web Framework | Express 4 |
 | HTTP Client | Axios |
 | Email | Nodemailer + Mailtrap (dev) / SMTP (production) |
-| Database | PostgreSQL 15 (reserved; not yet strongly required) |
+| Database | PostgreSQL 15 (three tables now wired up: KYC Applicants / outbound counterparty profiles / VASP cache — all optional, degrade gracefully when unconfigured; webhook event history is still in-memory only, not yet persisted) |
 | Cache | Redis 7 (reserved) |
 | Containerization | Docker + Docker Compose |
 | Public Tunneling | ngrok (development only) |
@@ -339,9 +398,9 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 
 ## 6. Data Model
 
-### 6.1 Database Tables (PostgreSQL, Reserved)
+### 6.1 Database Tables (PostgreSQL)
 
-**users table**
+**users table, verification_results table** (early legacy tables, currently unused by the Travel Rule business flow)
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -350,8 +409,6 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 | email | VARCHAR(255) | User email address |
 | created_at | TIMESTAMP | Record creation time |
 
-**verification_results table**
-
 | Field | Type | Description |
 |-------|------|-------------|
 | id | SERIAL PK | Auto-increment primary key |
@@ -359,6 +416,45 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 | status | VARCHAR(50) | Review status |
 | review_result | TEXT | Detailed result JSON |
 | created_at | TIMESTAMP | Record creation time |
+
+**travel_rule_applicants table** (new in v2.3, backs F-11 KYC Applicant persistence; only written once both the `applicantCreated` and `applicantReviewed` (GREEN) webhooks confirm)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| id | SERIAL PK | Auto-increment primary key |
+| sumsub_applicant_id | VARCHAR(64) UNIQUE | Sumsub Applicant ID |
+| external_user_id | VARCHAR(255) | This system's userId |
+| applicant_type | VARCHAR(20) | `individual` \| `company` |
+| level_name | VARCHAR(255) | KYC/KYB Level used at creation |
+| env | VARCHAR(20) | `sandbox` \| `production` |
+| info | JSONB | firstName/lastName/companyName/country, etc. |
+| review_status | VARCHAR(20) | defaults to `approved` |
+| approved_at | TIMESTAMP | Approval timestamp |
+
+**travel_rule_counterparty_profiles table** (new in v2.3, backs F-13 automatic outbound counterparty profile capture — the core input for F-03 Branch 1's fully-automated submission)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| id | SERIAL PK | Auto-increment primary key |
+| applicant_id | VARCHAR(64) | Sender's (our customer's) Sumsub Applicant ID |
+| sender_wallet_address | VARCHAR(255) | Sender's wallet |
+| counterparty_wallet_address | VARCHAR(255) | Counterparty wallet (jointly unique with applicant_id) |
+| counterparty_type | VARCHAR(20) | `individual` \| `company` |
+| counterparty_info | JSONB | Counterparty firstName/lastName or companyName |
+| counterparty_vasp_internal_id | VARCHAR(64) | Counterparty VASP internalId (captured from the completed KYT record) |
+| currency_code / crypto_chain | VARCHAR(20) | Currency/chain |
+| env | VARCHAR(20) | `sandbox` \| `production` |
+
+**travel_rule_vasp_cache table** (new in v2.3, backs F-15; standalone utility, not a dependency of the core submission flow)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| internal_id | VARCHAR(64) PK | VASP internalId |
+| name | VARCHAR(255) | VASP name |
+| raw | JSONB | Raw data as returned by Sumsub |
+| synced_at | TIMESTAMP | Last sync timestamp |
+
+All three new tables follow the same fail-open convention: when the database is unconfigured (`DATABASE_URL` unset) or a query/write fails, they degrade silently (empty result / skipped write) and never block the Sumsub/Fireblocks webhook main flow or the transaction's own compliance submission outcome.
 
 ### 6.2 In-Memory Data Structures
 
@@ -408,46 +504,76 @@ value: {
 }
 ```
 
+**trHashSyncStore / counterpartyCaptureStore** (new in v2.3, back F-12 on-chain hash sync and F-13 counterparty profile capture respectively; `src/services/tr-hash-sync-store.js` / `counterparty-profile-capture-store.js`, both in-process `Map`s lost on restart)
+
+```
+key: Fireblocks transaction ID (fbTxnId)
+value (hash sync):        { fbTxnId, applicantId, env, kytTxnId: string|null, txnHash: string|null }
+value (profile capture):  { fbTxnId, applicantId, senderWallet, counterpartyWallet,
+                             currencyCode, cryptoChain, env, kytTxnId: string|null }
+```
+Both maps follow the same "fire a one-time action once two async conditions are both met, then clear the entry" pattern as freezeStore — only the correlated fields and triggered action differ. When the `applicantKytTxnCreated` webhook arrives, both need to look up the pending entry by `applicantId`; that lookup logic has been extracted into a shared helper (`pending-store-utils.js`) to avoid duplicating it.
+
+**applicantReviewStore** (new in v2.3, backs F-11 KYC Applicant persistence; `src/services/applicant-review-store.js`, in-process `Map`, lost on restart)
+
+```
+key: sumsubApplicantId
+value: { externalUserId, type, info, levelName, env, createdConfirmed: bool, approved: bool }
+```
+
 ---
 
 ## 7. API Endpoint Reference
 
+Every table below includes a **File** column pointing to the route file that implements the endpoint (all under `src/`) — see Integration Guide Section 3 for what each underlying `services/*` module does.
+
 ### 7.1 Fireblocks
 
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/fireblocks/webhook` | Receive real Fireblocks Webhook |
-| POST | `/api/fireblocks/test/outbound` | Simulate outbound transaction test |
-| POST | `/api/fireblocks/test/inbound` | Simulate inbound transaction test (triggers the After Deposit flow) |
-| POST | `/api/fireblocks/resend-email` | Resend TR/KYC confirmation email |
-| POST | `/api/fireblocks/freeze/register` | Manually restore a freeze record (used after a service restart) |
-| GET | `/api/fireblocks/webhook/recent` | Retrieve recent Webhook events |
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| POST | `/api/fireblocks/webhook` | Receive real Fireblocks Webhook | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/test/outbound` | Simulate outbound transaction test | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/test/inbound` | Simulate inbound transaction test (triggers the After Deposit flow) | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/resend-email` | Resend TR/KYC confirmation email | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/freeze/register` | Manually restore a freeze record (used after a service restart) | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/webhook/recent` | Retrieve recent Webhook events | `routes/fireblocks-routes.js` |
 
 ### 7.2 Travel Rule / KYC (Sumsub)
 
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/tr/proxy` | Generic Sumsub API proxy (backend-signed) |
-| GET | `/api/tr/meta` | Retrieve environment and Level metadata |
-| POST | `/api/tr/init/out` | Manually trigger outbound TR SDK Token generation (supports passing `applicantId` to force reuse) |
-| POST | `/api/tr/init/in` | Manually trigger inbound TR SDK Token generation |
-| **POST** | **`/api/tr/kyc/access-token`** | **Check/create Applicant and generate a KYC/KYB WebSDK AccessToken (Level auto-selected by customer type)** |
-| GET | `/api/tr/txns` | Query KYT transaction list |
-| GET | `/api/tr/txns/:txnId` | Query single transaction details |
-| GET | `/api/tr/txns/:txnId/status` | Query TR status |
-| POST | `/api/tr/webhook` | Receive Sumsub Webhook (TR status changes drive freeze/unfreeze) |
-| GET | `/api/tr/webhook/recent` | Retrieve recent Sumsub events |
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| POST | `/api/tr/proxy` | Generic Sumsub API proxy (backend-signed) | `routes/tr-routes.js` |
+| GET | `/api/tr/meta` | Retrieve environment and Level metadata | `routes/tr-routes.js` |
+| POST | `/api/tr/init/out` | Manually trigger outbound TR SDK Token generation (supports passing `applicantId` to force reuse) | `routes/tr-routes.js` |
+| POST | `/api/tr/init/in` | Manually trigger inbound TR SDK Token generation | `routes/tr-routes.js` |
+| **POST** | **`/api/tr/kyc/access-token`** | **Check/create Applicant and generate a KYC/KYB WebSDK AccessToken (Level auto-selected by customer type)** | `routes/tr-routes.js` |
+| GET | `/api/tr/txns` | Query KYT transaction list | `routes/tr-routes.js` |
+| GET | `/api/tr/txns/:txnId` | Query single transaction details | `routes/tr-routes.js` |
+| GET | `/api/tr/txns/:txnId/status` | Query TR status | `routes/tr-routes.js` |
+| POST | `/api/tr/webhook` | Receive Sumsub Webhook (drives freeze/unfreeze, KYC persistence, hash sync, counterparty profile capture) | `routes/tr-routes.js` |
+| GET | `/api/tr/webhook/recent` | Retrieve recent Sumsub events | `routes/tr-routes.js` |
+| GET | `/api/tr/applicants` | **(New in v2.3)** Query approved Applicants (backs F-11 KYC persistence) | `routes/tr-routes.js` |
+| POST | `/api/tr/vasps/refresh` | **(New in v2.3)** Refresh the local VASP directory cache (backs F-15) | `routes/tr-routes.js` |
+| GET | `/api/tr/vasps` | **(New in v2.3)** Fuzzy name search against the cached VASP list | `routes/tr-routes.js` |
 
-### 7.3 Sumsub KYC (Legacy Routes)
+### 7.3 Wallet Address Whitelist (New in v2.3, standalone `/api/wallet` prefix, backs F-14)
 
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/sumsub/access-token` | Generate KYC SDK AccessToken (single-environment, legacy) |
-| GET | `/api/sumsub/applicant` | Query Applicant by userId |
-| GET | `/api/sumsub/applicant/:id/status` | Query document verification status |
-| GET | `/api/sumsub/applicant/:id/review` | Query latest review details |
-| GET | `/api/ngrok-url` | Get current ngrok public URL |
-| GET | `/health` | Service health check |
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| POST | `/api/wallet/import` | Bulk-import wallet addresses into the Sumsub whitelist (≤10,000 per batch) | `routes/wallet-routes.js` |
+| POST | `/api/wallet/hash` | Compute a wallet address's SHA-256 hash locally (debug/verification only, no Sumsub API call) | `routes/wallet-routes.js` |
+| POST | `/api/wallet/applicants/:applicantId/link` | Link a wallet address to a specific Applicant | `routes/wallet-routes.js` |
+
+### 7.4 Sumsub KYC (Legacy Routes)
+
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| POST | `/api/sumsub/access-token` | Generate KYC SDK AccessToken (single-environment, legacy) | `index.js` |
+| GET | `/api/sumsub/applicant` | Query Applicant by userId | `index.js` |
+| GET | `/api/sumsub/applicant/:id/status` | Query document verification status | `index.js` |
+| GET | `/api/sumsub/applicant/:id/review` | Query latest review details | `index.js` |
+| GET | `/api/ngrok-url` | Get current ngrok public URL | `index.js` |
+| GET | `/health` | Service health check | `index.js` |
 
 ---
 
@@ -486,7 +612,13 @@ value: {
 | `FIREBLOCKS_API_KEY` | Fireblocks REST API Key (used for both wallet address lookup and freeze/unfreeze calls) |
 | `auth/fireblocks_secret.key` | Fireblocks RSA private key file (PEM format) |
 
-### 8.5 Production-Only
+### 8.5 Database Configuration (No Longer Purely Reserved as of v2.3 — Recommended)
+
+| Variable | Description |
+|----------|-------------|
+| `DATABASE_URL` | PostgreSQL connection string; when unset, KYC persistence (F-11), automatic counterparty profile capture (F-13, which in turn determines whether F-03 Branch 1 can ever fire), and the VASP directory cache (F-15) all degrade automatically to unavailable — no other core compliance flow is affected |
+
+### 8.6 Production-Only
 
 | Variable | Description |
 |----------|-------------|
@@ -503,8 +635,11 @@ value: {
 | Replace Webhook Public Key | Production Fireblocks uses a different public key. It **must** be configured via the `FIREBLOCKS_PUBLIC_KEY` environment variable to override the sandbox default in `config.js` |
 | Replace SMTP Service | Replace Mailtrap with a production SMTP provider (e.g. SendGrid, AWS SES) |
 | Remove ngrok | Use a real domain in production; remove the ngrok container from docker-compose |
-| Database persistence | PostgreSQL table schemas are reserved; business code integration is required to persist transaction records |
+| Database persistence | The KYC Applicant (F-11), counterparty profile (F-13), and VASP cache (F-15) tables are built and wired into the business flow; webhook event history (`fb-event-log.js`/`tr-event-log.js`) is still an in-memory cache and needs separate persistence if required |
 | **Freeze-state persistence** | `services/freeze-store.js` is currently a pure in-memory `Map` and is wiped on every service restart; before going to production this **must** be migrated to durable storage (SQLite/PostgreSQL/Redis), otherwise already-frozen transactions cannot be auto-unfrozen by a later Sumsub webhook after a restart and require manual intervention |
+| **Persist the on-chain hash sync / counterparty capture in-memory maps** | `tr-hash-sync-store.js` and `counterparty-profile-capture-store.js` (F-12/F-13) are likewise pure in-memory `Map`s and lose any pending entries on restart; as with freeze state, evaluate whether production needs durable storage for these |
+| **Confirm the on-chain hash sync endpoint works on the production account** | `PATCH /resources/kyt/txns/{kytTxnId}/data` (F-12) still returns 404 for existing records on the current sandbox account, suspected to need a Sumsub-side feature toggle for the account — confirm with the Sumsub customer success team before going live |
+| **Confirm wallet-whitelist prerequisites** | F-14's wallet address import/linking requires the account already be registered as a VASP with Sumsub, and Automated validation enabled under Dashboard → Travel Rule Settings — both are Sumsub-side dashboard configuration; confirm before going live |
 | Redis integration | Redis is included in docker-compose but unused; wire it in if session management or distributed caching is needed |
 | Travel Rule Level confirmation | Confirm the TR Level Name with Sumsub for the production environment; configure via `TR_LEVEL_NAME` |
 | **KYC/KYB Level confirmation** | Confirm with Sumsub the actual production individual/company Level names, configured via `KYC_LEVEL_INDIVIDUAL` / `KYC_LEVEL_COMPANY` (Sandbox and Production Level names may differ) |
@@ -525,6 +660,9 @@ value: {
 | Fireblocks API rate limits | Wallet address lookup and freeze/unfreeze call frequency may be throttled | Cache address lookup results locally (current implementation re-queries each time; optimization possible) |
 | **Sumsub query-parameter signature mismatch** | Strings containing parentheses `()` (e.g. Level names) can be encoded differently than the server's normalization, causing `401 app-token-signature-mismatch` | `strictEncode()` in `services/sumsub-client.js` percent-encodes `( ) ! * '` explicitly, matching Sumsub's server-side normalization |
 | **Sandbox mock document overwrites real info** | A tester who clicks the "generate test document" shortcut during the WebSDK document-capture step ends up with a review result name that doesn't match the `info` submitted at Applicant creation | Upload a real/custom document image manually instead; or submit the document image directly via API to avoid triggering the Sandbox shortcut |
+| **Branch 1 fully-automated submission uses a stale/incorrect counterparty profile** | If the counterparty's real-world identity or wallet changes (e.g. reassigned to a different entity) but the cached `travel_rule_counterparty_profiles` row isn't updated, Branch 1 will submit counterparty information that no longer matches reality | Profiles are keyed uniquely on "sender Applicant + counterparty wallet address," so a wallet change is treated as a brand-new pairing and won't hit the stale row; if the counterparty's identity changes without the wallet changing, that row needs manual update/removal |
+| **On-chain hash sync endpoint returns 404** | `PATCH /resources/kyt/txns/{kytTxnId}/data` returns 404 for existing records on the sandbox account; if production has the same restriction, the hash simply never syncs back (the TR record itself, already submitted/approved, is unaffected) | The code path itself has been verified correct; confirm with the Sumsub customer success team whether the account needs a separate feature toggle (see Section 9) |
+| **Counterparty profile capture depends on webhook arrival order** | Capture requires the `applicantKytTxnCreated` and `applicantKytTxnApproved` webhooks to arrive in order; if Sumsub never sends the former, or the order is unusual, this transaction's counterparty profile simply won't be captured (the current transaction's own TR submission is unaffected — only whether the *next* transfer can hit Branch 1) | Shares the same webhook-reception infrastructure (signature verification/retry semantics) as freeze/unfreeze coordination; a missed capture just falls back to Branch 2 next time, without interrupting the flow |
 
 ---
 

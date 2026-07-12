@@ -1,10 +1,14 @@
 'use strict';
 /**
  * Fireblocks Webhook 签名验证（RSA-SHA512）+ payload 解析。
+ * Fireblocks webhook signature verification (RSA-SHA512) + payload parsing.
  *
  * 支持 Fireblocks Webhook 事件格式：
+ * Supports the following Fireblocks webhook event formats:
  *   新格式: { eventType: "transaction.created", resourceId: "...", data: {...} }
+ *   New format: { eventType: "transaction.created", resourceId: "...", data: {...} }
  *   旧格式: { type: "TRANSACTION_CREATED", data: {...} }
+ *   Old format: { type: "TRANSACTION_CREATED", data: {...} }
  */
 const crypto = require('crypto');
 const config = require('../config');
@@ -22,6 +26,7 @@ function verifyFireblocksSignature(rawBodyStr, signature) {
 }
 
 // 公共工具：解析 webhook payload，提取事件类型 + data + resourceId
+// Common utility: parse webhook payload, extract event type + data + resourceId
 function parseWebhookPayload(rawBody) {
   let payload;
   if (Buffer.isBuffer(rawBody))             payload = JSON.parse(rawBody.toString());
@@ -30,13 +35,20 @@ function parseWebhookPayload(rawBody) {
   else throw new Error('Empty or unreadable webhook body');
 
   // 支持新格式（eventType）和旧格式（type）
+  // Supports the new format (eventType) and old format (type)
   const eventType = payload.eventType || payload.type || '';
   const isCreate  = eventType === 'transaction.created'
                  || eventType === 'TRANSACTION_CREATED';
   const data       = payload.data || {};
   const resourceId = payload.resourceId || null;
 
-  return { payload, eventType, isCreate, data, resourceId };
+  // 交易状态更新事件，且已进入链上确认完成状态（此时 data.txHash 才会真正出现）
+  // Transaction status update event that has reached on-chain confirmed/completed status (only then does data.txHash actually appear)
+  const isStatusUpdate = eventType === 'transaction.status.updated'
+                      || eventType === 'TRANSACTION_STATUS_UPDATED';
+  const isCompleted     = isStatusUpdate && data.status === 'COMPLETED';
+
+  return { payload, eventType, isCreate, isCompleted, data, resourceId };
 }
 
 module.exports = {

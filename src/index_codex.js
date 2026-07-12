@@ -16,10 +16,12 @@ app.use(cors());
 app.use(morgan('dev'));
 
 // 静态文件（HTML 测试页面）
+// Static files (HTML test pages)
 app.use(express.static('public'));
 
 // ─────────────────────────────────────────
 // Sumsub API 签名工具函数
+// Sumsub API signing utility function
 // ─────────────────────────────────────────
 function sign(method, path, body) {
   const ts = Math.floor(Date.now() / 1000).toString();
@@ -39,6 +41,7 @@ function sign(method, path, body) {
 
 // ─────────────────────────────────────────
 // 健康检查
+// Health check
 // ─────────────────────────────────────────
 app.get('/health', (req, res) => {
   res.json({
@@ -54,6 +57,7 @@ app.get('/health', (req, res) => {
 
 // ─────────────────────────────────────────
 // 1. 初始化 Travel Rule SDK 交易
+// 1. Initialize Travel Rule SDK transaction
 // ─────────────────────────────────────────
 app.post('/api/sumsub/tr/sdk/init', async (req, res) => {
   try {
@@ -98,6 +102,7 @@ app.post('/api/sumsub/tr/sdk/init', async (req, res) => {
 
 // ─────────────────────────────────────────
 // 2. 生成 AccessToken（供通用 WebSDK 使用）
+// 2. Generate AccessToken (for use by the generic WebSDK)
 // ─────────────────────────────────────────
 app.post('/api/sumsub/access-token', async (req, res) => {
   try {
@@ -108,6 +113,7 @@ app.post('/api/sumsub/access-token', async (req, res) => {
     const body = JSON.stringify({ userId, levelName, ttlInSecs });
 
     // body 参与签名
+    // body participates in the signature
     const ts = Math.floor(Date.now() / 1000).toString();
     const hmac = crypto.createHmac('sha256', SUMSUB_SECRET_KEY);
     hmac.update(ts + 'POST' + path + body);
@@ -131,6 +137,7 @@ app.post('/api/sumsub/access-token', async (req, res) => {
 
 // ─────────────────────────────────────────
 // 3. 通过 userId 查询申请人
+// 3. Query applicant by userId
 // ─────────────────────────────────────────
 app.get('/api/sumsub/applicant', async (req, res) => {
   try {
@@ -153,6 +160,7 @@ app.get('/api/sumsub/applicant', async (req, res) => {
 
 // ─────────────────────────────────────────
 // 4. 查询审核状态
+// 4. Query review status
 // ─────────────────────────────────────────
 app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
   try {
@@ -173,6 +181,7 @@ app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
 
 // ─────────────────────────────────────────
 // 5. 查询审核详情
+// 5. Query review details
 // ─────────────────────────────────────────
 app.get('/api/sumsub/applicant/:applicantId/review', async (req, res) => {
   try {
@@ -193,6 +202,7 @@ app.get('/api/sumsub/applicant/:applicantId/review', async (req, res) => {
 
 // ─────────────────────────────────────────
 // 6. Webhook 接收
+// 6. Webhook receiver
 // ─────────────────────────────────────────
 app.post('/webhooks/sumsub', express.raw({ type: '*/*' }), (req, res) => {
   try {

@@ -1,8 +1,8 @@
 # 产品需求文档（PRD）
 
 **项目名称**：Fireblocks × Sumsub Travel Rule 合规集成平台
-**文档版本**：v2.2
-**撰写日期**：2026-07-12
+**文档版本**：v2.3
+**撰写日期**：2026-07-13
 **文档状态**：草稿（Draft）
 **文档所有人**：Richie Ruan
 
@@ -64,19 +64,26 @@ POST /api/fireblocks/webhook（真实 Webhook）
        ↓
 系统解析交易信息（金额、钱包地址、资产类型）
        ↓
-        ┌────────────────┬──────────────────────┐
-        │ 分支1           │ 分支2                 │
-        │ 钱包已有 KYT 记录│ 新钱包，无 KYT 记录    │
-        ↓                ↓                      │
-直接 API 提交 TR      检查/创建 Applicant         │
-（applicantId 已知）  （按个人/企业选 KYC Level）   │
-                       ↓                        │
-                   生成 WebSDK Token             │
-                       ↓                        │
-                   发送邮件给用户                 │
-                   （含 SDK 确认链接）             │
-                       ↓
-                   用户点击链接 → 完成 Travel Rule 确认
+检查/创建发送方 Applicant（分支1/2 共用，身份信息直接来自 Sumsub 返回值）
+       ↓
+查询"发送方 Applicant + 受益人钱包"是否已有已持久化的受益人身份/VASP 档案
+       ↓
+        ┌──────────────────────┬──────────────────────────┐
+        │ 分支1（全自动）        │ 分支2（WebSDK 收集）        │
+        │ 已有受益人档案         │ 无已知受益人档案            │
+        ↓                      ↓                          │
+跳过 SDK，直接提交完整 TR      生成 WebSDK Token            │
+（含发送方+受益人身份、VASP）  （按个人/企业选 KYC Level）    │
+        ↓                      ↓                          │
+登记待回传链上哈希条目         发送邮件给用户（含 SDK 链接）  │
+                               ↓                          │
+                        用户点击链接 → 完成 Travel Rule 确认 │
+                               ↓                          │
+                    Sumsub 审核通过 → 自动捕获本次收集到的
+                    受益人身份 + 对方 VASP，写入数据库
+                    （下次同一发送方/受益人组合出金将命中分支1）
+       ↓（分支1/2 共用）
+出金交易链上确认完成 → 将链上交易哈希回传更新到 Sumsub 对应记录
 ```
 
 #### 场景 B：入金交易（Inbound）—— After Deposit 合规拦截
@@ -158,17 +165,19 @@ Sumsub 完成合规核查，推送 Webhook：
 
 #### F-03：出金 Travel Rule 双分支处理
 
-**分支1（直接提交）**
-- 触发条件：发送方钱包地址在 Sumsub KYT 已有记录
-- 操作：调用 `POST /resources/kyt/txns` 直接提交 Travel Rule 记录
-- 无需用户操作，合规记录自动创建
+**分支1（全自动直接提交，v2.3 重新设计）**
+- 触发条件：本系统已针对"发送方 Applicant + 受益人钱包"这一对关系持久化过受益人身份信息和对方 VASP `internalId`（见 F-13）——本质上是发送方与该受益人此前已经通过分支2完整走过一次 Travel Rule 流程
+- 操作：跳过 SDK，调用 `POST /resources/applicants/{applicantId}/kyt/txns/-/data` 直接提交包含发送方（自身 Applicant 身份，无需额外查库）与受益人（已持久化的身份+VASP）完整信息的 Travel Rule 记录
+- 无需用户操作，合规记录自动创建；提交成功后登记待回传链上哈希的条目（见 F-12）
+- **v2.3 变更说明**：v2.2 及更早版本的分支1按"发送方钱包地址是否在 Sumsub KYT 已有记录"判断、直接提交扁平请求体到 `POST /resources/kyt/txns`——该逻辑与 Sumsub 官方全自动方案的触发条件、提交端点、请求体结构均不一致，已在 v2.3 中完全废弃并替换为上述新逻辑
 
 **分支2（WebSDK 引导）**
-- 触发条件：发送方钱包为新钱包，无已有 KYT 记录
+- 触发条件：本系统尚未持久化过该"发送方 Applicant + 受益人钱包"组合的身份档案（含首次出金、或受益人为新钱包的场景）
 - 操作：
   1. 检查/创建 Sumsub Applicant（`externalUserId` = Fireblocks userId，KYC/KYB Level 按客户类型自动选择，见 F-11）
   2. 调用 `POST /resources/tr/sdk/init` 生成 WebSDK Token
   3. 向用户邮箱发送包含 SDK 链接的通知邮件
+  4. 登记待捕获受益人档案的条目（见 F-13），等待 Sumsub 审核通过后自动持久化，供下次同一组合命中分支1
 - 用户需点击邮件链接，在 Sumsub WebSDK 中完成 Travel Rule 信息填写
 
 #### F-04：入金 After Deposit 合规拦截 + 资产冻结（核心新增能力）
@@ -252,6 +261,43 @@ Sumsub 完成合规核查，推送 Webhook：
 - 查找已有 Applicant（按 `externalUserId`）后复用，避免重复创建
 - 独立的 KYC/KYB WebSDK AccessToken 生成端点：`POST /api/tr/kyc/access-token`
 - **Applicant 绑定强制机制**：出金 Travel Rule 流程（`/api/tr/init/out`）可显式传入 Step 0 确认过的 `applicantId`，强制复用该记录而非按 `userId` 重新查找/创建，避免出现"以为用的是真实信息的 Applicant，实际却是另一条自动创建的记录"的分叉问题；后端未收到 `applicantId` 时仍会按 `userId` 自动查找/创建（供直接调用 API 的场景使用），但前端页面本身已通过 F-08 的门禁强制要求先完成 Step 0
+- **KYC Applicant 持久化**：本系统自己新创建的 Applicant，在收到 Sumsub `applicantCreated` 确认创建 + `applicantReviewed` 审核通过（`reviewAnswer=GREEN`）两个 Webhook 后，自动写入 `travel_rule_applicants` 表，供 `GET /api/tr/applicants` 查询已批准 Applicant 列表（前端下拉框选择发送方/受益人）；数据库未配置或写入失败均静默降级，不影响 Applicant 创建本身
+
+#### F-12：出金交易链上哈希回传（v2.3 新增）
+
+链上交易确认完成后，把区块链交易哈希回传更新到对应的 Sumsub Travel Rule 记录，闭合"提交 TR → 用户完成确认 → 链上执行 → 哈希回传"的完整合规闭环：
+
+- 出金分支1/2 提交成功后，登记一条待回传条目（分支1此时 Sumsub 记录 ID 已知；分支2需等待 `applicantKytTxnCreated` Webhook 补全）
+- Fireblocks 推送 `TRANSACTION_STATUS_UPDATED`（`status=COMPLETED`）事件后，取出链上哈希，调用 `PATCH /resources/kyt/txns/{kytTxnId}/data` 回传
+- 两个异步条件（Sumsub 记录 ID 已知 + 链上哈希已知）都满足才会触发回传；纯内存映射，服务重启后需人工通过 `POST /api/tr/proxy` 手动补齐
+- **已知限制**：该 PATCH 接口在当前沙盒账号上对已存在的记录仍返回 404，怀疑需要 Sumsub 后台针对账号单独开启，生产上线前需与 Sumsub 客户成功团队确认
+
+#### F-13：出金受益人档案自动捕获（支撑 F-03 分支1，v2.3 新增）
+
+分支2 WebSDK 流程本就会收集受益人（对方）身份信息和对方 VASP 信息，但过去从未持久化、每次出金都要重新走一遍 SDK。v2.3 新增自动捕获机制：
+
+- 分支2提交后登记待捕获条目（关联发送方 Applicant、受益人钱包）
+- Sumsub 推送 `applicantKytTxnCreated` → 补全 Sumsub 记录 ID
+- Sumsub 推送 `applicantKytTxnApproved`（审核通过）→ 拉取完整 Travel Rule 记录，提取受益人身份（姓名/公司名）与对方 VASP `internalId`，写入 `travel_rule_counterparty_profiles` 表
+- 下次同一"发送方 Applicant + 受益人钱包"组合再次出金时，F-03 分支1 会命中该档案，跳过 SDK 直接提交
+- 数据库不可用、KYT 记录缺少受益人字段、写入失败均静默降级，不影响冻结/解冻联动等并行处理的 Webhook 逻辑
+
+#### F-14：钱包地址白名单管理（v2.3 新增，独立能力）
+
+对接 Sumsub Wallet Address Book，支持批量导入钱包地址并关联到已存在的 Applicant，用于入站 Travel Rule 数据传输自动化：
+
+- `POST /api/wallet/import`：批量导入钱包地址到白名单（单批最多 10,000 条，支持明文地址或 SHA-256 哈希两种方式）
+- `POST /api/wallet/applicants/:applicantId/link`：将钱包地址关联到指定 Applicant
+- 前置条件（均需在 Sumsub Dashboard 配置）：账号需注册为 VASP；关联完成后需在 Travel Rule Settings 中启用 Automated Wallet Ownership and Applicant Data Confirmation
+- 该功能与现有 Travel Rule / KYC / Fireblocks 业务流程完全解耦，暂无自动调用方，供后续按需接入
+
+#### F-15：VASP 目录本地缓存（v2.3 新增，独立工具）
+
+本地缓存 Sumsub VASP 目录（`travel_rule_vasp_cache` 表），供未来人工/前端选择对方 VASP 时使用：
+
+- `POST /api/tr/vasps/refresh`：分页拉取 Sumsub 全量 VASP 列表并刷新本地缓存
+- `GET /api/tr/vasps`：按名称模糊查询本地缓存
+- **非核心依赖**：F-13 自动捕获的对方 VASP `internalId` 直接来自已完成的 KYT 记录，不依赖这张缓存表
 
 ---
 
@@ -284,20 +330,24 @@ Sumsub 完成合规核查，推送 Webhook：
 │              本系统（Node.js Express，分层架构）                │
 │                                                              │
 │  routes/（HTTP 层，只解析请求/组装响应）                        │
-│    fireblocks-routes.js   tr-routes.js                       │
-│      ↓                      ↓                                │
+│    fireblocks-routes.js   tr-routes.js   wallet-routes.js     │
+│      ↓                      ↓                ↓                │
 │  webhooks/（签名验证）                                         │
 │    fireblocks-signature.js   sumsub-signature.js              │
 │      ↓                      ↓                                │
 │  services/（业务逻辑层，不依赖 Express，可被任何调用方直接复用）    │
-│    fireblocks-transaction-service.js（出金分支1/2 + 入金 After  │
-│      Deposit 编排）                                            │
+│    fireblocks-transaction-service.js（出金分支1全自动/分支2 +   │
+│      入金 After Deposit 编排）                                  │
 │      ↓                ↓                ↓                      │
 │    applicant-service.js  travel-rule-service.js  notification- │
-│    （KYC/KYB Level）      （TR 出/入金业务）        service.js   │
+│    （KYC/KYB Level）      （TR 出/入金 + 哈希回传） service.js   │
 │      ↓                ↓                ↓                      │
 │    sumsub-client.js   fireblocks-client.js   freeze-store.js /│
 │    （签名+请求）        （JWT+冻结/解冻）        fb/tr-event-log │
+│      ↓                                                       │
+│    counterparty-profile-*.js / tr-hash-sync-*.js / applicant- │
+│    -persistence-service.js / vasp-directory-service.js         │
+│    （db-client.js → PostgreSQL，未配置时优雅降级）               │
 │      ↓                      ↓                                │
 │  Sumsub API              nodemailer                            │
 │                                                              │
@@ -310,10 +360,11 @@ Sumsub 完成合规核查，推送 Webhook：
                ┌────────────┼────────────┐
                ▼            ▼            ▼
           PostgreSQL       Redis       ngrok
-          (用户/记录)    (缓存/会话)  (公网穿透)
+      (KYC/受益人档案/     (缓存/会话)  (公网穿透)
+       VASP缓存，已接入)
 ```
 
-**分层依赖关系**（单向，无循环引用）：`routes/` → `webhooks/` + `services/*-service.js` → `services/sumsub-client.js` / `services/fireblocks-client.js`。详见 Integration Guide 第 3 节的完整模块说明与第 4 节"后台业务逻辑独立调用指南"。
+**分层依赖关系**（单向，无循环引用）：`routes/` → `webhooks/` + `services/*-service.js` → `services/sumsub-client.js` / `services/fireblocks-client.js` / `services/db-client.js`。详见 Integration Guide 第 3 节的完整模块说明与第 4 节"后台业务逻辑独立调用指南"。
 
 ### 5.2 技术栈
 
@@ -323,7 +374,7 @@ Sumsub 完成合规核查，推送 Webhook：
 | Web 框架 | Express 4 |
 | HTTP 客户端 | Axios |
 | 邮件 | Nodemailer + Mailtrap（开发）/ SMTP（生产） |
-| 数据库 | PostgreSQL 15（预留，当前未强依赖） |
+| 数据库 | PostgreSQL 15（已接入 KYC Applicant / 出金受益人档案 / VASP 缓存三张表，均为可选依赖，未配置时优雅降级；Webhook 事件历史仍为内存缓存，未持久化） |
 | 缓存 | Redis 7（预留） |
 | 容器化 | Docker + Docker Compose |
 | 公网穿透 | ngrok（开发专用） |
@@ -333,9 +384,9 @@ Sumsub 完成合规核查，推送 Webhook：
 
 ## 6. 数据模型
 
-### 6.1 数据库表（PostgreSQL，预留）
+### 6.1 数据库表（PostgreSQL）
 
-**users 表**
+**users 表、verification_results 表**（早期遗留表，当前未被 Travel Rule 业务流程使用）
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -344,8 +395,6 @@ Sumsub 完成合规核查，推送 Webhook：
 | email | VARCHAR(255) | 用户邮箱 |
 | created_at | TIMESTAMP | 创建时间 |
 
-**verification_results 表**
-
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | id | SERIAL PK | 自增主键 |
@@ -353,6 +402,45 @@ Sumsub 完成合规核查，推送 Webhook：
 | status | VARCHAR(50) | 审核状态 |
 | review_result | TEXT | 详细结果 JSON |
 | created_at | TIMESTAMP | 创建时间 |
+
+**travel_rule_applicants 表**（v2.3 新增，对应 F-11 KYC Applicant 持久化；仅在 `applicantCreated` + `applicantReviewed`（GREEN）两个 Webhook 都确认后才写入）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | SERIAL PK | 自增主键 |
+| sumsub_applicant_id | VARCHAR(64) UNIQUE | Sumsub Applicant ID |
+| external_user_id | VARCHAR(255) | 本系统 userId |
+| applicant_type | VARCHAR(20) | `individual` \| `company` |
+| level_name | VARCHAR(255) | 创建时使用的 KYC/KYB Level |
+| env | VARCHAR(20) | `sandbox` \| `production` |
+| info | JSONB | firstName/lastName/companyName/country 等 |
+| review_status | VARCHAR(20) | 默认 `approved` |
+| approved_at | TIMESTAMP | 审核通过时间 |
+
+**travel_rule_counterparty_profiles 表**（v2.3 新增，对应 F-13 出金受益人档案自动捕获，是 F-03 分支1全自动提交的核心依据）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | SERIAL PK | 自增主键 |
+| applicant_id | VARCHAR(64) | 发送方（我方客户）Sumsub Applicant ID |
+| sender_wallet_address | VARCHAR(255) | 发送方钱包 |
+| counterparty_wallet_address | VARCHAR(255) | 受益人钱包（与 applicant_id 联合唯一） |
+| counterparty_type | VARCHAR(20) | `individual` \| `company` |
+| counterparty_info | JSONB | 受益人 firstName/lastName 或 companyName |
+| counterparty_vasp_internal_id | VARCHAR(64) | 对方 VASP internalId（从已完成的 KYT 记录捕获） |
+| currency_code / crypto_chain | VARCHAR(20) | 币种/链 |
+| env | VARCHAR(20) | `sandbox` \| `production` |
+
+**travel_rule_vasp_cache 表**（v2.3 新增，对应 F-15，独立工具，非核心提交流程依赖）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| internal_id | VARCHAR(64) PK | VASP internalId |
+| name | VARCHAR(255) | VASP 名称 |
+| raw | JSONB | Sumsub 原始返回数据 |
+| synced_at | TIMESTAMP | 最近同步时间 |
+
+以上三张新表均遵循同一条"fail-open"约定：数据库未配置（`DATABASE_URL` 为空）或查询/写入失败时，一律静默降级（返回空结果/跳过写入），绝不阻塞 Sumsub/Fireblocks Webhook 主流程或影响交易本身的合规提交结果。
 
 ### 6.2 内存数据结构
 
@@ -402,46 +490,76 @@ value: {
 }
 ```
 
+**trHashSyncStore / counterpartyCaptureStore**（v2.3 新增，分别对应 F-12 链上哈希回传、F-13 受益人档案捕获，`src/services/tr-hash-sync-store.js` / `counterparty-profile-capture-store.js`，均为进程内存 `Map`，重启即丢失）
+
+```
+key: Fireblocks 交易 ID（fbTxnId）
+value（哈希回传）: { fbTxnId, applicantId, env, kytTxnId: string|null, txnHash: string|null }
+value（档案捕获）: { fbTxnId, applicantId, senderWallet, counterpartyWallet,
+                     currencyCode, cryptoChain, env, kytTxnId: string|null }
+```
+两组映射表都是"两个异步条件都满足后触发一次性动作、随即清除"的同一种模式（与 freezeStore 的思路一致），只是关联字段和触发动作不同；`applicantKytTxnCreated` Webhook 到达时，两者都需要按 `applicantId` 查找待补全条目，这段查找逻辑被抽成了共享工具函数（`pending-store-utils.js`）避免重复实现。
+
+**applicantReviewStore**（v2.3 新增，对应 F-11 KYC Applicant 持久化，`src/services/applicant-review-store.js`，进程内存 `Map`，重启即丢失）
+
+```
+key: sumsubApplicantId
+value: { externalUserId, type, info, levelName, env, createdConfirmed: bool, approved: bool }
+```
+
 ---
 
 ## 7. API 接口一览
 
+以下每张表格均新增"文件"列，标注实现该端点的路由文件（均位于 `src/` 下）；各端点背后调用的 `services/*` 模块职责详见 Integration Guide 第 3 节。
+
 ### 7.1 Fireblocks 相关
 
-| 方法 | 路径 | 描述 |
-|------|------|------|
-| POST | `/api/fireblocks/webhook` | 接收真实 Fireblocks Webhook |
-| POST | `/api/fireblocks/test/outbound` | 模拟出金测试 |
-| POST | `/api/fireblocks/test/inbound` | 模拟入金测试（触发 After Deposit 流程） |
-| POST | `/api/fireblocks/resend-email` | 重发 TR/KYC 确认邮件 |
-| POST | `/api/fireblocks/freeze/register` | 手动恢复冻结记录（服务重启后使用） |
-| GET | `/api/fireblocks/webhook/recent` | 获取最近 Webhook 事件 |
+| 方法 | 路径 | 描述 | 文件 |
+|------|------|------|------|
+| POST | `/api/fireblocks/webhook` | 接收真实 Fireblocks Webhook | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/test/outbound` | 模拟出金测试 | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/test/inbound` | 模拟入金测试（触发 After Deposit 流程） | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/resend-email` | 重发 TR/KYC 确认邮件 | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/freeze/register` | 手动恢复冻结记录（服务重启后使用） | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/webhook/recent` | 获取最近 Webhook 事件 | `routes/fireblocks-routes.js` |
 
 ### 7.2 Travel Rule / KYC（Sumsub）相关
 
-| 方法 | 路径 | 描述 |
-|------|------|------|
-| POST | `/api/tr/proxy` | 通用 Sumsub API 代理（后端签名） |
-| GET | `/api/tr/meta` | 获取环境和 Level 元数据 |
-| POST | `/api/tr/init/out` | 手动触发出金 TR SDK Token 生成（支持传入 `applicantId` 强制复用） |
-| POST | `/api/tr/init/in` | 手动触发入金 TR SDK Token 生成 |
-| **POST** | **`/api/tr/kyc/access-token`** | **检查/创建 Applicant，并生成 KYC/KYB WebSDK AccessToken（按客户类型自动选 Level）** |
-| GET | `/api/tr/txns` | 查询 KYT 交易列表 |
-| GET | `/api/tr/txns/:txnId` | 查询单条交易详情 |
-| GET | `/api/tr/txns/:txnId/status` | 查询 TR 状态 |
-| POST | `/api/tr/webhook` | 接收 Sumsub Webhook（TR 状态变更触发冻结/解冻联动） |
-| GET | `/api/tr/webhook/recent` | 获取最近 Sumsub 事件 |
+| 方法 | 路径 | 描述 | 文件 |
+|------|------|------|------|
+| POST | `/api/tr/proxy` | 通用 Sumsub API 代理（后端签名） | `routes/tr-routes.js` |
+| GET | `/api/tr/meta` | 获取环境和 Level 元数据 | `routes/tr-routes.js` |
+| POST | `/api/tr/init/out` | 手动触发出金 TR SDK Token 生成（支持传入 `applicantId` 强制复用） | `routes/tr-routes.js` |
+| POST | `/api/tr/init/in` | 手动触发入金 TR SDK Token 生成 | `routes/tr-routes.js` |
+| **POST** | **`/api/tr/kyc/access-token`** | **检查/创建 Applicant，并生成 KYC/KYB WebSDK AccessToken（按客户类型自动选 Level）** | `routes/tr-routes.js` |
+| GET | `/api/tr/txns` | 查询 KYT 交易列表 | `routes/tr-routes.js` |
+| GET | `/api/tr/txns/:txnId` | 查询单条交易详情 | `routes/tr-routes.js` |
+| GET | `/api/tr/txns/:txnId/status` | 查询 TR 状态 | `routes/tr-routes.js` |
+| POST | `/api/tr/webhook` | 接收 Sumsub Webhook（TR 状态变更触发冻结/解冻联动、KYC 持久化、哈希回传、受益人档案捕获） | `routes/tr-routes.js` |
+| GET | `/api/tr/webhook/recent` | 获取最近 Sumsub 事件 | `routes/tr-routes.js` |
+| GET | `/api/tr/applicants` | **（v2.3 新增）** 查询已批准 Applicant 列表（对应 F-11 KYC 持久化） | `routes/tr-routes.js` |
+| POST | `/api/tr/vasps/refresh` | **（v2.3 新增）** 刷新本地 VASP 目录缓存（对应 F-15） | `routes/tr-routes.js` |
+| GET | `/api/tr/vasps` | **（v2.3 新增）** 按名称模糊查询本地缓存的 VASP 列表 | `routes/tr-routes.js` |
 
-### 7.3 Sumsub（KYC，旧路由）
+### 7.3 钱包地址白名单（v2.3 新增，独立路由前缀 `/api/wallet`，对应 F-14）
 
-| 方法 | 路径 | 描述 |
-|------|------|------|
-| POST | `/api/sumsub/access-token` | 生成 KYC SDK AccessToken（单环境，遗留接口） |
-| GET | `/api/sumsub/applicant` | 按 userId 查询 Applicant |
-| GET | `/api/sumsub/applicant/:id/status` | 查询文档验证状态 |
-| GET | `/api/sumsub/applicant/:id/review` | 查询最新审核详情 |
-| GET | `/api/ngrok-url` | 获取当前 ngrok 公网地址 |
-| GET | `/health` | 服务健康检查 |
+| 方法 | 路径 | 描述 | 文件 |
+|------|------|------|------|
+| POST | `/api/wallet/import` | 批量导入钱包地址到 Sumsub 白名单地址簿（单批 ≤10,000 条） | `routes/wallet-routes.js` |
+| POST | `/api/wallet/hash` | 本地计算钱包地址的 SHA-256 哈希（调试/校验用，不调用 Sumsub API） | `routes/wallet-routes.js` |
+| POST | `/api/wallet/applicants/:applicantId/link` | 将钱包地址关联到指定 Applicant | `routes/wallet-routes.js` |
+
+### 7.4 Sumsub（KYC，旧路由）
+
+| 方法 | 路径 | 描述 | 文件 |
+|------|------|------|------|
+| POST | `/api/sumsub/access-token` | 生成 KYC SDK AccessToken（单环境，遗留接口） | `index.js` |
+| GET | `/api/sumsub/applicant` | 按 userId 查询 Applicant | `index.js` |
+| GET | `/api/sumsub/applicant/:id/status` | 查询文档验证状态 | `index.js` |
+| GET | `/api/sumsub/applicant/:id/review` | 查询最新审核详情 | `index.js` |
+| GET | `/api/ngrok-url` | 获取当前 ngrok 公网地址 | `index.js` |
+| GET | `/health` | 服务健康检查 | `index.js` |
 
 ---
 
@@ -480,7 +598,13 @@ value: {
 | `FIREBLOCKS_API_KEY` | Fireblocks REST API Key（同时用于钱包地址查询及冻结/解冻交易） |
 | `auth/fireblocks_secret.key` | Fireblocks RSA 私钥文件（PEM 格式） |
 
-### 8.5 生产环境额外配置
+### 8.5 数据库配置（v2.3 起非纯预留，建议配置）
+
+| 变量名 | 说明 |
+|--------|------|
+| `DATABASE_URL` | PostgreSQL 连接串；未配置时 KYC 持久化（F-11）、受益人档案自动捕获（F-13，进而影响 F-03 分支1能否命中）、VASP 目录缓存（F-15）均自动降级为不可用，不影响其余核心合规流程 |
+
+### 8.6 生产环境额外配置
 
 | 变量名 | 说明 |
 |--------|------|
@@ -497,8 +621,11 @@ value: {
 | Webhook 公钥替换 | 生产 Fireblocks 使用不同公钥，必须通过 `FIREBLOCKS_PUBLIC_KEY` 环境变量覆盖 `config.js` 中的沙盒默认公钥 |
 | SMTP 服务替换 | 将 Mailtrap 替换为生产 SMTP（如 SendGrid、AWS SES） |
 | ngrok 移除 | 生产环境使用真实域名，移除 ngrok 容器 |
-| 数据库持久化 | 当前仅预留 PostgreSQL 表结构，如需持久化交易记录须完成业务代码集成 |
+| 数据库持久化 | KYC Applicant（F-11）、受益人档案（F-13）、VASP 缓存（F-15）三张表已建好并接入业务流程；Webhook 事件历史（`fb-event-log.js`/`tr-event-log.js`）仍为内存缓存，如需持久化须另行接入 |
 | **冻结状态持久化** | `services/freeze-store.js` 当前为纯内存 `Map`，服务重启即丢失冻结映射关系；生产环境上线前必须改造为落盘存储（如 SQLite/PostgreSQL/Redis），否则重启后已冻结交易将无法通过 Sumsub 后续 Webhook 自动解冻，需要人工介入 |
+| **链上哈希回传/受益人档案捕获的内存映射持久化** | `tr-hash-sync-store.js`、`counterparty-profile-capture-store.js`（F-12/F-13）同样是纯内存 `Map`，服务重启会丢失待处理条目；与冻结状态一样，生产环境建议评估是否需要落盘 |
+| **确认链上哈希回传接口在生产账号可用** | `PATCH /resources/kyt/txns/{kytTxnId}/data`（F-12）在当前沙盒账号上对已存在记录仍返回 404，怀疑需 Sumsub 后台针对账号单独开启，务必上线前与 Sumsub 客户成功团队确认 |
+| **钱包白名单前置条件确认** | F-14 钱包地址白名单导入/关联功能要求账号已在 Sumsub 注册为 VASP，且需在 Dashboard → Travel Rule Settings 中启用 Automated validation，两者均为 Sumsub 后台配置，务必上线前确认 |
 | Redis 集成 | 当前 Redis 已包含在 docker-compose 中但未使用，如需 Session 管理/分布式缓存可接入 |
 | Travel Rule Level 确认 | 与 Sumsub 确认生产环境的 TR Level Name，通过 `TR_LEVEL_NAME` 配置 |
 | **KYC/KYB Level 确认** | 与 Sumsub 确认生产环境实际生效的个人/企业 Level 名称，通过 `KYC_LEVEL_INDIVIDUAL` / `KYC_LEVEL_COMPANY` 配置（沙盒与生产的 Level 名称可能不同） |
@@ -521,6 +648,9 @@ value: {
 | **Sumsub 查询参数签名不匹配** | Level 名称等含括号 `()` 的字符串在 URL 编码时可能与服务端签名校验的归一化结果不一致，导致 `401 app-token-signature-mismatch` | 已在 `services/sumsub-client.js` 中实现 `strictEncode()`，对 `( ) ! * '` 等字符做严格百分号编码，与 Sumsub 侧归一化结果保持一致 |
 | **Sandbox Mock 证件覆盖真实信息** | 测试人员在 WebSDK 证件采集步骤误用"生成测试证件"功能，导致审核结果显示的姓名与 Applicant 创建时传入的 `info` 不一致 | 使用真实/自制证件图片手动上传测试；或通过 API 直接提交证件图片，避免触发 Sandbox 快捷 Mock |
 | **入金查重误判/漏判** | 缺少 `paymentTxnId` 时若仅按单一钱包地址查询，可能匹配到无关交易导致漏冻结；反之查重条件缺失过多又可能导致重复创建 | `findInboundTxn` 已改为：`paymentTxnId` 可用时单独判定，不可用时要求发送方钱包+受益人钱包+金额（±1）三者齐全，缺一律保守判定为未找到 |
+| **分支1全自动提交误用过期/错误的受益人档案** | 受益人身份或钱包若在真实世界发生变更（如换绑钱包给另一实体），但本系统缓存的 `travel_rule_counterparty_profiles` 未同步更新，会导致分支1提交的受益人信息与实际不符 | 档案以"发送方 Applicant + 受益人钱包地址"联合唯一，钱包变更即视为新的组合、不会误命中旧档案；如受益人身份本身变更但钱包不变，需人工介入更新/清除该行 |
+| **链上哈希回传接口 404** | `PATCH /resources/kyt/txns/{kytTxnId}/data` 在沙盒账号上对已存在记录返回 404，若生产环境同样受限，将导致哈希无法回传（不影响 TR 记录本身已提交/已通过） | 已确认代码路径本身正确；需与 Sumsub 客户成功团队确认账号侧是否需要单独开启该能力（见第 9 节） |
+| **受益人档案捕获依赖 Webhook 到达顺序** | 受益人档案捕获需要 `applicantKytTxnCreated` 与 `applicantKytTxnApproved` 两个 Webhook 按序到达；若 Sumsub 未推送前者或推送顺序异常，会导致本次交易的受益人档案未被捕获（不影响本次交易本身的 TR 提交结果，仅影响"下次能否命中分支1"） | 与冻结/解冻联动共用同一套 Webhook 接收基础设施，signature 验证/重试机制一致；缺失时下次出金仍会退回分支2，不会中断流程 |
 
 ---
 

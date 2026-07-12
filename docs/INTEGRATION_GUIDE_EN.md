@@ -1,9 +1,9 @@
 # Integration Guide
 
 **Project**: Fireblocks × Sumsub Travel Rule Compliance Integration Platform
-**Version**: v2.2
+**Version**: v2.3
 **Audience**: Backend engineers, DevOps, compliance technical integrators
-**Last Updated**: 2026-07-12
+**Last Updated**: 2026-07-13
 
 ---
 
@@ -171,15 +171,27 @@ src/
 ├── config.js               Configuration center
 ├── routes/                 HTTP layer: parses requests, assembles responses; logic delegates to services/
 │   ├── tr-routes.js         /api/tr/*
-│   └── fireblocks-routes.js /api/fireblocks/*
+│   ├── fireblocks-routes.js /api/fireblocks/*
+│   └── wallet-routes.js     /api/wallet/*
 ├── services/                Business logic layer: no Express dependency, can be require()'d by anyone
 │   ├── sumsub-client.js               Sumsub signed HTTP client
 │   ├── applicant-service.js           Applicant find/create (KYC/KYB)
-│   ├── travel-rule-service.js         Travel Rule outbound Branch 1/2 + inbound After Deposit
+│   ├── travel-rule-service.js         Travel Rule outbound Branch 1 (fully automated)/Branch 2 + inbound After Deposit + on-chain hash sync
 │   ├── fireblocks-client.js           Fireblocks REST API client (JWT)
 │   ├── fireblocks-transaction-service.js  Transaction info extraction + core orchestration
 │   ├── freeze-coordinator-service.js  TR status change → freeze/unfreeze coordination
 │   ├── freeze-store.js                In-memory freeze state map
+│   ├── db-client.js                    PostgreSQL client (optional dependency, degrades gracefully when unconfigured)
+│   ├── applicant-review-store.js      In-memory map of Applicants pending confirmation (for KYC persistence)
+│   ├── applicant-persistence-service.js  Writes an Applicant to travel_rule_applicants once created + approved
+│   ├── counterparty-profile-service.js   Outbound counterparty profile CRUD (travel_rule_counterparty_profiles table)
+│   ├── counterparty-profile-capture-store.js  In-memory map of profiles pending capture
+│   ├── counterparty-profile-capture-service.js  Auto-captures counterparty identity+VASP after Branch 2 approval and persists it
+│   ├── tr-hash-sync-store.js          In-memory map of on-chain hashes pending sync
+│   ├── tr-hash-sync-service.js        PATCHes the on-chain hash back to Sumsub once the outbound transaction confirms
+│   ├── pending-store-utils.js          Shared "find pending entry by applicantId" helper (reused by the two capture/sync services above)
+│   ├── vasp-directory-service.js       Local cache of the Sumsub VASP directory (travel_rule_vasp_cache table, standalone utility)
+│   ├── wallet-address-service.js      Wallet address whitelist import + linking to an Applicant
 │   ├── event-log-store.js             Generic ring-buffer event log factory
 │   ├── fb-event-log.js / tr-event-log.js  Singleton event logs built on the factory above
 │   └── notification-service.js        Email notification (shared mailer + two templates)
@@ -199,12 +211,26 @@ services/freeze-coordinator-service.js
 
 services/fireblocks-transaction-service.js
    → services/fireblocks-client.js, services/applicant-service.js,
-     services/travel-rule-service.js, services/notification-service.js, services/freeze-store.js
+     services/travel-rule-service.js, services/notification-service.js, services/freeze-store.js,
+     services/tr-hash-sync-service.js, services/counterparty-profile-service.js,
+     services/counterparty-profile-capture-service.js
 
-services/applicant-service.js, services/travel-rule-service.js
+services/tr-hash-sync-service.js, services/counterparty-profile-capture-service.js
+   → their respective *-store.js, services/pending-store-utils.js (shared applicantId lookup)
+   → services/travel-rule-service.js (tr-hash-sync-service.js only, calls updateTravelRuleHash)
+   → services/sumsub-client.js (counterparty-profile-capture-service.js only, GETs the KYT record directly)
+
+services/applicant-service.js
+   → services/sumsub-client.js, services/applicant-review-store.js (registers pending entries)
+
+services/applicant-persistence-service.js, services/counterparty-profile-service.js,
+services/vasp-directory-service.js
+   → services/db-client.js (degrades gracefully when unconfigured, never blocks the main flow)
+
+services/travel-rule-service.js, services/wallet-address-service.js, services/vasp-directory-service.js
    → services/sumsub-client.js
 
-services/sumsub-client.js, services/fireblocks-client.js, services/notification-service.js
+services/sumsub-client.js, services/fireblocks-client.js, services/notification-service.js, services/db-client.js
    → config.js
 ```
 
@@ -277,9 +303,13 @@ This is fully independent from the `trLevelName` used by the Travel Rule SDK —
 const trService = require('./services/travel-rule-service');
 
 // Outbound
-trService.findExistingCase(walletAddress, env)               // Look up an existing KYT case (outbound Branch 1)
-trService.submitTravelRuleDirect(applicantId, txnInfo, env)  // Branch 1: direct TR submission
-trService.initWebSDKToken(userId, txnInfo, env)              // Branch 2: generate outbound WebSDK Token
+trService.submitTravelRuleAutomated(applicant, txnInfo, counterpartyProfile, env)
+  // Branch 1 (fully automated): when the sender applicant (type/info, straight from the Sumsub
+  // response, no extra DB lookup needed) AND the counterparty's identity/VASP internalId
+  // (counterpartyProfile, from counterparty-profile-service.js) are both known, skip the SDK
+  // and POST /resources/applicants/{applicantId}/kyt/txns/-/data with the full TR payload
+trService.formatTxnDate(date)   // Formats to Sumsub's required "YYYY-MM-DD HH:mm:ss+0000" (UTC), used by the function above
+trService.initWebSDKToken(userId, txnInfo, env)              // Branch 2: no known counterparty profile yet, generate outbound WebSDK Token
 
 // Inbound After Deposit
 trService.findInboundTxn(paymentTxnId, beneficiaryWallet, env, { counterpartyWallet, amount })
@@ -288,7 +318,18 @@ trService.findInboundTxn(paymentTxnId, beneficiaryWallet, env, { counterpartyWal
   // missing any of the three is treated as "not found"
 trService.createInboundTravelRule(txnInfo, env)  // Direct API creation of inbound TR (requires Dashboard rule pack)
 trService.initInboundWebSDK(txnInfo, env)        // WebSDK fallback (direction=in)
+
+// On-chain hash sync
+trService.updateTravelRuleHash(kytTxnId, txnHash, env)
+  // PATCH /resources/kyt/txns/{kytTxnId}/data, called by tr-hash-sync-service.js once the outbound
+  // transaction confirms on-chain
 ```
+
+> **v2.3 change note**: the old Branch 1 (`findExistingCase` + `submitTravelRuleDirect`, which decided based on "does this wallet already have a KYT record" and submitted a flat request body) has been fully removed and replaced with `submitTravelRuleAutomated` above — the new logic instead decides based on "has a counterparty identity + VASP profile already been persisted" (see Section 3.16, `counterparty-profile-service.js`), and the submission endpoint/request-body shape now follows the fully-automated scheme described in Sumsub's official documentation (nested `applicant`/`counterparty` objects + `institutionInfo.internalId`). Branch 2 (WebSDK collection) itself is unaffected.
+
+### 3.4.1 Known Gotcha: Sumsub's `POST /resources/applicants/{applicantId}/kyt/txns/-/data`
+
+Sumsub's official documentation labels this endpoint as requiring `Content-Type: application/x-ndjson`, but in practice submitting a **single record** with that Content-Type returns `HTTP 415 Unsupported Media Type` (that Content-Type is more likely intended for true "submit multiple records at once" batch scenarios). `submitTravelRuleAutomated()` therefore uses `sumsubPost()`'s default `application/json`, which has been verified to return a fully populated Travel Rule record. If batch submission is needed in the future, it can be requested explicitly via `sumsubPost(path, body, env, { contentType: 'application/x-ndjson' })` (see Section 3.2).
 
 ### 3.5 services/fireblocks-client.js — Fireblocks REST API Client
 
@@ -346,14 +387,22 @@ if direction==='in':
         freezeStore.set('app:'+applicantId, entry)
     Step 4  notify.sendTransactionEmail(...)            ← send notification email
 else:
-    trService.findExistingCase()
-      ├── found=true → submitTravelRuleDirect()         ← Branch 1
-      └── found=false → applicantService.getOrCreateApplicant()
-                           ↓
-                        trService.initWebSDKToken()      ← Branch 2
-                           ↓
-                        notify.sendTransactionEmail(...) ← send SDK link email
+    applicantService.getOrCreateApplicant(userId)   ← shared by Branch 1/2; identity comes straight from Sumsub
+      ↓
+    counterpartyProfileService.findProfile({ applicantId, counterpartyWallet: toWallet, env })
+      ├── found → trService.submitTravelRuleAutomated()   ← Branch 1 (fully automated, skips the SDK)
+      │            trHashSync.registerPendingSync({ kytTxnId already known })  ← register pending hash sync (Section 3.17)
+      │
+      └── not found → trService.initWebSDKToken()          ← Branch 2 (unchanged)
+                         ↓
+                      trHashSync.registerPendingSync({ kytTxnId: null }) ← filled in once applicantKytTxnCreated arrives
+                         ↓
+                      counterpartyCapture.registerPendingCapture(...)   ← register pending counterparty-profile capture (Section 3.16)
+                         ↓
+                      notify.sendTransactionEmail(...) ← send SDK link email
 ```
+
+The `action` field remains fixed as `'direct_submit'` (Branch 1) and `'websdk_created'` (Branch 2) respectively — identical to v2.2 and earlier, so the frontend event panel's badge-rendering logic needs no changes.
 
 **Direction detection reference** (per Fireblocks official documentation):
 
@@ -442,7 +491,7 @@ Do exactly three things: parse `req.body`/`req.query`, call the corresponding `s
 
 **File**: [src/index.js](../src/index.js)
 
-Handles Express app initialization, middleware configuration, route mounting (`routes/tr-routes.js` and `routes/fireblocks-routes.js`), and the legacy KYC endpoints (`/api/sumsub/*`, single-environment, legacy).
+Handles Express app initialization, middleware configuration, route mounting (`routes/tr-routes.js`, `routes/fireblocks-routes.js`, `routes/wallet-routes.js`), and the legacy KYC endpoints (`/api/sumsub/*`, single-environment, legacy).
 
 **Middleware notes**:
 ```javascript
@@ -454,6 +503,120 @@ app.use((req, res, next) => {
 });
 ```
 Note: any new endpoint that requires webhook signature verification must be added to this path check.
+
+### 3.14 services/db-client.js — PostgreSQL Client
+
+**File**: [src/services/db-client.js](../src/services/db-client.js)
+
+```javascript
+const dbClient = require('./services/db-client');
+dbClient.isConfigured()      // Whether DATABASE_URL is set
+dbClient.query(text, params) // Run a query; throws if not configured, so callers should check isConfigured() first
+```
+
+**Core convention**: every module in this project that depends on Postgres (`applicant-persistence-service.js`, `counterparty-profile-service.js`, `vasp-directory-service.js`) follows the same fail-open convention — when `isConfigured()` returns `false`, or `query()` throws, they `console.warn` and degrade silently (return `null`/an empty array/skip the write) rather than propagating the exception up into the Sumsub/Fireblocks webhook main flow. The database is purely an optional persistence layer, never a hard dependency of any core compliance flow.
+
+### 3.15 services/applicant-review-store.js, applicant-persistence-service.js — KYC Applicant Persistence
+
+**File**: [src/services/applicant-review-store.js](../src/services/applicant-review-store.js), [src/services/applicant-persistence-service.js](../src/services/applicant-persistence-service.js)
+
+Writes an Applicant to the `travel_rule_applicants` table once all three conditions are met: "created by this system itself (not reused) → Sumsub confirms creation → Sumsub review passes (`reviewAnswer=GREEN`)". Used to populate the sender/counterparty dropdowns on the frontend.
+
+```javascript
+const applicantPersist = require('./services/applicant-persistence-service');
+applicantPersist.handleApplicantCreatedWebhook(payload)   // Webhook: applicantCreated
+applicantPersist.handleApplicantReviewedWebhook(payload)  // Webhook: applicantReviewed (writes only on GREEN)
+applicantPersist.listApprovedApplicants({ type, env })    // Backs GET /api/tr/applicants
+```
+
+`applicant-review-store.js` is an in-process `Map` (key: `sumsubApplicantId`), populated by `applicant-service.js`'s `getOrCreateApplicant()` whenever it genuinely creates a new Applicant (see Section 3.3). Once both webhook conditions are satisfied, this service writes to the database and clears the entry.
+
+### 3.16 services/counterparty-profile-service.js, counterparty-profile-capture-store.js, counterparty-profile-capture-service.js — Automatic Outbound Counterparty Profile Capture
+
+**File**: [src/services/counterparty-profile-service.js](../src/services/counterparty-profile-service.js), [src/services/counterparty-profile-capture-store.js](../src/services/counterparty-profile-capture-store.js), [src/services/counterparty-profile-capture-service.js](../src/services/counterparty-profile-capture-service.js)
+
+Records the identity information already collected for a given "sender applicant → counterparty wallet" pairing (type, name/company name, counterparty VASP `internalId`) — this is the core input Section 3.4's new Branch 1 ("fully automated submission") relies on. In essence, it persists information that Branch 2's WebSDK flow always collected but never used to be saved anywhere, so the next time the same sender/counterparty pair transacts outbound, the SDK step can be skipped.
+
+```javascript
+const profileService = require('./services/counterparty-profile-service');
+profileService.findProfile({ applicantId, counterpartyWallet, env })  // Look up; returns null if unconfigured/not found
+profileService.saveProfile({ applicantId, senderWallet, counterpartyWallet,
+  counterpartyType, counterpartyInfo, counterpartyVaspInternalId, currencyCode, cryptoChain, env })  // upsert
+
+const counterpartyCapture = require('./services/counterparty-profile-capture-service');
+counterpartyCapture.registerPendingCapture({ fbTxnId, applicantId, senderWallet, counterpartyWallet, ... })
+  // Registered right after a Branch 2 submission
+counterpartyCapture.handleApplicantKytTxnCreatedWebhook(payload)   // Fills in kytTxnId
+counterpartyCapture.handleApplicantKytTxnApprovedWebhook(payload)  // On approval → GET the full KYT record → extracts
+  // counterparty.{type,firstName,lastName,companyName,paymentMethod.accountId,institutionInfo.internalId}
+  // → profileService.saveProfile()
+```
+
+**Trigger chain** (Branch 2 WebSDK scenario):
+```
+fireblocks-transaction-service.js submits via Branch 2
+  → counterpartyCapture.registerPendingCapture() (kytTxnId not yet known, placeholder null)
+  ↓ Sumsub Webhook: applicantKytTxnCreated
+  → counterpartyCapture.handleApplicantKytTxnCreatedWebhook() (fills in kytTxnId)
+  ↓ Sumsub Webhook: applicantKytTxnApproved
+  → counterpartyCapture.handleApplicantKytTxnApprovedWebhook()
+      → GET /resources/kyt/txns/{kytTxnId} → profileService.saveProfile()
+```
+If the database is unavailable, the KYT record has no `counterparty` field, or the write fails, this only logs a `console.warn` — it never disrupts other webhook handlers running in parallel on the same event (such as freeze/unfreeze coordination).
+
+### 3.17 services/tr-hash-sync-store.js, tr-hash-sync-service.js — Outbound On-Chain Hash Sync
+
+**File**: [src/services/tr-hash-sync-store.js](../src/services/tr-hash-sync-store.js), [src/services/tr-hash-sync-service.js](../src/services/tr-hash-sync-service.js)
+
+Once an outbound transaction confirms on-chain, its blockchain transaction hash is sent back to Sumsub via `PATCH /resources/kyt/txns/{kytTxnId}/data`, which requires waiting for two async conditions to both be met:
+
+```javascript
+const trHashSync = require('./services/tr-hash-sync-service');
+trHashSync.registerPendingSync({ fbTxnId, applicantId, env, kytTxnId })
+  // Registered after Branch 1 or Branch 2 submission; Branch 1 already knows kytTxnId at this point,
+  // Branch 2 passes null and it gets filled in later
+trHashSync.handleApplicantKytTxnCreatedWebhook(payload)      // Fills in kytTxnId (Branch 2 only)
+trHashSync.handleTransactionCompleted(fbTxnId, txnHash)      // Triggered by the Fireblocks transaction-completed webhook, fills in txnHash
+```
+Once neither field is `null`, `trService.updateTravelRuleHash()` is called automatically and the entry is cleared. **Known limitation**: this is a plain in-memory `Map` and is wiped on restart — if a transaction straddles a restart window, the sync will be missed and needs to be patched manually via `POST /api/tr/proxy` (same usage as Section 5.4).
+
+> **Known Sumsub-side limitation**: even when passing a genuinely existing `kytTxnId`, `PATCH /resources/kyt/txns/{kytTxnId}/data` currently returns `404` on this sandbox account. This is suspected to require a Sumsub-side feature toggle for the account (similar to how the direct inbound-API path needs the Dashboard → Rules Library rule pack enabled). The code path itself has been verified correct (correct path/method/body) — if you hit the same issue, confirm the account-side configuration with the Sumsub customer success team.
+
+### 3.18 services/pending-store-utils.js — Shared "Pending Correlation" Lookup Helper
+
+**File**: [src/services/pending-store-utils.js](../src/services/pending-store-utils.js)
+
+```javascript
+const { findPendingByApplicantId } = require('./services/pending-store-utils');
+findPendingByApplicantId(store, applicantId)
+  // Finds the pending entry in the given Map whose applicantId matches and whose kytTxnId is still null
+```
+Both `tr-hash-sync-service.js` (Section 3.17) and `counterparty-profile-capture-service.js` (Section 3.16) need to run this exact same lookup when handling the `applicantKytTxnCreated` webhook (only the target Map differs) — this shared helper was extracted to eliminate that verbatim duplication. This is currently the only "pending correlation" pattern that has been factored into a shared function — `freeze-store.js` and `applicant-review-store.js` still implement their own lookups, since their key structures and trigger conditions differ enough (e.g. Section 3.8's dual-key strategy in `freeze-store.js`) that forcing a unification wouldn't pay for itself yet.
+
+### 3.19 services/vasp-directory-service.js — Local VASP Directory Cache
+
+**File**: [src/services/vasp-directory-service.js](../src/services/vasp-directory-service.js)
+
+```javascript
+const vaspDirectory = require('./services/vasp-directory-service');
+vaspDirectory.refreshVaspCache(env)     // Paginates through GET /resources/vasps/-;hidden=false,$null and upserts locally
+vaspDirectory.listCachedVasps(query)    // Fuzzy name search against the local cache
+```
+**Note**: this is not a hard dependency of Section 3.4's fully-automated submission — the counterparty's VASP `internalId` is captured directly from the completed KYT record by `counterparty-profile-capture-service.js` (Section 3.16), independent of this cache table. This service is a standalone utility, mainly intended for future manual/frontend VASP-selection use cases (e.g. a dropdown of known VASPs to pick a counterparty institution from).
+
+### 3.20 services/wallet-address-service.js, routes/wallet-routes.js — Wallet Address Whitelist
+
+**File**: [src/services/wallet-address-service.js](../src/services/wallet-address-service.js), [src/routes/wallet-routes.js](../src/routes/wallet-routes.js)
+
+A standalone module that only depends on `sumsub-client.js`, fully decoupled from the existing Travel Rule / KYC / Fireblocks business logic (nothing currently calls into it — available to wire up as needed):
+
+```javascript
+const walletService = require('./services/wallet-address-service');
+walletService.hashWalletAddress(walletAddress)              // SHA-256 Base64 hash (computed locally, no Sumsub API call)
+walletService.importWalletAddresses(entries, env)           // POST /resources/kyt/walletAddress/import (bulk whitelist import, ≤10,000/batch)
+walletService.linkWalletToApplicant(applicantId, paymentData, env)  // POST /resources/applicants/{id}/payments (link a wallet to an existing Applicant)
+```
+**Prerequisites** (all Sumsub-side dashboard configuration, outside code's control): the account must be registered as a VASP in Sumsub, otherwise the import endpoint rejects the request; after linking, Automated Wallet Ownership and Applicant Data Confirmation must also be set to Automated validation under Dashboard → Transactions and Travel Rule → Travel Rule Settings for inbound Travel Rule data transfer automation to actually take effect.
 
 ---
 
@@ -686,6 +849,58 @@ Parameters are similar to Sections 5.1/5.2 (`fromWallet` / `toWallet` / `amount`
 
 **Magic test amount**: for a transaction in either direction, if `amount` is exactly `0.014`, the system automatically swaps the sender/receiver wallets and forces the inbound path — this lets you verify the full inbound freeze flow even if it's only convenient to initiate an "outbound" transaction on the Fireblocks side, without constructing a real inbound transaction.
 
+### 5.8 List Approved Applicants
+
+**Purpose**: backs a frontend dropdown for selecting a sender/counterparty that has already completed KYC/KYB and passed review (data sourced from the persistence flow in Section 3.15).
+
+```bash
+GET /api/tr/applicants?type=individual&env=sandbox
+```
+Returns `{ items: [] }` when the database is unconfigured or the query fails — the frontend should fall back to manual entry.
+
+### 5.9 Local VASP Directory Cache (Debug/Admin Use)
+
+```bash
+# Pull the full VASP list from Sumsub and refresh the local cache table
+POST /api/tr/vasps/refresh
+Content-Type: application/json
+{ "env": "sandbox" }
+
+# Fuzzy search the local cache by name
+GET /api/tr/vasps?q=Binance
+```
+Corresponds to Section 3.19's `vasp-directory-service.js` — not a dependency of the core compliance flow, only used for manual/frontend VASP selection.
+
+### 5.10 Wallet Address Whitelist (Wallet Address Book)
+
+**Purpose**: bulk-import wallet addresses into Sumsub's whitelist address book, and link wallets to an existing Applicant, for automating inbound Travel Rule data transfer (see Section 3.20). Mounted under its own `/api/wallet` prefix (not under `/api/tr`).
+
+```bash
+# Bulk import wallet addresses (max 10,000 per batch)
+POST /api/wallet/import
+Content-Type: application/json
+{
+  "entries": [
+    { "walletAddress": "0xAbc...", "asset": "ETH", "chain": "ETH" }
+  ],
+  "env": "sandbox"
+}
+
+# Compute a wallet address's SHA-256 Base64 hash locally (no Sumsub API call, for debugging/verification)
+POST /api/wallet/hash
+{ "walletAddress": "0xAbc..." }
+
+# Link a wallet address to a specific Applicant
+POST /api/wallet/applicants/:applicantId/link
+Content-Type: application/json
+{
+  "externalId": "payment_001",
+  "data": { "cryptoChain": "ETH", "currencyCode": "ETH", "accountIdentifier": "0xAbc..." },
+  "env": "sandbox"
+}
+```
+**Prerequisites**: the account must be registered as a VASP in Sumsub; after linking, Automated validation must also be enabled under Dashboard → Transactions and Travel Rule → Travel Rule Settings.
+
 ---
 
 ## 6. Frontend Page Guide
@@ -770,7 +985,7 @@ Each test case can be run independently, with automatic comparison against expec
 1. Log into the [Sumsub Console](https://cockpit.sumsub.com) → Settings → Webhooks
 2. Add the webhook URL: `https://your-app.com/api/tr/webhook`
 3. Copy the Sumsub-generated Webhook Secret into `.env`'s `WEBHOOK_SECRET`
-4. Select the event types to subscribe to — **must include**: `applicantKytTxnApproved`, `applicantKytTxnRejected`, `applicantKytTxnAwaitingUser` (these drive the freeze/unfreeze logic)
+4. Select the event types to subscribe to — **must include**: `applicantKytTxnApproved`, `applicantKytTxnRejected`, `applicantKytTxnAwaitingUser` (these drive the freeze/unfreeze logic), `applicantKytTxnCreated` (drives on-chain hash sync + counterparty profile capture's kytTxnId fill-in), `applicantCreated`, `applicantReviewed` (drive KYC Applicant persistence, see Section 3.15)
 
 **Signature verification**: Sumsub includes an HMAC-SHA256 signature in the `x-payload-digest` header of every webhook request, verified by `webhooks/sumsub-signature.js`'s `verifySumsubSignature()`:
 
@@ -780,12 +995,17 @@ HMAC-SHA256(WEBHOOK_SECRET, rawBody) → hex string
 
 Returns HTTP 403 on mismatch.
 
-**TR status change → freeze/unfreeze coordination** (handled by `services/freeze-coordinator-service.js`):
+**Event dispatch** (`routes/tr-routes.js`'s `POST /webhook` handler — the same event type can be subscribed to by multiple services in parallel, without interfering with each other):
 
 ```
-applicantKytTxnApproved     → look up the transaction in freezeStore → fbClient.unfreezeTransaction() → auto-unfreeze
-applicantKytTxnRejected      → keep frozen, record trRejectedAt, flag for manual handling
-applicantKytTxnAwaitingUser  → log only, transaction stays frozen
+applicantKytTxnApproved  → freezeCoordinator.handleTrStatusChange()          (unfreeze, Section 3.7)
+                          → counterpartyCapture.handleApplicantKytTxnApprovedWebhook()(capture counterparty profile, Section 3.16)
+applicantKytTxnRejected  → freezeCoordinator.handleTrStatusChange()          (keep frozen, record trRejectedAt)
+applicantKytTxnAwaitingUser → log only, transaction stays frozen
+applicantCreated         → applicantPersist.handleApplicantCreatedWebhook()   (KYC persistence condition 1, Section 3.15)
+applicantReviewed        → applicantPersist.handleApplicantReviewedWebhook()  (KYC persistence condition 2, writes only on GREEN)
+applicantKytTxnCreated   → trHashSync.handleApplicantKytTxnCreatedWebhook()          (fills in kytTxnId for pending hash sync, Section 3.17)
+                          → counterpartyCapture.handleApplicantKytTxnCreatedWebhook() (fills in kytTxnId for pending profile capture, Section 3.16)
 ```
 
 **If Sumsub isn't pushing webhooks as expected**: first check whether the webhook is enabled for this App in the Dashboard (newly created Apps may have it disabled by default). You can also manually click "Resend" on an event in the Dashboard's event history, or simulate it locally:
@@ -800,9 +1020,11 @@ curl -X POST http://localhost:3000/api/tr/webhook \
 
 1. Log into the [Fireblocks Console](https://console.fireblocks.io) → Settings → Webhooks
 2. Add the webhook URL: `https://your-app.com/api/fireblocks/webhook`
-3. Select the event type: `TRANSACTION_CREATED`
+3. Select the event types: `TRANSACTION_CREATED` (triggers outbound/inbound TR submission), `TRANSACTION_STATUS_UPDATED` (triggers on-chain hash sync when `status=COMPLETED`, see Section 3.17)
 
 **Signature verification**: Fireblocks uses asymmetric RSA-SHA512 signing, delivered via the Base64-encoded `fireblocks-signature` header, verified by `webhooks/fireblocks-signature.js`'s `verifyFireblocksSignature()`.
+
+**On-chain hash sync trigger** (`routes/fireblocks-routes.js`'s `POST /webhook` handler): when `transaction.status.updated` (or the legacy `TRANSACTION_STATUS_UPDATED`) fires with `data.status === 'COMPLETED'`, the on-chain hash is read from `data.txHash` and passed to `trHashSync.handleTransactionCompleted(fbTxnId, txHash)`; if this system never submitted a TR for that transaction (no entry found in `tr-hash-sync-store.js`), it's silently ignored without affecting other transactions.
 
 **Obtaining the production public key**:
 - Sandbox key: already built into `src/config.js` (`FIREBLOCKS_SANDBOX_PUBLIC_KEY`)
@@ -986,11 +1208,13 @@ Complete all of the following steps before the system runs in production.
 - [ ] Set `NODE_ENV=production` and `LOG_LEVEL=info`
 - [ ] Configure the container restart policy (`restart: always`)
 
-### 9.6 Data Persistence (Optional but Recommended)
+### 9.6 Data Persistence
 
-- [ ] Complete PostgreSQL integration, writing webhook events to the database (replacing the in-memory cache)
+- [x] `travel_rule_applicants` (approved KYC Applicants), `travel_rule_counterparty_profiles` (outbound counterparty profiles), and `travel_rule_vasp_cache` (VASP directory cache) are already created and wired into the corresponding flows (see Sections 3.15/3.16/3.19); all degrade gracefully when the database is unconfigured
+- [ ] Webhook event history (`fb-event-log.js`/`tr-event-log.js`) is still an in-memory ring buffer — persist it separately if needed
 - [ ] Configure a database backup strategy
 - [ ] Enable Redis persistence (AOF mode) to prevent cache loss on restart
+- [ ] **Confirm the `PATCH /resources/kyt/txns/{kytTxnId}/data` on-chain hash sync endpoint works on the production account**: on this sandbox account it still returns `404` for a genuinely existing `kytTxnId`, suspected to need a Sumsub-side feature toggle per account — confirm with the Sumsub customer success team before going live (see Section 3.17)
 
 ### 9.7 Monitoring & Alerting
 
@@ -1018,15 +1242,27 @@ sumsub_test_env/
 │   ├── config.js                           # Configuration center (all env vars, including KYC Levels)
 │   ├── routes/
 │   │   ├── tr-routes.js                    # /api/tr/* routes (thin controllers, logic delegates to services/)
-│   │   └── fireblocks-routes.js            # /api/fireblocks/* routes
+│   │   ├── fireblocks-routes.js            # /api/fireblocks/* routes
+│   │   └── wallet-routes.js                # /api/wallet/* routes (wallet address whitelist, standalone module)
 │   ├── services/
 │   │   ├── sumsub-client.js                # Sumsub signed HTTP client
 │   │   ├── applicant-service.js            # Applicant find/create (KYC/KYB)
-│   │   ├── travel-rule-service.js          # Travel Rule outbound Branch 1/2 + inbound After Deposit
+│   │   ├── travel-rule-service.js          # Travel Rule outbound Branch 1 (fully automated)/Branch 2 + inbound After Deposit + on-chain hash sync
 │   │   ├── fireblocks-client.js            # Fireblocks REST API client (JWT auth + freeze/unfreeze)
 │   │   ├── fireblocks-transaction-service.js  # Transaction info extraction + core orchestration
 │   │   ├── freeze-coordinator-service.js   # TR status change → freeze/unfreeze coordination
 │   │   ├── freeze-store.js                 # In-memory freeze state map (dual-key storage)
+│   │   ├── db-client.js                    # PostgreSQL client (optional dependency, degrades gracefully when unconfigured)
+│   │   ├── applicant-review-store.js       # In-memory map of Applicants pending confirmation (for KYC persistence)
+│   │   ├── applicant-persistence-service.js  # Writes an Applicant to travel_rule_applicants once created+approved
+│   │   ├── counterparty-profile-service.js       # Outbound counterparty profile CRUD (travel_rule_counterparty_profiles table)
+│   │   ├── counterparty-profile-capture-store.js # In-memory map of profiles pending capture
+│   │   ├── counterparty-profile-capture-service.js # Auto-captures counterparty identity+VASP after Branch 2 approval and persists it
+│   │   ├── tr-hash-sync-store.js           # In-memory map of on-chain hashes pending sync
+│   │   ├── tr-hash-sync-service.js         # PATCHes the on-chain hash back to Sumsub once the outbound transaction confirms
+│   │   ├── pending-store-utils.js          # Shared "find pending entry by applicantId" helper
+│   │   ├── vasp-directory-service.js       # Local cache of the Sumsub VASP directory (travel_rule_vasp_cache table)
+│   │   ├── wallet-address-service.js       # Wallet address whitelist import + linking to an Applicant
 │   │   ├── event-log-store.js              # Generic ring-buffer event log factory
 │   │   ├── fb-event-log.js                 # Fireblocks event log singleton (capacity 20)
 │   │   ├── tr-event-log.js                 # Sumsub webhook event log singleton (capacity 50)

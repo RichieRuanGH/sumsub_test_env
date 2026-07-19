@@ -1,0 +1,796 @@
+openapi: 3.0.3
+info:
+  title: Sumsub Travel Rule Integration API
+  description: >
+    HTTP API list for the Sumsub KYC / Travel Rule / Fireblocks integration service.
+    Generated from the actual routes in src/index.js and src/routes/*.js.
+  version: "1.0.0"
+servers:
+  - url: http://localhost:3000
+    description: Local dev server
+
+tags:
+  - name: Sumsub (legacy)
+    description: Direct Sumsub endpoints mounted on the root app (src/index.js)
+  - name: Health
+  - name: Travel Rule
+    description: /api/tr — Travel Rule / KYC main flow and webhook (src/routes/tr-routes.js)
+  - name: Fireblocks
+    description: /api/fireblocks — Fireblocks webhook and freeze/unfreeze coordination (src/routes/fireblocks-routes.js)
+  - name: Wallet Address Book
+    description: /api/wallet — whitelisted wallet address book (src/routes/wallet-routes.js)
+
+paths:
+  # ───────────────────────── Health & legacy Sumsub ─────────────────────────
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      responses:
+        "200":
+          description: Service status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  timestamp: { type: string, format: date-time }
+                  config:
+                    type: object
+                    properties:
+                      apiUrl: { type: string }
+                      tokenConfigured: { type: boolean }
+                      secretConfigured: { type: boolean }
+
+  /api/sumsub/access-token:
+    post:
+      tags: [Sumsub (legacy)]
+      summary: Generate a Sumsub WebSDK AccessToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId: { type: string }
+                levelName: { type: string, default: basic-kyc-level }
+                ttlInSecs: { type: integer, default: 600 }
+      responses:
+        "200": { description: Token generated, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "400": { description: userId is missing, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        "500": { description: Sumsub call failed, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+
+  /api/sumsub/applicant:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: Query an Applicant by userId (externalUserId)
+      parameters:
+        - in: query
+          name: userId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Query succeeded, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "400": { description: userId is missing }
+        "500": { description: Sumsub call failed }
+
+  /api/sumsub/applicant/{applicantId}/status:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: Query the required ID docs review status of an Applicant
+      parameters:
+        - in: path
+          name: applicantId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Query succeeded }
+        "500": { description: Sumsub call failed }
+
+  /api/sumsub/applicant/{applicantId}/review:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: Query the latest review details of an Applicant
+      parameters:
+        - in: path
+          name: applicantId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Query succeeded }
+        "500": { description: Sumsub call failed }
+
+  /api/ngrok-url:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: Get the public URL of the local ngrok tunnel (for dev/debug use)
+      responses:
+        "200":
+          description: ngrok tunnel info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  url: { type: string, nullable: true }
+
+  # ───────────────────────── Travel Rule ─────────────────────────
+  /api/tr/proxy:
+    post:
+      tags: [Travel Rule]
+      summary: Generic Sumsub API proxy (used by api-tester.html; the backend handles signing)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                method: { type: string, enum: [GET, POST, DELETE, PATCH], default: GET }
+                path: { type: string, description: Sumsub API relative path }
+                body: { type: object }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: Proxied call result, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "400": { description: path is missing }
+        "500": { description: Sumsub call failed }
+
+  /api/tr/meta:
+    get:
+      tags: [Travel Rule]
+      summary: Get the available environment list and Travel Rule level list
+      responses:
+        "200":
+          description: Metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      environments:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string, example: sandbox }
+                            label: { type: string }
+                            configured: { type: boolean }
+                      defaultEnv: { type: string }
+                      levelNames:
+                        type: array
+                        items: { type: string }
+
+  /api/tr/init/out:
+    post:
+      tags: [Travel Rule]
+      summary: Initialize an outbound Travel Rule SDK token (generates the SDK token, optionally auto-sends an email; contains no Applicant-creation logic, see below)
+      description: >
+        This endpoint performs no Applicant lookup/creation of its own — that logic is a standalone feature exposed
+        separately via POST /api/tr/kyc/access-token. A read-only lookup only happens when applicantId is explicitly
+        passed, purely to echo that Applicant's info back in the response; if omitted, the SDK Init call proceeds
+        directly with the userId as supplied — whether an Applicant exists for that userId, and whether one needs
+        to be created, is left entirely to Sumsub to handle; this project does not intervene.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, applicantWalletAddress, counterpartyWalletAddress, amount, currencyCode]
+              properties:
+                userId: { type: string }
+                levelName: { type: string }
+                ttlInSecs: { type: integer }
+                txnId: { type: string }
+                applicantWalletAddress: { type: string }
+                counterpartyWalletAddress: { type: string }
+                amount: { type: number }
+                currencyCode: { type: string }
+                cryptoChain: { type: string }
+                email: { type: string, format: email }
+                name: { type: string }
+                applicantId:
+                  type: string
+                  description: If an Applicant was already confirmed via the standalone Applicant-creation feature (POST /api/tr/kyc/access-token), pass its id here purely for a read-only echo in the response — it does not trigger a lookup/creation
+                vasp:
+                  type: object
+                  description: "Inter-institution transfer info: { originatorVasp, beneficiaryVasp }"
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: SDK token (plus optional read-only Applicant echo), content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "500": { description: Processing failed, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+
+  /api/tr/kyc/access-token:
+    post:
+      tags: [Travel Rule]
+      summary: Standalone KYC/KYB WebSDK AccessToken (check/create Applicant)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId: { type: string }
+                applicantType: { type: string, enum: [individual, company], default: individual }
+                applicantInfo: { type: object }
+                ttlInSecs: { type: integer }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: AccessToken and Applicant info }
+        "500": { description: Processing failed }
+
+  /api/tr/direct-submit:
+    post:
+      tags: [Travel Rule]
+      summary: Outbound - directly submit a complete Travel Rule record (skips the SDK, supports four individual/company sender-beneficiary combination scenarios)
+      description: >
+        Maps to Sumsub POST /resources/applicants/-/kyt/txns/-/data?levelName=... (the "-" wildcard stands in
+        for a real applicantId — the sibling endpoint of submitTravelRuleAutomated()'s existing
+        /resources/applicants/{applicantId}/kyt/txns/-/data path, for when no Applicant exists yet; levelName
+        determines the KYC/KYB level applied to the implicitly-created applicant, defaulting to the project's
+        configured Travel Rule SDK level if omitted). Fully independent from Step 0 / Step 1 (the SDK flow) —
+        does not depend on a pre-created Sumsub Applicant; the sender's and beneficiary's identities are
+        inlined directly in the request body. Every submission (success or failure) is written to the
+        travel_rule_direct_submissions table for history-based auto-fill.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicantExternalUserId, applicantWallet, counterpartyWallet, amount, currencyCode]
+              properties:
+                scenario: { type: string, enum: [individual_individual, individual_company, company_individual, company_company] }
+                txnId: { type: string, description: Optional, auto-generated if omitted }
+                direction: { type: string, enum: [out], default: out }
+                levelName: { type: string, description: "KYC/KYB level applied to the implicitly-created Applicant; optional, defaults to the project's configured Travel Rule SDK level" }
+                applicantType: { type: string, enum: [individual, company], default: individual }
+                applicantExternalUserId: { type: string }
+                applicantWallet: { type: string, description: applicant.paymentMethod.accountId }
+                applicantFirstName: { type: string }
+                applicantLastName: { type: string }
+                applicantFirstNameEn: { type: string }
+                applicantLastNameEn: { type: string }
+                applicantFullName: { type: string, description: required for company type }
+                applicantFullNameEn: { type: string }
+                counterpartyType: { type: string, enum: [individual, company], default: individual }
+                counterpartyWallet: { type: string, description: counterparty.paymentMethod.accountId }
+                counterpartyFirstName: { type: string }
+                counterpartyLastName: { type: string }
+                counterpartyFirstNameEn: { type: string }
+                counterpartyLastNameEn: { type: string }
+                counterpartyFullName: { type: string, description: required for company type }
+                counterpartyFullNameEn: { type: string }
+                counterpartyMemo: { type: string, description: required for memo-based networks such as XRP/Stellar/EOS }
+                counterpartyVaspInternalId: { type: string, description: the counterparty's VASP id, strongly recommended }
+                counterpartyPaymentMethodType: { type: string, enum: [crypto, unhostedWallet], default: crypto }
+                amount: { type: number }
+                currencyCode: { type: string }
+                cryptoChain: { type: string, description: required for non-native tokens (e.g. USDT/USDC) }
+                contractAddress: { type: string, description: required for non-native tokens }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: The Sumsub transaction record (including _requestBody, a full snapshot of the request body) }
+        "500": { description: Processing failed (including request validation errors and Sumsub API errors) }
+
+  /api/tr/direct-submit/history:
+    get:
+      tags: [Travel Rule]
+      summary: Query direct-submission history, for the frontend "history" dropdown to auto-fill the form
+      parameters:
+        - in: query
+          name: scenario
+          schema: { type: string, enum: [individual_individual, individual_company, company_individual, company_company] }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 50 }
+      responses:
+        "200":
+          description: List of history records (empty array if the database is not configured or the query fails), each including a full request_body snapshot
+        "500": { description: Processing failed }
+
+  /api/tr/init/in:
+    post:
+      tags: [Travel Rule]
+      summary: Initialize an inbound Travel Rule SDK token (for manual testing)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, beneficiaryTxnId]
+              properties:
+                userId: { type: string }
+                levelName: { type: string }
+                ttlInSecs: { type: integer }
+                beneficiaryTxnId: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: SDK token }
+        "500": { description: Processing failed }
+
+  /api/tr/applicants:
+    get:
+      tags: [Travel Rule]
+      summary: Query the list of approved Applicants (for the frontend dropdown to select sender/beneficiary)
+      parameters:
+        - in: query
+          name: type
+          schema: { type: string, enum: [individual, company] }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: List of Applicants (returns an empty array if the database is not configured or the query fails)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      items: { type: array, items: { type: object } }
+
+  /api/tr/vasps/refresh:
+    post:
+      tags: [Travel Rule]
+      summary: Manually refresh the local VASP directory cache
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: Refresh result }
+
+  /api/tr/vasps:
+    get:
+      tags: [Travel Rule]
+      summary: Fuzzy-search the locally cached VASP list by name
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+          description: Name fuzzy-match keyword
+      responses:
+        "200":
+          description: VASP list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      items: { type: array, items: { type: object } }
+
+  /api/tr/txns:
+    get:
+      tags: [Travel Rule]
+      summary: Query the KYT transaction list
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, default: 10 }
+        - in: query
+          name: offset
+          schema: { type: integer, default: 0 }
+        - in: query
+          name: direction
+          schema: { type: string, enum: [in, out] }
+        - in: query
+          name: wallet
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: Transaction list }
+        "500": { description: Processing failed }
+
+  /api/tr/txns/{txnId}:
+    get:
+      tags: [Travel Rule]
+      summary: Query a single KYT transaction
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: Transaction details }
+        "500": { description: Processing failed }
+
+  /api/tr/txns/{txnId}/status:
+    get:
+      tags: [Travel Rule]
+      summary: Query the Travel Rule status of a KYT transaction
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: TR status }
+        "500": { description: Processing failed }
+
+  /api/tr/txns/{txnId}/cancel:
+    post:
+      tags: [Travel Rule]
+      summary: Manually cancel a Travel Rule transaction
+      description: >
+        Maps to Sumsub POST /resources/api/tr/{id}/cancel. Applicable when the TR data exchange is completed
+        but the sender decides not to broadcast on-chain, or the on-chain transaction hasn't been broadcast
+        yet. On success the status becomes cancelled; if already successfully broadcast on-chain, use
+        PATCH /api/tr/txns/{txnId}/hash to advance to finished instead of cancelling.
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          description: Sumsub's own transaction id (i.e. kytTxnId)
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: "Cancellation result, { status, message }; status may be done/alreadyCancelled/alreadyFinal/invalidTransaction/unknown"
+        "500": { description: Processing failed }
+
+  /api/tr/txns/{txnId}/hash:
+    patch:
+      tags: [Travel Rule]
+      summary: Manually supply the on-chain transaction hash (paymentTxnId)
+      description: >
+        Maps to Sumsub PATCH /resources/kyt/txns/{id}/data/info. Writes paymentTxnId once the blockchain
+        transaction is confirmed on-chain, advancing the TR record's status from completed to finished
+        asynchronously (not reflected immediately in the response).
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          description: Sumsub's own transaction id (i.e. kytTxnId)
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paymentTxnId]
+              properties:
+                paymentTxnId: { type: string, description: The on-chain transaction hash }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: "The updated transaction record; data.info.paymentTxnId will contain the written value" }
+        "500": { description: Processing failed }
+
+  /api/tr/webhook:
+    post:
+      tags: [Travel Rule]
+      summary: Sumsub webhook receiver (applicantCreated / applicantReviewed / applicantKytTxn* etc. events)
+      description: >
+        Verifies the X-Payload-Digest signature against the raw request body (when config.app.webhookSecret is set).
+        Drives downstream logic based on event type: Fireblocks freeze/unfreeze, beneficiary profile capture,
+        Applicant persistence, and on-chain hash callback.
+      parameters:
+        - in: header
+          name: X-Payload-Digest
+          schema: { type: string }
+          description: Sumsub webhook HMAC signature
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Received }
+        "403": { description: Signature verification failed }
+        "500": { description: Processing exception }
+
+  /api/tr/webhook/recent:
+    get:
+      tags: [Travel Rule]
+      summary: Query the most recent 20 Sumsub webhook events (used for frontend polling)
+      responses:
+        "200":
+          description: List of recent events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { type: array, items: { type: object } }
+
+  # ───────────────────────── Fireblocks ─────────────────────────
+  /api/fireblocks/webhook:
+    post:
+      tags: [Fireblocks]
+      summary: Fireblocks webhook receiver (real transaction created/completed events)
+      description: >
+        Verifies the signature via the Fireblocks-Signature header. On transaction creation, triggers the
+        Sumsub Travel Rule check/freeze; on on-chain completion, writes the txHash back to the corresponding
+        Sumsub record. Always responds 200 immediately to avoid Fireblocks retries.
+      parameters:
+        - in: header
+          name: Fireblocks-Signature
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Received (always returned; actual processing is asynchronous) }
+
+  /api/fireblocks/test/outbound:
+    post:
+      tags: [Fireblocks]
+      summary: Simulate an outbound transaction-created event (for dev/debug use)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                txnId: { type: string }
+                userId: { type: string }
+                email: { type: string, format: email }
+                name: { type: string }
+                fromWallet: { type: string }
+                toWallet: { type: string }
+                amount: { type: string }
+                asset: { type: string }
+                cryptoChain: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: Simulation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  result: { type: object }
+                  redirectUrl: { type: string }
+        "500": { description: Processing failed }
+
+  /api/fireblocks/test/inbound:
+    post:
+      tags: [Fireblocks]
+      summary: Simulate an inbound transaction-created event (for dev/debug use)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                txnId: { type: string }
+                userId: { type: string }
+                email: { type: string, format: email }
+                name: { type: string }
+                fromWallet: { type: string }
+                toWallet: { type: string }
+                amount: { type: string }
+                asset: { type: string }
+                cryptoChain: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: Simulation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  result: { type: object }
+        "500": { description: Processing failed }
+
+  /api/fireblocks/resend-email:
+    post:
+      tags: [Fireblocks]
+      summary: Resend the transaction notification email (can refresh the SDK token)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                index: { type: integer, default: 0, description: Index of the event in fbEventLog }
+                email: { type: string, format: email, description: Override recipient email }
+      responses:
+        "200":
+          description: Send result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  emailTo: { type: string }
+                  sdkRefreshed: { type: boolean }
+        "400": { description: No usable email address found }
+        "404": { description: Event index not found }
+        "500": { description: Processing failed }
+
+  /api/fireblocks/freeze/register:
+    post:
+      tags: [Fireblocks]
+      summary: Restore a freeze record (manual re-registration after in-memory state is lost on restart)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fbTxnId]
+              properties:
+                fbTxnId: { type: string }
+                kytTxnId: { type: string }
+                applicantId: { type: string }
+                frozenAt: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Restore result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  entry: { type: object }
+                  registeredKeys: { type: array, items: { type: string } }
+        "400": { description: fbTxnId is missing }
+
+  /api/fireblocks/webhook/recent:
+    get:
+      tags: [Fireblocks]
+      summary: Query the most recent 20 Fireblocks webhook events
+      responses:
+        "200":
+          description: List of recent events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { type: array, items: { type: object } }
+
+  # ───────────────────────── Wallet Address Book ─────────────────────────
+  /api/wallet/import:
+    post:
+      tags: [Wallet Address Book]
+      summary: Bulk-import wallet addresses into the Sumsub whitelisted address book
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                entries:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      walletAddress: { type: string }
+                      walletAddressHash: { type: string }
+                      asset: { type: string }
+                      chain: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: Import result, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "500": { description: Processing failed }
+
+  /api/wallet/hash:
+    post:
+      tags: [Wallet Address Book]
+      summary: Generate a SHA-256 hash of a wallet address per Sumsub rules (local computation only, does not call the Sumsub API)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [walletAddress]
+              properties:
+                walletAddress: { type: string }
+      responses:
+        "200":
+          description: Hash result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      walletAddress: { type: string }
+                      walletAddressHash: { type: string }
+        "400": { description: walletAddress is missing }
+
+  /api/wallet/applicants/{applicantId}/link:
+    post:
+      tags: [Wallet Address Book]
+      summary: Link a wallet address to the specified Applicant
+      parameters:
+        - in: path
+          name: applicantId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                externalId: { type: string }
+                data:
+                  type: object
+                  properties:
+                    cryptoChain: { type: string }
+                    currencyCode: { type: string }
+                    accountIdentifier: { type: string }
+                    accountIdentifierHash: { type: string }
+                    memo: { type: string }
+                institutionInfo: { type: object }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: Link result, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "500": { description: Processing failed }
+
+components:
+  schemas:
+    EnvParam:
+      type: string
+      enum: [sandbox, production]
+      description: Runtime environment; defaults to config.sumsub.defaultEnv
+    SuccessData:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        data: { type: object }
+    ErrorResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        error:
+          oneOf:
+            - type: string
+            - type: object

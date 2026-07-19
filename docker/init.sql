@@ -79,3 +79,39 @@ CREATE TABLE IF NOT EXISTS travel_rule_vasp_cache (
   raw          JSONB,
   synced_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 出金 Travel Rule 直接提交（跳过 SDK，手动测试面板）历史记录表：
+-- Outbound Travel Rule direct-submission (skipping the SDK, manual test panel) history table:
+-- 每次调用 POST /resources/kyt/txns（个人/公司四种发送方-受益人组合场景）都会写入一条记录，
+-- every call to POST /resources/kyt/txns (four individual/company sender-beneficiary combination scenarios) writes one row here,
+-- 无论成功或失败；request_body 保存完整请求体快照，供前端"历史记录"下拉框一键回填表单。
+-- whether it succeeds or fails; request_body stores a full snapshot of the request body, letting the frontend's
+-- "history" dropdown auto-fill the form with one click.
+-- （由 src/services/direct-submission-service.js 维护）
+-- (maintained by src/services/direct-submission-service.js)
+CREATE TABLE IF NOT EXISTS travel_rule_direct_submissions (
+  id                             SERIAL PRIMARY KEY,
+  txn_id                         VARCHAR(255),
+  scenario                       VARCHAR(30) NOT NULL,  -- 'individual_individual' | 'individual_company' | 'company_individual' | 'company_company'
+  direction                      VARCHAR(10) NOT NULL DEFAULT 'out',
+  applicant_type                 VARCHAR(20) NOT NULL,
+  applicant_external_user_id     VARCHAR(255),
+  applicant_info                 JSONB,
+  counterparty_type              VARCHAR(20) NOT NULL,
+  counterparty_info              JSONB,
+  counterparty_vasp_internal_id  VARCHAR(64),
+  amount                         NUMERIC,
+  currency_code                  VARCHAR(20),
+  crypto_chain                   VARCHAR(20),
+  contract_address               VARCHAR(255),
+  memo                           VARCHAR(255),
+  env                            VARCHAR(20) NOT NULL,
+  request_body                   JSONB NOT NULL,
+  response_body                  JSONB,
+  success                        BOOLEAN NOT NULL,
+  created_at                     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_tr_direct_submissions_env      ON travel_rule_direct_submissions(env);
+CREATE INDEX IF NOT EXISTS idx_tr_direct_submissions_scenario ON travel_rule_direct_submissions(scenario);
+CREATE INDEX IF NOT EXISTS idx_tr_direct_submissions_created  ON travel_rule_direct_submissions(created_at DESC);

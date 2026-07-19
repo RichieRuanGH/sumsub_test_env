@@ -88,7 +88,17 @@ module.exports = {
   app: {
     baseUrl      : process.env.APP_BASE_URL   || 'http://localhost:3000',
     port         : parseInt(process.env.PORT) || 3000,
-    webhookSecret: process.env.WEBHOOK_SECRET,
+    // Sandbox/Production 各自在 Sumsub Dashboard 里配置的 Webhook Secret 可能不同，但两个环境的
+    // Webhook 目前共用同一个接收地址（POST /api/tr/webhook），请求本身不带环境标识，因此校验时
+    // 两个 secret 都会尝试，只要匹配其中一个即视为验签通过（见 tr-routes.js 的 webhook 处理器）。
+    // 兼容旧的单一 WEBHOOK_SECRET 变量，未设置 _SANDBOX/_PRODUCTION 后缀版本时回退到它。
+    // Sandbox/Production may each have a different Webhook Secret configured in the Sumsub Dashboard,
+    // but both environments currently share the same receiving endpoint (POST /api/tr/webhook) and
+    // the request itself carries no environment marker — so verification tries both secrets and
+    // accepts a match against either one (see the webhook handler in tr-routes.js). Falls back to the
+    // legacy single WEBHOOK_SECRET variable when the _SANDBOX/_PRODUCTION-suffixed ones aren't set.
+    webhookSecretSandbox   : process.env.WEBHOOK_SECRET_SANDBOX    || process.env.WEBHOOK_SECRET,
+    webhookSecretProduction: process.env.WEBHOOK_SECRET_PRODUCTION || process.env.WEBHOOK_SECRET,
   },
 
   // PostgreSQL（可选）：未配置 DATABASE_URL 时，依赖它的模块（db-client.js 等）

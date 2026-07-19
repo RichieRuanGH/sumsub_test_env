@@ -27,6 +27,7 @@ services:
       - LOG_LEVEL=debug
     volumes:
       - ./src:/app/src
+      - ./modules:/app/modules
       - ./logs:/app/logs
       - ./public:/app/public
       - ./auth:/app/auth

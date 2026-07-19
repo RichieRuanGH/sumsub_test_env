@@ -1,0 +1,788 @@
+openapi: 3.0.3
+info:
+  title: Sumsub Travel Rule Integration API
+  description: >
+    Sumsub KYC / Travel Rule / Fireblocks 集成服务的对外 HTTP 接口列表。
+    本文件根据 src/index.js、src/routes/*.js 的实际路由生成。
+  version: "1.0.0"
+servers:
+  - url: http://localhost:3000
+    description: Local dev server
+
+tags:
+  - name: Sumsub (legacy)
+    description: 挂载在根 app 上的 Sumsub 直连接口（src/index.js）
+  - name: Health
+  - name: Travel Rule
+    description: /api/tr — Travel Rule / KYC 主流程与 Webhook（src/routes/tr-routes.js）
+  - name: Fireblocks
+    description: /api/fireblocks — Fireblocks Webhook 与冻结联动（src/routes/fireblocks-routes.js）
+  - name: Wallet Address Book
+    description: /api/wallet — 钱包地址白名单簿（src/routes/wallet-routes.js）
+
+paths:
+  # ───────────────────────── Health & legacy Sumsub ─────────────────────────
+  /health:
+    get:
+      tags: [Health]
+      summary: 健康检查
+      responses:
+        "200":
+          description: 服务状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  timestamp: { type: string, format: date-time }
+                  config:
+                    type: object
+                    properties:
+                      apiUrl: { type: string }
+                      tokenConfigured: { type: boolean }
+                      secretConfigured: { type: boolean }
+
+  /api/sumsub/access-token:
+    post:
+      tags: [Sumsub (legacy)]
+      summary: 生成 Sumsub WebSDK AccessToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId: { type: string }
+                levelName: { type: string, default: basic-kyc-level }
+                ttlInSecs: { type: integer, default: 600 }
+      responses:
+        "200": { description: 生成成功, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "400": { description: 缺少 userId, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        "500": { description: Sumsub 调用失败, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+
+  /api/sumsub/applicant:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: 按 userId(externalUserId) 查询 Applicant
+      parameters:
+        - in: query
+          name: userId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: 查询成功, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "400": { description: 缺少 userId }
+        "500": { description: Sumsub 调用失败 }
+
+  /api/sumsub/applicant/{applicantId}/status:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: 查询 Applicant 所需证件审核状态
+      parameters:
+        - in: path
+          name: applicantId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: 查询成功 }
+        "500": { description: Sumsub 调用失败 }
+
+  /api/sumsub/applicant/{applicantId}/review:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: 查询 Applicant 最新审核详情
+      parameters:
+        - in: path
+          name: applicantId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: 查询成功 }
+        "500": { description: Sumsub 调用失败 }
+
+  /api/ngrok-url:
+    get:
+      tags: [Sumsub (legacy)]
+      summary: 获取本地 ngrok 隧道的公网 URL（开发调试用）
+      responses:
+        "200":
+          description: ngrok 隧道信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  url: { type: string, nullable: true }
+
+  # ───────────────────────── Travel Rule ─────────────────────────
+  /api/tr/proxy:
+    post:
+      tags: [Travel Rule]
+      summary: 通用 Sumsub API 代理（供 api-tester.html 使用，后端负责签名）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                method: { type: string, enum: [GET, POST, DELETE, PATCH], default: GET }
+                path: { type: string, description: Sumsub API 相对路径 }
+                body: { type: object }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: 代理调用结果, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "400": { description: 缺少 path }
+        "500": { description: Sumsub 调用失败 }
+
+  /api/tr/meta:
+    get:
+      tags: [Travel Rule]
+      summary: 获取可用环境列表与 Travel Rule level 列表
+      responses:
+        "200":
+          description: 元信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      environments:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string, example: sandbox }
+                            label: { type: string }
+                            configured: { type: boolean }
+                      defaultEnv: { type: string }
+                      levelNames:
+                        type: array
+                        items: { type: string }
+
+  /api/tr/init/out:
+    post:
+      tags: [Travel Rule]
+      summary: 出金 Travel Rule SDK Token 初始化（生成 SDK Token，可选自动发邮件；不包含 Applicant 创建逻辑，见下方说明）
+      description: >
+        本接口不做任何 Applicant 查找/创建——该逻辑是独立功能，由 POST /api/tr/kyc/access-token 单独暴露。
+        本接口仅在显式传入 applicantId 时做只读查询用于响应回显；未传入则直接以填写的 userId 调用 Sumsub SDK Init，
+        该 userId 对应的 Applicant 是否存在、是否需要创建，完全交由 Sumsub 自行处理，不在本项目中进行干预。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, applicantWalletAddress, counterpartyWalletAddress, amount, currencyCode]
+              properties:
+                userId: { type: string }
+                levelName: { type: string }
+                ttlInSecs: { type: integer }
+                txnId: { type: string }
+                applicantWalletAddress: { type: string }
+                counterpartyWalletAddress: { type: string }
+                amount: { type: number }
+                currencyCode: { type: string }
+                cryptoChain: { type: string }
+                email: { type: string, format: email }
+                name: { type: string }
+                applicantId:
+                  type: string
+                  description: 若已通过独立的 Applicant 创建功能（POST /api/tr/kyc/access-token）确认过 Applicant，可传入其 id，仅用于响应中只读回显，不会触发查找/创建
+                vasp:
+                  type: object
+                  description: "机构间传输信息: { originatorVasp, beneficiaryVasp }"
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: SDK Token（及可选的只读 Applicant 回显信息）, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "500": { description: 处理失败, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+
+  /api/tr/kyc/access-token:
+    post:
+      tags: [Travel Rule]
+      summary: 独立 KYC/KYB WebSDK AccessToken（检查/创建 Applicant）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId: { type: string }
+                applicantType: { type: string, enum: [individual, company], default: individual }
+                applicantInfo: { type: object }
+                ttlInSecs: { type: integer }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: AccessToken 及 Applicant 信息 }
+        "500": { description: 处理失败 }
+
+  /api/tr/direct-submit:
+    post:
+      tags: [Travel Rule]
+      summary: 出金直接提交完整 Travel Rule 记录（跳过 SDK，支持个人/公司四种发送方-受益人组合场景）
+      description: >
+        对应 Sumsub POST /resources/applicants/-/kyt/txns/-/data?levelName=...（"-" 通配符代替真实
+        applicantId，即 submitTravelRuleAutomated() 已有的 /resources/applicants/{applicantId}/kyt/txns/-/data
+        路径在无预先存在 Applicant 时的姊妹端点；levelName 决定隐式创建时使用的 KYC/KYB level，未传入时
+        默认使用项目配置的 Travel Rule SDK level）。与 Step 0 / Step 1（SDK 流程）完全独立，不依赖预先创建的
+        Sumsub Applicant——发送方与受益人身份直接内联在请求体中。每次提交（无论成功/失败）都会写入
+        travel_rule_direct_submissions 表供历史记录回填。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicantExternalUserId, applicantWallet, counterpartyWallet, amount, currencyCode]
+              properties:
+                scenario: { type: string, enum: [individual_individual, individual_company, company_individual, company_company] }
+                txnId: { type: string, description: 选填，留空自动生成 }
+                direction: { type: string, enum: [out], default: out }
+                levelName: { type: string, description: "隐式创建 Applicant 时使用的 KYC/KYB level；选填，默认使用项目配置的 Travel Rule SDK level" }
+                applicantType: { type: string, enum: [individual, company], default: individual }
+                applicantExternalUserId: { type: string }
+                applicantWallet: { type: string, description: applicant.paymentMethod.accountId }
+                applicantFirstName: { type: string }
+                applicantLastName: { type: string }
+                applicantFirstNameEn: { type: string }
+                applicantLastNameEn: { type: string }
+                applicantFullName: { type: string, description: company 类型必填 }
+                applicantFullNameEn: { type: string }
+                counterpartyType: { type: string, enum: [individual, company], default: individual }
+                counterpartyWallet: { type: string, description: counterparty.paymentMethod.accountId }
+                counterpartyFirstName: { type: string }
+                counterpartyLastName: { type: string }
+                counterpartyFirstNameEn: { type: string }
+                counterpartyLastNameEn: { type: string }
+                counterpartyFullName: { type: string, description: company 类型必填 }
+                counterpartyFullNameEn: { type: string }
+                counterpartyMemo: { type: string, description: XRP/Stellar/EOS 等 memo 类网络必填 }
+                counterpartyVaspInternalId: { type: string, description: 对方 VASP ID，强烈建议填写 }
+                counterpartyPaymentMethodType: { type: string, enum: [crypto, unhostedWallet], default: crypto }
+                amount: { type: number }
+                currencyCode: { type: string }
+                cryptoChain: { type: string, description: 非原生代币（如 USDT/USDC）必填 }
+                contractAddress: { type: string, description: 非原生代币必填 }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: Sumsub 交易记录（含 _requestBody 完整请求体快照） }
+        "500": { description: 处理失败（含请求体校验错误、Sumsub API 错误） }
+
+  /api/tr/direct-submit/history:
+    get:
+      tags: [Travel Rule]
+      summary: 查询直接提交历史记录，供前端"历史记录"下拉框回填表单
+      parameters:
+        - in: query
+          name: scenario
+          schema: { type: string, enum: [individual_individual, individual_company, company_individual, company_company] }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 50 }
+      responses:
+        "200":
+          description: 历史记录列表（数据库未配置或查询失败时返回空数组），每条含 request_body 完整快照
+        "500": { description: 处理失败 }
+
+  /api/tr/init/in:
+    post:
+      tags: [Travel Rule]
+      summary: 入金 Travel Rule SDK Token 初始化（手动测试用）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, beneficiaryTxnId]
+              properties:
+                userId: { type: string }
+                levelName: { type: string }
+                ttlInSecs: { type: integer }
+                beneficiaryTxnId: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: SDK Token }
+        "500": { description: 处理失败 }
+
+  /api/tr/applicants:
+    get:
+      tags: [Travel Rule]
+      summary: 查询已批准的 Applicant 列表（供前端下拉框选择发送方/受益人）
+      parameters:
+        - in: query
+          name: type
+          schema: { type: string, enum: [individual, company] }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: Applicant 列表（数据库未配置或查询失败时返回空数组）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      items: { type: array, items: { type: object } }
+
+  /api/tr/vasps/refresh:
+    post:
+      tags: [Travel Rule]
+      summary: 手动刷新本地 VASP 目录缓存
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: 刷新结果 }
+
+  /api/tr/vasps:
+    get:
+      tags: [Travel Rule]
+      summary: 按名称模糊查询本地缓存的 VASP 列表
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+          description: 名称模糊匹配关键字
+      responses:
+        "200":
+          description: VASP 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      items: { type: array, items: { type: object } }
+
+  /api/tr/txns:
+    get:
+      tags: [Travel Rule]
+      summary: 查询 KYT 交易列表
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, default: 10 }
+        - in: query
+          name: offset
+          schema: { type: integer, default: 0 }
+        - in: query
+          name: direction
+          schema: { type: string, enum: [in, out] }
+        - in: query
+          name: wallet
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: 交易列表 }
+        "500": { description: 处理失败 }
+
+  /api/tr/txns/{txnId}:
+    get:
+      tags: [Travel Rule]
+      summary: 查询单条 KYT 交易
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: 交易详情 }
+        "500": { description: 处理失败 }
+
+  /api/tr/txns/{txnId}/status:
+    get:
+      tags: [Travel Rule]
+      summary: 查询 KYT 交易的 Travel Rule 状态
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: TR 状态 }
+        "500": { description: 处理失败 }
+
+  /api/tr/txns/{txnId}/cancel:
+    post:
+      tags: [Travel Rule]
+      summary: 手动取消 Travel Rule 交易
+      description: >
+        对应 Sumsub POST /resources/api/tr/{id}/cancel。适用于 TR 数据交换已完成（completed）但发送方决定不再
+        广播链上转账，或链上交易尚未广播的场景。取消成功后状态变为 cancelled；若交易已成功广播上链，应改用
+        PATCH /api/tr/txns/{txnId}/hash 推进为 finished，而不要取消。
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          description: Sumsub 系统的交易 ID（即 kytTxnId）
+          schema: { type: string }
+        - in: query
+          name: env
+          schema: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: "取消结果，{ status, message }；status 可能为 done/alreadyCancelled/alreadyFinal/invalidTransaction/unknown"
+        "500": { description: 处理失败 }
+
+  /api/tr/txns/{txnId}/hash:
+    patch:
+      tags: [Travel Rule]
+      summary: 手动补全区块链交易 Hash（paymentTxnId）
+      description: >
+        对应 Sumsub PATCH /resources/kyt/txns/{id}/data/info。用于在区块链交易确认上链后写入 paymentTxnId，
+        使 TR 记录状态从 completed 异步推进为 finished（不会在响应中立即体现）。
+      parameters:
+        - in: path
+          name: txnId
+          required: true
+          description: Sumsub 系统的交易 ID（即 kytTxnId）
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paymentTxnId]
+              properties:
+                paymentTxnId: { type: string, description: 区块链上的交易 Hash }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: "更新后的交易记录，data.info.paymentTxnId 将包含写入的值" }
+        "500": { description: 处理失败 }
+
+  /api/tr/webhook:
+    post:
+      tags: [Travel Rule]
+      summary: Sumsub Webhook 接收（applicantCreated / applicantReviewed / applicantKytTxn* 等事件）
+      description: >
+        使用原始请求体校验 X-Payload-Digest 签名（config.app.webhookSecret 配置时）。
+        根据事件类型驱动 Fireblocks 冻结/解冻、受益人档案捕获、Applicant 持久化、链上哈希回传等下游逻辑。
+      parameters:
+        - in: header
+          name: X-Payload-Digest
+          schema: { type: string }
+          description: Sumsub Webhook HMAC 签名
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: 已接收 }
+        "403": { description: 签名验证失败 }
+        "500": { description: 处理异常 }
+
+  /api/tr/webhook/recent:
+    get:
+      tags: [Travel Rule]
+      summary: 查询最近 20 条 Sumsub Webhook 事件（前端轮询用）
+      responses:
+        "200":
+          description: 最近事件列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { type: array, items: { type: object } }
+
+  # ───────────────────────── Fireblocks ─────────────────────────
+  /api/fireblocks/webhook:
+    post:
+      tags: [Fireblocks]
+      summary: Fireblocks Webhook 接收（真实交易创建/完成事件）
+      description: >
+        使用 Fireblocks-Signature 请求头验证签名；交易创建时联动 Sumsub Travel Rule 检查/冻结，
+        交易上链完成时把 txHash 回传给对应 Sumsub 记录。始终立即返回 200 以避免 Fireblocks 重试。
+      parameters:
+        - in: header
+          name: Fireblocks-Signature
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: 已接收（始终返回，实际处理为异步）}
+
+  /api/fireblocks/test/outbound:
+    post:
+      tags: [Fireblocks]
+      summary: 模拟出金交易创建事件（开发调试用）
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                txnId: { type: string }
+                userId: { type: string }
+                email: { type: string, format: email }
+                name: { type: string }
+                fromWallet: { type: string }
+                toWallet: { type: string }
+                amount: { type: string }
+                asset: { type: string }
+                cryptoChain: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: 模拟结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  result: { type: object }
+                  redirectUrl: { type: string }
+        "500": { description: 处理失败 }
+
+  /api/fireblocks/test/inbound:
+    post:
+      tags: [Fireblocks]
+      summary: 模拟入金交易创建事件（开发调试用）
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                txnId: { type: string }
+                userId: { type: string }
+                email: { type: string, format: email }
+                name: { type: string }
+                fromWallet: { type: string }
+                toWallet: { type: string }
+                amount: { type: string }
+                asset: { type: string }
+                cryptoChain: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200":
+          description: 模拟结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  result: { type: object }
+        "500": { description: 处理失败 }
+
+  /api/fireblocks/resend-email:
+    post:
+      tags: [Fireblocks]
+      summary: 重新发送交易通知邮件（可刷新 SDK Token）
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                index: { type: integer, default: 0, description: fbEventLog 中的事件下标 }
+                email: { type: string, format: email, description: 覆盖收件邮箱 }
+      responses:
+        "200":
+          description: 发送结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  emailTo: { type: string }
+                  sdkRefreshed: { type: boolean }
+        "400": { description: 未找到可用邮箱 }
+        "404": { description: 事件下标不存在 }
+        "500": { description: 处理失败 }
+
+  /api/fireblocks/freeze/register:
+    post:
+      tags: [Fireblocks]
+      summary: 恢复冻结记录（服务重启后内存态丢失时手动补登）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fbTxnId]
+              properties:
+                fbTxnId: { type: string }
+                kytTxnId: { type: string }
+                applicantId: { type: string }
+                frozenAt: { type: string, format: date-time }
+      responses:
+        "200":
+          description: 恢复结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  entry: { type: object }
+                  registeredKeys: { type: array, items: { type: string } }
+        "400": { description: 缺少 fbTxnId }
+
+  /api/fireblocks/webhook/recent:
+    get:
+      tags: [Fireblocks]
+      summary: 查询最近 20 条 Fireblocks Webhook 事件
+      responses:
+        "200":
+          description: 最近事件列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { type: array, items: { type: object } }
+
+  # ───────────────────────── Wallet Address Book ─────────────────────────
+  /api/wallet/import:
+    post:
+      tags: [Wallet Address Book]
+      summary: 批量导入钱包地址到 Sumsub 白名单地址簿
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                entries:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      walletAddress: { type: string }
+                      walletAddressHash: { type: string }
+                      asset: { type: string }
+                      chain: { type: string }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: 导入结果, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "500": { description: 处理失败 }
+
+  /api/wallet/hash:
+    post:
+      tags: [Wallet Address Book]
+      summary: 按 Sumsub 规则生成钱包地址的 SHA-256 哈希（本地计算，不调用 Sumsub API）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [walletAddress]
+              properties:
+                walletAddress: { type: string }
+      responses:
+        "200":
+          description: 哈希结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      walletAddress: { type: string }
+                      walletAddressHash: { type: string }
+        "400": { description: 缺少 walletAddress }
+
+  /api/wallet/applicants/{applicantId}/link:
+    post:
+      tags: [Wallet Address Book]
+      summary: 关联钱包地址到指定 Applicant
+      parameters:
+        - in: path
+          name: applicantId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                externalId: { type: string }
+                data:
+                  type: object
+                  properties:
+                    cryptoChain: { type: string }
+                    currencyCode: { type: string }
+                    accountIdentifier: { type: string }
+                    accountIdentifierHash: { type: string }
+                    memo: { type: string }
+                institutionInfo: { type: object }
+                env: { $ref: '#/components/schemas/EnvParam' }
+      responses:
+        "200": { description: 关联结果, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessData' } } } }
+        "500": { description: 处理失败 }
+
+components:
+  schemas:
+    EnvParam:
+      type: string
+      enum: [sandbox, production]
+      description: 运行环境，缺省取 config.sumsub.defaultEnv
+    SuccessData:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        data: { type: object }
+    ErrorResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        error:
+          oneOf:
+            - type: string
+            - type: object

@@ -111,16 +111,21 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
 <div id="p-out" class="panel on">
   <div class="info">
     <strong>📖 出金流程（Originator VASP）</strong>
-    填写发送方和接收方钱包地址，调用 /resources/tr/sdk/init（direction: out），获取 token 后启动 WebSDK，让用户完成 Travel Rule 信息确认。
+    Applicant 检查/创建（Step 0）与 Travel Rule SDK Token 获取（Step 1）是两个完全独立的功能，各自可单独执行，互不依赖：
+    Step 1 直接使用你填写的 <strong>userId</strong> 调用 Sumsub SDK Init，本项目不在此过程中做任何 Applicant 创建或检查——
+    该 userId 对应的 Applicant 是否存在、是否需要创建，完全交由 Sumsub 自行处理，不受本项目干预。
+    若已在 Step 0 中确认过同一 userId 的 Applicant，Step 1 会关联其 id 并在结果中只读回显，但这只是可选的便利功能，并非前置条件。
   </div>
 
   <div class="card">
-    <div class="ctitle"><span class="sn">0</span> 客户 Applicant 检查 / 创建（KYC）</div>
+    <div class="ctitle"><span class="sn">0</span> 客户 Applicant 检查 / 创建（KYC，可选，独立于下方 Travel Rule 流程）</div>
     <div class="info">
       先通过 <strong>userId</strong>（即 Sumsub 的 <code>externalUserId</code>，是客户在 Sumsub 中的唯一标识，通常直接使用你方系统内的用户 ID）检查该客户是否已有 Applicant。
       若已存在则直接复用；若不存在，将按下方选择的客户类型自动创建，并使用对应 KYC/KYB level：
       Individual → <code>Level 1 (v4): MS_ 2.07.26</code>，Company → <code>basic-kyb-level v2_MS 1.06.26</code>
       （与下方 Travel Rule SDK 使用的 level 是两个独立的概念，互不影响）。
+      <strong>此步骤是独立于 Step 1 的功能</strong>：Step 1（获取 Travel Rule SDK Token）的代码不会代为触发 Applicant 检查/创建，两者职责完全分离，
+      也不要求先执行本步骤——Step 1 会直接使用填写的 userId 调用 Sumsub，Applicant 是否存在、是否需要创建，完全由 Sumsub 自行处理，本项目不做任何干预。
     </div>
     <div class="row">
       <div class="col" style="flex:2">
@@ -166,7 +171,19 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   </div>
 
   <div class="card">
-    <div class="ctitle"><span class="sn">1</span> 填写出金交易参数</div>
+    <div class="ctitle"><span class="sn">1</span> 填写出金交易参数（可独立于 Step 0 单独执行）</div>
+    <div class="info">
+      <strong>📋 官方字段（Sumsub <code>POST /resources/tr/sdk/init</code> 请求体，见开发者文档 Initiate SDK for Travel Rule Transaction）</strong>
+      顶层：<code>userId</code>、<code>levelName</code>、<code>ttlInSecs</code>；<code>txnInfo</code> 内：<code>applicantWalletAddress</code>、<code>counterpartyWalletAddress</code>、<code>amount</code>、<code>currencyCode</code>、<code>cryptoChain</code>（选填）、<code>direction</code>（固定 <code>out</code>）、<code>txnId</code>。以下表单已覆盖全部官方字段。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        userId 直接复用上方 Step 0 的 <strong>userId（Sumsub User ID）</strong> 输入框。
+        <strong>本步骤代码本身不包含任何 Applicant 创建或检查逻辑</strong>，只是把填写的 userId 原样传给 Sumsub SDK Init——
+        该 userId 对应的 Applicant 是否存在、是否需要创建，完全交由 Sumsub 自行处理，不受本项目干预。
+        若已在 Step 0 中确认过 Applicant，此处会关联其 id 并在结果中只读回显，但这只是可选便利，不是必需前提。
+      </div>
+    </div>
     <div class="row">
       <div class="col"><label>levelName（Travel Rule SDK Level）</label><select id="o-lvl-select" onchange="onLevelChange('o')"></select></div>
       <div class="col" id="o-lvl-custom-col" style="display:none"><label>自定义 Level</label><input id="o-lvl-custom" placeholder="my-level"/></div>
@@ -179,19 +196,175 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="row">
       <div class="col"><label>金额 amount</label><input id="o-amt" value="10" type="number"/></div>
       <div class="col"><label>币种 currencyCode</label><input id="o-cur" value="ETH"/></div>
-      <div class="col"><label>链 cryptoChain（非原生代币）</label><input id="o-chain" placeholder="如 ERC20"/></div>
-      <div class="col"><label>内部 txnId（选填）</label><input id="o-txnid" placeholder="internalId001"/></div>
+      <div class="col"><label>链 cryptoChain（非原生代币，选填）</label><input id="o-chain" placeholder="如 ERC20"/></div>
+      <div class="col"><label>交易 txnId（选填，不填则由 Sumsub 生成）</label><input id="o-txnid" placeholder="internalId001"/></div>
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>客户邮箱（选填，获取 Token 后自动发送 SDK 链接）</label><input id="o-email" type="email" placeholder="customer@example.com"/></div>
       <div class="col"><label>客户姓名（选填）</label><input id="o-name" placeholder="张三"/></div>
     </div>
+
+    <hr class="div"/>
+    <details>
+      <summary style="cursor:pointer;font-weight:700;font-size:13px;color:#4f6ef7;margin-bottom:10px">
+        ⚙️ 高级 / 机构间信息（originatorVasp / beneficiaryVasp，选填，非 Sumsub SDK Init 官方字段）
+      </summary>
+      <div class="info" style="margin-top:10px">
+        <strong>⚠️ 说明</strong>
+        Sumsub 官方 <code>tr/sdk/init</code> 接口的 <code>txnInfo</code> 未正式定义 <code>originatorVasp</code>/<code>beneficiaryVasp</code> 子字段；
+        本项目沿用既有约定，将其作为附加上下文随 <code>vasp</code> 对象传递（供合规人员在 Sumsub 后台复核时参考，Sumsub 可能忽略未识别字段）。
+        字段命名参考 Sumsub VASP 目录记录结构（<code>GET /resources/vasps/{id}</code>）：<code>name</code>、<code>internalId</code>（VASP 目录 ID）、
+        <code>registrationNumber</code>、<code>licenseAuthority</code>（发牌地区，ISO3）、<code>country</code>（ISO3）、<code>url</code>（官网）。
+        可从「查询交易」页搜索本地缓存的 VASP 目录获取 <code>internalId</code>。
+      </div>
+      <div class="row">
+        <div class="col" style="flex:1"><label style="color:#4f6ef7">🏦 originatorVasp.name（发送方机构）</label><input id="o-ovasp-name" placeholder="Our Exchange Inc."/></div>
+        <div class="col"><label>internalId</label><input id="o-ovasp-id" placeholder="VASP 目录 ID"/></div>
+        <div class="col"><label>country（ISO3）</label><input id="o-ovasp-country" placeholder="SGP"/></div>
+      </div>
+      <div class="row">
+        <div class="col"><label>registrationNumber</label><input id="o-ovasp-reg" placeholder="REG-001"/></div>
+        <div class="col"><label>licenseAuthority（ISO3）</label><input id="o-ovasp-lic" placeholder="SGP"/></div>
+        <div class="col" style="flex:2"><label>url</label><input id="o-ovasp-url" placeholder="https://..."/></div>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <div class="col" style="flex:1"><label style="color:#10b981">🏦 beneficiaryVasp.name（接收方机构）</label><input id="o-bvasp-name" placeholder="Counterparty Exchange Ltd."/></div>
+        <div class="col"><label>internalId</label><input id="o-bvasp-id" placeholder="VASP 目录 ID"/></div>
+        <div class="col"><label>country（ISO3）</label><input id="o-bvasp-country" placeholder="USA"/></div>
+      </div>
+      <div class="row">
+        <div class="col"><label>registrationNumber</label><input id="o-bvasp-reg" placeholder="REG-002"/></div>
+        <div class="col"><label>licenseAuthority（ISO3）</label><input id="o-bvasp-lic" placeholder="USA"/></div>
+        <div class="col" style="flex:2"><label>url</label><input id="o-bvasp-url" placeholder="https://..."/></div>
+      </div>
+    </details>
+
     <hr class="div"/>
     <div class="row">
-      <button class="btn p" onclick="initOut()">🚀 Step 2：获取 SDK Token</button>
-      <button class="btn s" id="btn-out" onclick="launchSDK('out')" disabled>▶️ Step 3：启动 WebSDK</button>
+      <button class="btn p" onclick="initOut()">🚀 获取 SDK Token（可独立执行，无需先做 Step 0）</button>
+      <button class="btn s" id="btn-out" onclick="launchSDK('out')" disabled>▶️ 启动 WebSDK</button>
     </div>
     <div class="res" id="o-res"></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle"><span class="sn">2</span> 备选：直接提交完整 Travel Rule 记录（跳过 SDK，个人/公司四种组合场景）</div>
+    <div class="info">
+      对应 Sumsub <code>POST /resources/applicants/-/kyt/txns/-/data?levelName=...</code>（"-" 通配符代替真实 applicantId，
+      是分支1全自动提交 <code>/resources/applicants/{applicantId}/kyt/txns/-/data</code> 在无预先存在 Applicant 时的姊妹端点；
+      <code>levelName</code> 决定隐式创建 Applicant 时使用的 KYC/KYB level，选填，默认使用项目配置的 Travel Rule SDK level）。
+      与上方 Step 0 / Step 1（SDK 流程）完全独立，不依赖预先创建的 Applicant——发送方与受益人的身份信息直接内联在请求体中。
+      每次提交（无论成功/失败）都会自动保存到本地历史记录，可在下方"历史记录"下拉框中一键回填。
+    </div>
+
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>历史记录（选择后自动填充下方全部字段）</label>
+        <select id="ds-history-select" onchange="onSelectDirectSubmitHistory()">
+          <option value="">— 不使用历史记录 —</option>
+        </select>
+      </div>
+      <div class="col"><label>&nbsp;</label><button class="btn g" onclick="loadDirectSubmitHistory()">🔄 刷新历史记录</button></div>
+    </div>
+
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>场景 Scenario</label>
+        <select id="ds-scenario" onchange="onScenarioChange()">
+          <option value="individual_individual">🧑→🧑 个人 → 个人</option>
+          <option value="individual_company">🧑→🏢 个人 → 公司</option>
+          <option value="company_individual">🏢→🧑 公司 → 个人</option>
+          <option value="company_company">🏢→🏢 公司 → 公司</option>
+        </select>
+      </div>
+      <div class="col" style="flex:2">
+        <label>沙盒测试场景快速填充（Test VASP，选填）</label>
+        <select id="ds-quickfill" onchange="applyDirectSubmitQuickFill()">
+          <option value="">— 不使用 —</option>
+          <option value="completed">✅ 成功完成 completed</option>
+          <option value="awaitingCounterparty">⏳ 等待对方 awaitingCounterparty</option>
+          <option value="unconfirmedOwnership">🚫 钱包归属拒绝 unconfirmedOwnership</option>
+          <option value="counterpartyVaspNotReachable">📡 VASP 不可达 counterpartyVaspNotReachable</option>
+          <option value="counterpartyVaspNotFound">❓ VASP 未找到 counterpartyVaspNotFound</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col">
+        <label>levelName（Travel Rule level，必填查询参数，决定隐式创建 Applicant 使用的验证等级）</label>
+        <select id="ds-lvl-select" onchange="onLevelChange('ds')"></select>
+      </div>
+      <div class="col" id="ds-lvl-custom-col" style="display:none"><label>自定义 Level</label><input id="ds-lvl-custom" placeholder="my-level"/></div>
+    </div>
+
+    <hr class="div"/>
+    <div class="ctitle" style="font-size:.85rem;margin-bottom:10px">📤 发送方 Applicant</div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>externalUserId</label><input id="ds-app-uid" placeholder="ds_sender_001"/></div>
+      <div class="col" style="flex:2"><label>钱包地址 accountId</label><input id="ds-app-wallet" placeholder="1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"/></div>
+    </div>
+    <div class="row" id="ds-app-individual-fields">
+      <div class="col"><label>名 firstName</label><input id="ds-app-fname" placeholder="John"/></div>
+      <div class="col"><label>姓 lastName</label><input id="ds-app-lname" placeholder="Posek"/></div>
+      <div class="col"><label>名(英文,选填) firstNameEn</label><input id="ds-app-fname-en" placeholder="John"/></div>
+      <div class="col"><label>姓(英文,选填) lastNameEn</label><input id="ds-app-lname-en" placeholder="Posek"/></div>
+    </div>
+    <div class="row" id="ds-app-company-fields" style="display:none">
+      <div class="col" style="flex:2"><label>公司全称 fullName</label><input id="ds-app-fullname" placeholder="John Posek Ltd."/></div>
+      <div class="col" style="flex:2"><label>公司全称(英文,选填) fullNameEn</label><input id="ds-app-fullname-en" placeholder="John Posek Ltd."/></div>
+    </div>
+
+    <hr class="div"/>
+    <div class="ctitle" style="font-size:.85rem;margin-bottom:10px">📥 受益人 Counterparty</div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>钱包地址 accountId</label><input id="ds-cp-wallet" placeholder="bc1q080rkmk3kj86pxvf5nkxecdrw6nrx3zzy9xl7q"/></div>
+      <div class="col" style="flex:2"><label>对方 VASP ID institutionInfo.internalId（强烈建议填写，可显著提升成功率）</label><input id="ds-cp-vasp" placeholder="645a5a60294c3b043c84594f"/></div>
+    </div>
+    <div class="row" id="ds-cp-individual-fields">
+      <div class="col"><label>名 firstName</label><input id="ds-cp-fname" placeholder="Jack"/></div>
+      <div class="col"><label>姓 lastName</label><input id="ds-cp-lname" placeholder="Posek"/></div>
+      <div class="col"><label>名(英文,选填) firstNameEn</label><input id="ds-cp-fname-en" placeholder="Jack"/></div>
+      <div class="col"><label>姓(英文,选填) lastNameEn</label><input id="ds-cp-lname-en" placeholder="Posek"/></div>
+    </div>
+    <div class="row" id="ds-cp-company-fields" style="display:none">
+      <div class="col" style="flex:2"><label>公司全称 fullName</label><input id="ds-cp-fullname" placeholder="Jack Posek Ltd."/></div>
+      <div class="col" style="flex:2"><label>公司全称(英文,选填) fullNameEn</label><input id="ds-cp-fullname-en" placeholder="Jack Posek Ltd."/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>memo（选填，XRP/Stellar/EOS 等 memo 类网络必填）</label><input id="ds-cp-memo" placeholder="83927461"/></div>
+      <div class="col">
+        <label>paymentMethod 类型（高级，选填）</label>
+        <select id="ds-cp-pmtype">
+          <option value="crypto">crypto（默认）</option>
+          <option value="unhostedWallet">unhostedWallet</option>
+        </select>
+      </div>
+    </div>
+
+    <hr class="div"/>
+    <div class="ctitle" style="font-size:.85rem;margin-bottom:10px">💰 交易信息</div>
+    <div class="row">
+      <div class="col"><label>txnId（选填，留空自动生成）</label><input id="ds-txnid" placeholder="留空自动生成"/></div>
+      <div class="col"><label>金额 amount</label><input id="ds-amount" value="150" type="number"/></div>
+      <div class="col"><label>币种 currencyCode</label><input id="ds-currency" value="USDT"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>链 cryptoChain（非原生代币必填，如 USDT/USDC）</label><input id="ds-chain" placeholder="ETH"/></div>
+      <div class="col" style="flex:2"><label>合约地址 contractAddress（非原生代币必填）</label><input id="ds-contract" placeholder="0xdac17f958d2ee523a2206206994597c13d831ec7"/></div>
+    </div>
+
+    <hr class="div"/>
+    <div class="row"><button class="btn p" onclick="submitDirectTravelRule()">🚀 直接提交 Travel Rule 记录</button></div>
+    <div class="res" id="ds-res"></div>
+    <div class="info" id="ds-intervention-hint" style="display:none;background:#fffbeb;border-color:#fcd34d;color:#92400e;margin-top:10px"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn w" onclick="launchWebSdkForDirectSubmit()">🔓 启动 WebSDK（人工介入 / 备用完成方式）</button>
+    </div>
+    <div class="info" style="margin-bottom:0">
+      直接提交是全自动的后端接口，不会返回可交互界面。若 Sumsub 判定该笔交易无法全自动完成（例如需要用户证明钱包归属、
+      或需要等待/联系对方 VASP 等场景，对应 <code>unconfirmedOwnership</code> / <code>awaitingCounterparty</code> 等状态），
+      可点击上方按钮，使用与本表单一致的发送方/受益人/金额信息重新生成 Travel Rule WebSDK Token，并复用下方 WebSDK 界面完成人工验证。
+    </div>
   </div>
 
   <div class="card" id="o-sdk-card" style="display:none">
@@ -277,13 +450,55 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   <div class="card">
     <div class="ctitle">🔎 查询单条交易</div>
     <div class="row">
-      <div class="col" style="flex:2"><label>txnId</label><input id="q-tid" placeholder="从列表结果中复制 txnId"/></div>
+      <div class="col" style="flex:2">
+        <label>Sumsub 交易 ID（kytTxnId）或 提交时的 txnId（data.txnId）</label>
+        <input id="q-tid" placeholder="两种都支持，例如 6a5c01b4... 或 direct_1784414643678"/>
+      </div>
+    </div>
+    <div class="hint" style="font-size:12px;color:#6b7280;margin:-4px 0 6px">
+      填 <code>data.txnId</code> 时后端会自动反查对应的 kytTxnId 再查询 Sumsub（先查本地提交记录，查不到再调用 Sumsub 反查接口）。
     </div>
     <div class="row">
       <button class="btn p" onclick="queryDetail()">查询详情</button>
       <button class="btn g" onclick="queryStatus()">查询 TR 状态</button>
     </div>
     <div class="res" id="q-detail"></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle">🚫 取消 Travel Rule 交易</div>
+    <div class="info">
+      <strong>取消条件</strong>：TR 数据交换已完成（<code>completed</code>）但发送方决定不再进行区块链转账，或区块链交易尚未广播。
+      取消成功后状态变为 <code>cancelled</code>，视为流程关闭，不会有链上转账；若交易已通过 GTR/CODE/SYGNA 等底层协议发起，取消操作也会同步传播到对应协议。
+      <strong>若交易已成功广播上链，请改用下方"补全区块链交易 Hash"功能推进为 <code>finished</code>，而不要取消。</strong>
+      接口：<code>POST /resources/api/tr/{id}/cancel</code>。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>Sumsub 交易 ID（kytTxnId）</label><input id="c-tid" placeholder="从查询结果的 kytTxnId / txnId 中复制"/></div>
+    </div>
+    <div class="row">
+      <button class="btn g" onclick="g('c-tid').value=v('q-tid')" title="复用上方查询单条交易的 txnId">↑ 使用上方 txnId</button>
+      <button class="btn d" onclick="cancelTxn()">🚫 取消该交易</button>
+    </div>
+    <div class="res" id="c-res"></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle">🔗 补全区块链交易 Hash（paymentTxnId）</div>
+    <div class="info">
+      区块链交易确认上链后，用此接口把链上交易 Hash 写入 Travel Rule 记录，使状态从 <code>completed</code> 变为 <code>finished</code>。
+      接口：<code>PATCH /resources/kyt/txns/{id}/data/info</code>，请求体 <code>{ paymentTxnId }</code>。
+      <strong>注意：</strong><code>finished</code> 状态为异步生效，成功响应中不会立即体现该状态变化。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>Sumsub 交易 ID（kytTxnId）</label><input id="h-tid" placeholder="从查询结果的 kytTxnId / txnId 中复制"/></div>
+      <div class="col" style="flex:2"><label>区块链交易 Hash（paymentTxnId）</label><input id="h-hash" placeholder="0x... 或链上交易哈希"/></div>
+    </div>
+    <div class="row">
+      <button class="btn g" onclick="g('h-tid').value=v('q-tid')" title="复用上方查询单条交易的 txnId">↑ 使用上方 txnId</button>
+      <button class="btn p" onclick="patchTxnHash()">🔗 提交 Hash</button>
+    </div>
+    <div class="res" id="h-res"></div>
   </div>
 </div>
 

@@ -1,9 +1,9 @@
 const express = require('express');
 const cors    = require('cors');
 const morgan  = require('morgan');
-const crypto  = require('crypto');
 const axios   = require('axios');
 const config  = require('./config');
+const { sumsubGet, sumsubPost } = require('./services/sumsub-client');
 
 const app  = express();
 const PORT = config.app.port;
@@ -44,18 +44,8 @@ app.get('/health', (req, res) => {
   });
 });
 
-// ── Sumsub 工具（共用签名函数）────────────────────────────
-// Sumsub utilities (shared signing function)
-function sign(method, path, bodyStr = '') {
-  const ts   = Math.floor(Date.now() / 1000).toString();
-  const hmac = crypto.createHmac('sha256', config.sumsub.secretKey);
-  hmac.update(ts + method.toUpperCase() + path + bodyStr);
-  return {
-    'X-App-Token'      : config.sumsub.appToken,
-    'X-App-Access-Ts'  : ts,
-    'X-App-Access-Sig' : hmac.digest('hex'),
-  };
-}
+// ── Sumsub 端点（签名逻辑已委托给 services/sumsub-client → modules/src/sumsub-auth）
+// Sumsub endpoints (signing delegated to services/sumsub-client → modules/src/sumsub-auth)
 
 // ── 1. 生成 AccessToken ───────────────────────────────────
 // 1. Generate AccessToken
@@ -64,16 +54,8 @@ app.post('/api/sumsub/access-token', async (req, res) => {
     const { userId, levelName = 'basic-kyc-level', ttlInSecs = 600 } = req.body;
     if (!userId) return res.status(400).json({ error: 'userId is required' });
 
-    const path    = '/resources/accessTokens/sdk';
-    const body    = JSON.stringify({ userId, levelName, ttlInSecs });
-    const headers = {
-      ...sign('POST', path, body),
-      'Accept'      : 'application/json',
-      'Content-Type': 'application/json',
-    };
-
-    const response = await axios.post(`${config.sumsub.apiUrl}${path}`, body, { headers });
-    res.json({ success: true, data: response.data });
+    const data = await sumsubPost('/resources/accessTokens/sdk', { userId, levelName, ttlInSecs });
+    res.json({ success: true, data });
   } catch (err) {
     console.error('access-token error:', err?.response?.data || err.message);
     res.status(500).json({ success: false, error: err?.response?.data || err.message });
@@ -87,11 +69,8 @@ app.get('/api/sumsub/applicant', async (req, res) => {
     const { userId } = req.query;
     if (!userId) return res.status(400).json({ error: 'userId is required' });
 
-    const path    = `/resources/applicants/-;externalUserId=${encodeURIComponent(userId)}/one`;
-    const headers = { ...sign('GET', path), 'Accept': 'application/json' };
-
-    const response = await axios.get(`${config.sumsub.apiUrl}${path}`, { headers });
-    res.json({ success: true, data: response.data });
+    const data = await sumsubGet(`/resources/applicants/-;externalUserId=${encodeURIComponent(userId)}/one`);
+    res.json({ success: true, data });
   } catch (err) {
     console.error('applicant error:', err?.response?.data || err.message);
     res.status(500).json({ success: false, error: err?.response?.data || err.message });
@@ -103,11 +82,8 @@ app.get('/api/sumsub/applicant', async (req, res) => {
 app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
   try {
     const { applicantId } = req.params;
-    const path    = `/resources/applicants/${applicantId}/requiredIdDocsStatus`;
-    const headers = { ...sign('GET', path), 'Accept': 'application/json' };
-
-    const response = await axios.get(`${config.sumsub.apiUrl}${path}`, { headers });
-    res.json({ success: true, data: response.data });
+    const data = await sumsubGet(`/resources/applicants/${applicantId}/requiredIdDocsStatus`);
+    res.json({ success: true, data });
   } catch (err) {
     console.error('status error:', err?.response?.data || err.message);
     res.status(500).json({ success: false, error: err?.response?.data || err.message });
@@ -119,11 +95,8 @@ app.get('/api/sumsub/applicant/:applicantId/status', async (req, res) => {
 app.get('/api/sumsub/applicant/:applicantId/review', async (req, res) => {
   try {
     const { applicantId } = req.params;
-    const path    = `/resources/applicants/${applicantId}/reviews/latest`;
-    const headers = { ...sign('GET', path), 'Accept': 'application/json' };
-
-    const response = await axios.get(`${config.sumsub.apiUrl}${path}`, { headers });
-    res.json({ success: true, data: response.data });
+    const data = await sumsubGet(`/resources/applicants/${applicantId}/reviews/latest`);
+    res.json({ success: true, data });
   } catch (err) {
     console.error('review error:', err?.response?.data || err.message);
     res.status(500).json({ success: false, error: err?.response?.data || err.message });

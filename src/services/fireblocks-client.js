@@ -5,110 +5,36 @@
  * 使用 RS256 JWT 签名认证（API Key + RSA 私钥）
  * Uses RS256 JWT signature authentication (API Key + RSA private key)
  *
- * 认证格式：
- * Authentication format:
- *   Header: X-API-Key: <apiKey>
- *   Header: Authorization: Bearer <jwt>
- *   JWT payload: { uri, nonce, iat, exp, sub: apiKey, bodyHash }
- *   JWT 使用 RSA-SHA256 + auth/fireblocks_secret.key 签名
- *   JWT is signed using RSA-SHA256 + auth/fireblocks_secret.key
+ * 实际的 JWT 签名与请求逻辑已抽取到 modules/src/fireblocks-auth（可独立发布为 npm 包），
+ * 本文件只是把项目 config.js 的凭证接入该模块，并保留旧的业务函数（freeze/unfreeze/getVaultAddress）
+ * 以免改动调用方。
+ * The actual JWT signing/request logic now lives in modules/src/fireblocks-auth (publishable as a
+ * standalone npm package). This file just wires the project's config.js credentials into that
+ * module and keeps the old business-level functions (freeze/unfreeze/getVaultAddress) so callers
+ * don't need to change.
  */
+const fs = require('fs');
+const { FireblocksAuthModule } = require('../../modules');
 
-const crypto = require('crypto');
-const fs     = require('fs');
-const axios  = require('axios');
-
-const FB_API_BASE = 'https://api.fireblocks.io';
-
-// lazy-load config to avoid circular require
-let _cfg;
-function cfg() {
-  if (!_cfg) _cfg = require('../config').fireblocks;
-  return _cfg;
-}
-
-// 缓存私钥（避免每次请求重复读文件）
-// Cache the private key (avoid re-reading the file on every request)
-let _privateKey;
-function getPrivateKey() {
-  if (_privateKey) return _privateKey;
-  const keyPath = cfg().secretKeyPath;
-  if (!keyPath || !fs.existsSync(keyPath)) {
-    throw new Error(`Fireblocks 私钥文件未找到: ${keyPath}`);
-  }
-  _privateKey = fs.readFileSync(keyPath, 'utf8');
-  return _privateKey;
-}
-
-// Base64URL 编码（Node 18 原生支持）
-// Base64URL encoding (natively supported in Node 18)
-function b64url(obj) {
-  const str = typeof obj === 'string' ? obj : JSON.stringify(obj);
-  return Buffer.from(str).toString('base64url');
-}
-
-/**
- * 为每个请求生成 JWT（TTL 30秒）
- * Generates a JWT for each request (TTL 30 seconds)
- * @param {string} apiPath - 请求路径，如 /v1/vault/accounts/1/ETH/addresses
- * @param {string} apiPath - Request path, e.g. /v1/vault/accounts/1/ETH/addresses
- * @param {string} [bodyStr=''] - 请求体字符串（GET 请求传空字符串）
- * @param {string} [bodyStr=''] - Request body string (pass an empty string for GET requests)
- */
-function makeJwt(apiPath, bodyStr = '') {
-  const apiKey = cfg().apiKey;
-  if (!apiKey) throw new Error('FIREBLOCKS_API_KEY 未配置，请在 .env 中设置');
-
-  const now     = Math.floor(Date.now() / 1000);
-  const header  = b64url({ alg: 'RS256', typ: 'JWT' });
-  const payload = b64url({
-    uri     : apiPath,
-    nonce   : crypto.randomUUID(),
-    iat     : now,
-    exp     : now + 30,
-    sub     : apiKey,
-    bodyHash: crypto.createHash('sha256').update(bodyStr).digest('hex'),
-  });
-
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(`${header}.${payload}`);
-  const sig = signer.sign(getPrivateKey()).toString('base64url');
-
-  return `${header}.${payload}.${sig}`;
-}
-
-async function fbGet(apiPath) {
-  const jwt = makeJwt(apiPath);
-  const res = await axios.get(`${FB_API_BASE}${apiPath}`, {
-    headers: {
-      'X-API-Key'    : cfg().apiKey,
-      'Authorization': `Bearer ${jwt}`,
-      'Accept'       : 'application/json',
-    },
-    timeout: 10000,
-  });
-  return res.data;
-}
-
-async function fbPost(apiPath, bodyStr = '') {
-  const jwt = makeJwt(apiPath, bodyStr);
-  const res = await axios.post(`${FB_API_BASE}${apiPath}`, bodyStr || undefined, {
-    headers: {
-      'X-API-Key'    : cfg().apiKey,
-      'Authorization': `Bearer ${jwt}`,
-      'Content-Type' : 'application/json',
-      'Accept'       : 'application/json',
-    },
-    timeout: 10000,
-  });
-  return res.data;
+// lazy-load config + service to avoid circular require and to only fail
+// once credentials are actually needed (matches previous behavior)
+let _service;
+function service() {
+  if (_service) return _service;
+  const cfg = require('../config').fireblocks;
+  _service = FireblocksAuthModule.forRoot({
+    apiKey: cfg.apiKey,
+    privateKeyPath: cfg.secretKeyPath,
+    apiUrl: cfg.apiUrl,
+  }).service;
+  return _service;
 }
 
 /** 是否已配置 Fireblocks API 凭证 */
 /** Whether Fireblocks API credentials are configured */
 function isConfigured() {
-  const c = cfg();
-  return !!(c.apiKey && c.secretKeyPath && fs.existsSync(c.secretKeyPath));
+  const cfg = require('../config').fireblocks;
+  return !!(cfg.apiKey && cfg.secretKeyPath && fs.existsSync(cfg.secretKeyPath));
 }
 
 /**
@@ -118,7 +44,7 @@ function isConfigured() {
  */
 async function freezeTransaction(txId) {
   const path = `/v1/transactions/${encodeURIComponent(txId)}/freeze`;
-  const data = await fbPost(path);
+  const data = await service().post(path);
   console.log(`[FB API] 冻结交易 ${txId}:`, JSON.stringify(data));
   return data;
 }
@@ -130,7 +56,7 @@ async function freezeTransaction(txId) {
  */
 async function unfreezeTransaction(txId) {
   const path = `/v1/transactions/${encodeURIComponent(txId)}/unfreeze`;
-  const data = await fbPost(path);
+  const data = await service().post(path);
   console.log(`[FB API] 解冻交易 ${txId}:`, JSON.stringify(data));
   return data;
 }
@@ -150,7 +76,7 @@ async function unfreezeTransaction(txId) {
  */
 async function getVaultAddress(vaultAccountId, assetId) {
   const path = `/v1/vault/accounts/${encodeURIComponent(vaultAccountId)}/${encodeURIComponent(assetId)}/addresses`;
-  const data = await fbGet(path);
+  const data = await service().get(path);
   // Fireblocks API 返回直接数组 [{address, type, ...}]，非 {addresses:[...]}
   // Fireblocks API returns a direct array [{address, type, ...}], not {addresses:[...]}
   const addrs = Array.isArray(data) ? data : (data?.addresses || []);
@@ -164,4 +90,12 @@ async function getVaultAddress(vaultAccountId, assetId) {
   return addr;
 }
 
-module.exports = { isConfigured, getVaultAddress, freezeTransaction, unfreezeTransaction };
+// 供其他 app 层 service（freeze-coordinator-service.js 等）复用同一个 FireblocksAuthService 实例。
+// 调用前请先用 isConfigured() 判断,未配置凭证时构造会抛出异常。
+// Lets other app-level services reuse this same FireblocksAuthService instance. Callers should
+// check isConfigured() first — construction throws if credentials aren't configured.
+function getService() {
+  return service();
+}
+
+module.exports = { isConfigured, getVaultAddress, freezeTransaction, unfreezeTransaction, getService };

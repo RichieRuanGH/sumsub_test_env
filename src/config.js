@@ -1,4 +1,5 @@
 require('dotenv').config();
+const fs = require('fs');
 const path = require('path');
 
 // Fireblocks Sandbox webhook signing public key.
@@ -24,6 +25,39 @@ const SANDBOX_SECRET_KEY = process.env.SUMSUB_SECRET_KEY_SANDBOX || process.env.
 const PROD_API_URL    = process.env.SUMSUB_API_URL_PRODUCTION || 'https://api.sumsub.com';
 const PROD_APP_TOKEN  = process.env.SUMSUB_APP_TOKEN_PRODUCTION;
 const PROD_SECRET_KEY = process.env.SUMSUB_SECRET_KEY_PRODUCTION;
+
+// 多 Workspace Fireblocks 凭证：从 JSON 配置文件加载，key 为 Fireblocks webhook payload 顶层的
+// `workspaceId` 字段（真实格式示例：{ eventType, resourceId, workspaceId, data:{...} }）。
+// 文件不存在时优雅降级为单 workspace 模式（沿用下方 apiKey/secretKeyPath），不影响现有部署。
+// Multi-workspace Fireblocks credentials: loaded from a JSON config file, keyed by the top-level
+// `workspaceId` field of the Fireblocks webhook payload (real format example:
+// { eventType, resourceId, workspaceId, data:{...} }). Falls back gracefully to single-workspace
+// mode (using the apiKey/secretKeyPath below) when the file doesn't exist — no impact on existing deployments.
+function loadFireblocksWorkspaces() {
+  const configPath = process.env.FIREBLOCKS_WORKSPACES_CONFIG
+                      || path.join(__dirname, '..', 'config', 'fireblocks-workspaces.json');
+  if (!fs.existsSync(configPath)) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const list = Array.isArray(raw) ? raw : (raw.workspaces || []);
+    const map = {};
+    for (const ws of list) {
+      if (!ws?.id || !ws?.apiKey) continue;
+      map[ws.id] = {
+        label: ws.label || ws.id,
+        apiKey: ws.apiKey,
+        secretKeyPath: path.isAbsolute(ws.secretKeyPath || '')
+                       ? ws.secretKeyPath
+                       : path.join(__dirname, '..', ws.secretKeyPath || ''),
+        apiUrl: ws.apiUrl || 'https://api.fireblocks.io',
+      };
+    }
+    return map;
+  } catch (e) {
+    console.error(`[config] Fireblocks workspaces 配置文件解析失败 (${configPath}):`, e.message);
+    return {};
+  }
+}
 
 module.exports = {
   sumsub: {
@@ -67,12 +101,16 @@ module.exports = {
     // Webhook 签名验证公钥（沙盒/生产不同）
     // Webhook signature verification public key (differs between sandbox/production)
     publicKey: process.env.FIREBLOCKS_PUBLIC_KEY || FIREBLOCKS_SANDBOX_PUBLIC_KEY,
-    // REST API 认证
-    // REST API authentication
+    // REST API 认证（默认/单 workspace 凭证，也作为多 workspace 模式下找不到匹配 workspaceId 时的兜底）
+    // REST API authentication (default/single-workspace credentials; also the fallback in
+    // multi-workspace mode when no matching workspaceId is found)
     apiKey       : process.env.FIREBLOCKS_API_KEY || null,
     secretKeyPath: process.env.FIREBLOCKS_SECRET_KEY_PATH
                    || path.join(__dirname, '..', 'auth', 'fireblocks_secret.key'),
     apiUrl       : 'https://api.fireblocks.io',
+    // 多 workspace 凭证表：{ [workspaceId]: { label, apiKey, secretKeyPath, apiUrl } }
+    // Multi-workspace credential table: { [workspaceId]: { label, apiKey, secretKeyPath, apiUrl } }
+    workspaces   : loadFireblocksWorkspaces(),
   },
 
   mail: {
@@ -107,5 +145,17 @@ module.exports = {
   // will all gracefully degrade via isConfigured(), without affecting existing Sumsub/Fireblocks flows
   database: {
     url: process.env.DATABASE_URL || null,
+  },
+
+  // Integral（客户交易账户余额上下分对接，占位凭证——尚未拿到真实账号时 integral-client.js 会
+  // 优雅降级为返回明确标记的 stub 数据，不影响上下分功能其余部分（冻结台账/审核队列/前端）可测。
+  // Integral (client trading-account balance top-up/withdraw integration, placeholder credentials —
+  // until real credentials are available, integral-client.js gracefully degrades to clearly-marked
+  // stub data, so the rest of the top-up/withdraw feature — the hold ledger, review queue, frontend —
+  // remains testable).
+  integral: {
+    apiUrl  : process.env.INTEGRAL_API_URL   || null,
+    username: process.env.INTEGRAL_USERNAME  || null,
+    password: process.env.INTEGRAL_PASSWORD  || null,
   },
 };

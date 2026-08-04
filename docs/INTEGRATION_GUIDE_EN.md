@@ -315,7 +315,15 @@ trService.initWebSDKToken(userId, txnInfo, env)              // Branch 2: no kno
 trService.findInboundTxn(paymentTxnId, beneficiaryWallet, env, { counterpartyWallet, amount })
   // Dedup check: paymentTxnId alone decides the match if known (the reliable unique key);
   // otherwise the sender wallet, beneficiary wallet, and amount (±1 range) are all required —
-  // missing any of the three is treated as "not found"
+  // missing any of the three is treated as "not found". Called from
+  // fireblocks-transaction-service.js's automated inbound flow — deliberately strict (see the
+  // distinction from queryInboundTxns below)
+trService.queryInboundTxns({ paymentTxnId, beneficiaryWallet, counterpartyWallet, currencyCode, cryptoChain, amountMin, amountMax, txnDateFrom, txnDateTo, limit }, env)
+  // (New in v2.4) Flexible lookup for the "inbound check" panel's manual review: queries using
+  // whatever combination of fields the caller actually supplies, no field is required, and returns
+  // the raw candidate-record array (not a single found boolean) — a different-purpose sibling of
+  // findInboundTxn: the latter backs automated dedup (deliberately strict, to avoid a false match
+  // causing a missed freeze), the former backs human judgment
 trService.createInboundTravelRule(txnInfo, env)  // Direct API creation of inbound TR (requires Dashboard rule pack)
 trService.initInboundWebSDK(txnInfo, env)        // WebSDK fallback (direction=in)
 
@@ -326,6 +334,8 @@ trService.updateTravelRuleHash(kytTxnId, txnHash, env)
 ```
 
 > **v2.3 change note**: the old Branch 1 (`findExistingCase` + `submitTravelRuleDirect`, which decided based on "does this wallet already have a KYT record" and submitted a flat request body) has been fully removed and replaced with `submitTravelRuleAutomated` above — the new logic instead decides based on "has a counterparty identity + VASP profile already been persisted" (see Section 3.16, `counterparty-profile-service.js`), and the submission endpoint/request-body shape now follows the fully-automated scheme described in Sumsub's official documentation (nested `applicant`/`counterparty` objects + `institutionInfo.internalId`). Branch 2 (WebSDK collection) itself is unaffected.
+>
+> **New in v2.4**: the "Inbound" tab in `travel-rule.html` gained a "🔍 Inbound Check" card, for manual review + manually initiating the After Deposit flow when the counterparty didn't proactively provide a `beneficiaryTxnId` — Step A calls `GET /api/tr/txns/query-inbound` (`queryInboundTxns()`) to check for an existing record, Step B calls `POST /api/tr/txns/inbound` (`createInboundTravelRule()`) to manually create one once confirmed absent. **Known limitation**: `POST /resources/kyt/txns` returns `404` on this sandbox account (the rule pack isn't enabled in the Dashboard) — the same limitation F-03's automated flow hits; confirm the account-side configuration with the Sumsub customer success team before going to production (see the Section 9 checklist).
 
 ### 3.4.1 Known Gotcha: Sumsub's `POST /resources/applicants/{applicantId}/kyt/txns/-/data`
 
@@ -371,8 +381,6 @@ txnService.handleTransactionCreated(data, env, resourceId)  // Main orchestrator
 
 ```
 extractTxnInfo()                ← direction determined by source.type/destination.type
-  ↓
-(test-only) amount===0.014 and not already inbound → swap wallets, force inbound path
   ↓
 if direction==='in':
     Step 1  trService.findInboundTxn()                ← dedup check
@@ -620,6 +628,97 @@ walletService.linkWalletToApplicant(applicantId, paymentData, env)  // POST /res
 
 ---
 
+### 3.21 services/company-client-*.js, company-outbound-service.js, automation-event-persistence-service.js, routes/company-client-routes.js — Outbound Travel Rule Automation Scenario 1
+
+**File**: [src/services/company-client-persistence-service.js](../src/services/company-client-persistence-service.js), [src/services/company-client-service.js](../src/services/company-client-service.js), [src/services/company-outbound-service.js](../src/services/company-outbound-service.js), [src/services/automation-event-persistence-service.js](../src/services/automation-event-persistence-service.js), [src/routes/company-client-routes.js](../src/routes/company-client-routes.js)
+
+The first of four planned outbound automation scenarios: our own company clients pre-register their KYB identity + Fireblocks Vault ownership manually, and the Travel Rule submission is completed as automatically as possible when the outbound webhook arrives. Responsibilities across the four files (following the project's usual persistence / business-logic split):
+
+- **`company-client-persistence-service.js`**: pure reads/writes for the `travel_rule_company_clients` / `travel_rule_company_client_vaults` tables. `findClientByVaultOrAddress()` is the only function called from the outbound main flow (not the admin API) — on DB unavailability/query failure it always returns `null` (equivalent to "no registered client match"), never throwing in a way that would interrupt webhook processing
+- **`automation-event-persistence-service.js`**: reads/writes for the `travel_rule_automation_events` table, the sole data source for the new monitoring panel `GET /api/company-clients/automation-events`
+- **`company-client-service.js`**: admin-side business logic (called by `company-client-routes.js`) — when creating a client, calls Sumsub `POST /resources/applicants?levelName=` (`type=company`) first and only persists locally after that succeeds, avoiding an orphan "created locally but not in Sumsub" record; `addVaultBinding()` writes the local binding row and also calls `wallet-address-service.js`'s `linkWalletToApplicant()` (Sumsub `POST /resources/applicants/{id}/payments`)
+- **`company-outbound-service.js`**: `tryHandle(txnInfo, envName)` is the sole entry point called by `fireblocks-transaction-service.js`'s outbound main flow, inserted after wallet address validation and before the generic Branch 1/2's `applicantService.getOrCreateApplicant()` call:
+
+```javascript
+const companyResult = await companyOutboundService.tryHandle(txnInfo, envName);
+if (companyResult.handled) return companyResult;  // matched a registered client, this scenario takes over, skip the generic flow below
+// no match (handled:false) → the original code continues unchanged
+```
+
+On a match, processed in this order — every branch's return value has `handled: true`:
+
+1. `kyb_status !== 'approved'` → logs a `matched_kyb_pending` event, no submission, no freeze, retried on the next transaction
+2. A known counterparty profile exists (`counterparty-profile-service.js`, sharing the same table as F-03 Branch 1) → `trService.submitTravelRuleAutomated()` submits fully automatically, `match_status='matched_auto_submitted'`
+3. No counterparty profile → `trService.initWebSDKToken()` + `counterparty-profile-capture-service.js` registers a pending capture (exactly the same closed loop as F-03 Branch 2 — the next outbound transaction for the same (applicant, counterparty wallet) will then hit step 2 fully automated), with the email sent to that client's `notify_email` (not `txnInfo.userEmail`)
+
+`handleKytOutcome(payload)` is called from `tr-routes.js`'s `applicantKytTxnApproved`/`applicantKytTxnRejected` branch: only processed when `kytTxnId` matches an event from this scenario (a miss means the TR record didn't originate here), updates `tr_outcome`, and calls the new `sendAutomationOutcomeEmail()` in `notification-service.js` to send the outcome notification. `company-client-service.js`'s `handleApplicantReviewedWebhook(payload)` is called from the `applicantReviewed` branch, updating `kyb_status` only on a match against `sumsub_applicant_id`, running alongside the existing `applicant-persistence-service.js` handling without interfering with it.
+
+Standalone SQL file [docker/init_company_outbound.sql](../docker/init_company_outbound.sql) (kept separate from the main `init.sql`), loaded into `/docker-entrypoint-initdb.d/` via the second volume mount entry added to `docker-compose.yml`.
+
+---
+
+### 3.22 services/unhosted-wallet-service.js — Outbound Unhosted Wallet Ownership Verification
+
+**File**: [src/services/unhosted-wallet-service.js](../src/services/unhosted-wallet-service.js)
+
+Official flow: [Unhosted Wallet Verification](https://docs.sumsub.com/docs/unhosted-wallet-verification). `handleOnHold(payload, envName)` is called from `tr-routes.js`'s `applicantKytOnHold` branch, running alongside the existing `freezeCoordinator.handleTrStatusChange` / `incomingTransfer.handleOnHold` — it fetches the transaction detail first internally to decide whether this is "our outbound transaction put on hold due to an Unhosted Wallet"; if not, it returns immediately without affecting the other two handlers.
+
+```javascript
+// Two new API wrappers added to modules/src/travel-rule/travel-rule.service.js (verified against a real sandbox account)
+trService.getApplicantAction(actionId, envName)
+  // GET /resources/applicantActions/{actionId}/one
+  // The returned review.levelName is the level required to generate the verification link;
+  // review.reviewStatus === 'completed' means this (applicant, wallet) pair was already verified
+  // before and Sumsub will skip re-verification
+trService.generateWebSDKLink({ levelName, externalUserId, ttlInSecs }, envName)
+  // POST /resources/sdkIntegrations/levels/{levelName}/websdkLink
+  // body only needs { ttlInSecs, externalUserId }, returns { url } — an external link issued
+  // directly by Sumsub, distinct from this project's /travel-rule.html?token= internal WebSDK integration
+```
+
+**Detection logic** (`isUnhostedWallet()`): in the `GET /resources/kyt/txns/{id}/one` response, a `typedTags` entry whose label looks like `"Assumed Unhosted Wallet"` is sufficient (verified against a real sandbox record), with `data.counterparty.paymentMethod.type === 'unhostedWallet'` as a fallback. `applicantActionId` comes from `scoringResult.applicantActions[0].applicantActionId`.
+
+**Recipient resolution** (`resolveRecipient()`): creates no new table/in-memory store, trying two existing persistence lookups in order —
+
+```javascript
+automationEventPersist.getByTrTxnId(kytTxnId)     // (new read-only lookup) matches F-16's company-outbound automation scenario → company_client_id → notify_email
+fbTxnPersist.findByTrTxnId(kytTxnId)              // (new read-only lookup) matches F-02's generic Branch 1/2 scenario → user_email
+```
+
+**Two bundled `tr_txn_id`-persistence gap fixes** (without these, the second lookup above could never find anything):
+
+1. `fireblocks-transaction-service.js`'s Branch 1 (`direct_submit`) return value previously only had the Sumsub TR record id nested in `result.id`, with no top-level `trTxnId` field, so `fireblocks-routes.js`'s `recordEvent()` always persisted `tr_txn_id` as empty — fixed by adding `trTxnId: result?.id || result?.txnId || null`.
+2. In the Branch 2 (WebSDK) scenario, the Sumsub TR record is generated later; `tr-hash-sync-service.js`'s `applicantKytTxnCreated` callback previously only filled `kytTxnId` into the in-memory `tr-hash-sync-store.js`, never backfilling the persistence table — fixed by adding one line, `fbTxnPersist.updateFreezeState(entry.fbTxnId, { trTxnId: kytTxnId })` (reusing the existing generic partial-update function, no new function added).
+
+**Email**: `notification-service.js` gained `sendWalletVerificationEmail({toEmail, toName, sdkUrl, txnInfo})`, reusing `sendTransactionEmail`'s existing `buildTransactionEmailHtml()` table/button structure (adding four optional override params: `headerTitle`/`headerSubtitle`/`introText`/`buttonText`) — only the copy changes, no new template.
+
+**Dedup**: `handleOnHold()` keeps a plain in-memory `Set` of already-handled kytTxnIds, to avoid duplicate verification emails on Sumsub webhook retries — same convention as `freeze-store.js`/`tr-hash-sync-store.js`: lost on restart, worst case one duplicate send across a restart window, doesn't affect the compliance outcome itself.
+
+**Outcome closure**: verification pass/fail still lands as `applicantKytTxnApproved`/`applicantKytTxnRejected`, reusing Section 3.21's existing `companyOutboundService.handleKytOutcome()` (outcome notification email) and `freezeCoordinator.handleTrStatusChange()` — this file doesn't duplicate that handling; on a match against the F-16 scenario, it additionally calls `automationEventPersist.updateOutcomeByTrTxnId(kytTxnId, { trOutcome: 'on_hold' })` (reusing the existing update function), which the frontend's existing `on_hold` badge in `renderCompanyAutomationEvents()` displays with no changes needed.
+
+---
+
+### 3.23 services/counterparty-directory-service.js, routes/counterparty-directory-routes.js — Counterparty Address Book
+
+**File**: [src/services/counterparty-directory-service.js](../src/services/counterparty-directory-service.js), [src/routes/counterparty-directory-routes.js](../src/routes/counterparty-directory-routes.js)
+
+Pure local-table CRUD with no Sumsub API calls involved, so unlike `company-client-service.js` it doesn't need a persistence/business-logic split — a single file is enough (matching the simple wrapping style of `vasp-directory-service.js`/`wallet-address-service.js`):
+
+```javascript
+const directoryService = require('./services/counterparty-directory-service');
+directoryService.createEntry({ label?, counterpartyType, counterpartyInfo, walletAddress, currencyCode?, cryptoChain?, vaspInternalId?, fireblocksWorkspaceId?, companyClientId?, env?, notes? })
+directoryService.listEntries({ workspaceId?, companyClientId?, type?, env?, q?, limit? })  // returns [] on failure, frontend degrades gracefully
+directoryService.getEntry(id)
+directoryService.updateEntry(id, patch)
+directoryService.deleteEntry(id)
+```
+
+Distinct in purpose from F-13's auto-captured `counterparty-profile-service.js`/`travel_rule_counterparty_profiles`: the latter is the compliance basis for Branch 1's full automation (written automatically by the system, keyed by `applicant_id + counterparty_wallet_address`); the former is a manually-maintained address book (serves form-filling UX, plays no part in any automated compliance decision, keyed by an independent auto-increment `id`, with `company_client_id` as just an optional linking annotation).
+
+**Frontend integration** (`public/js/travel-rule.js`, new functions `onSelectOutboundDirectory()`/`onSelectDirectSubmitDirectory()`/`onSelectDirectSubmitSender()`/`onSelectInboundCheckDirectory()`): Outbound Step 1 (`o-cpd-select` → fills `o-to`/`o-cur`/`o-chain`), Direct-submit (`ds-cpd-select` → fills all `ds-cp-*` beneficiary fields; `ds-sender-select` → reuses Section 3.21's existing `/api/company-clients` endpoint, fills all `ds-app-*` sender fields, and calls `GET /api/company-clients/:id/vaults` to also pull in the bound wallet address), Inbound check Step B (`ic-cpd-select` → fills `ic-fromwallet`/`ic-cur`/`ic-c-chain`). Verified against a real sandbox account: a Direct-submit request assembled via this integration is accepted by Sumsub and produces a real Travel Rule record.
+
+---
+
 ## 4. Reusing the Backend Logic Elsewhere
 
 Every module under `services/` is a **plain Node.js module** — it only depends on `config.js` and on each other, never on Express, `req`, or `res`. That means any future caller — a CLI script, another Node service, a message-queue consumer, a scheduled job — can `require()` these modules directly to reuse the exact same business logic, without going through the HTTP layer and without starting this application's Express server.
@@ -847,8 +946,6 @@ POST /api/fireblocks/test/inbound
 
 Parameters are similar to Sections 5.1/5.2 (`fromWallet` / `toWallet` / `amount` / `asset` / `email` / `name` / `env`) and trigger exactly the same business logic as a real webhook (internally calling the same `handleTransactionCreated` in `services/fireblocks-transaction-service.js`), but skip signature verification. **The inbound test runs the full After Deposit flow (dedup check → submit TR → freeze → notify).**
 
-**Magic test amount**: for a transaction in either direction, if `amount` is exactly `0.014`, the system automatically swaps the sender/receiver wallets and forces the inbound path — this lets you verify the full inbound freeze flow even if it's only convenient to initiate an "outbound" transaction on the Fireblocks side, without constructing a real inbound transaction.
-
 ### 5.8 List Approved Applicants
 
 **Purpose**: backs a frontend dropdown for selecting a sender/counterparty that has already completed KYC/KYB and passed review (data sourced from the persistence flow in Section 3.15).
@@ -935,9 +1032,11 @@ These `<script>` tags are all classic (non-`type="module"`) scripts, so the func
 | Step 3 | Launch WebSDK | Loads the Sumsub WebSDK component for the user to complete the Travel Rule information form |
 | Step 4 | Event Log | Displays the result of each step in real time |
 
-**Inbound tab**: manually generate an inbound SDK Token (`beneficiaryTxnId` must be obtained from the sender's query result).
+**Inbound tab**: manually generate an inbound SDK Token (`beneficiaryTxnId` must be obtained from the sender's query result); a new "🔍 Inbound Check" card (v2.4, used when the counterparty didn't provide a `beneficiaryTxnId`) — Step A flexibly checks for an existing record, Step B manually creates a `direction=in` Travel Rule transaction once confirmed absent.
 
 **Query Transactions / Webhook / FB Webhook tabs**: query KYT transaction records, and view Sumsub / Fireblocks webhook event logs (including frozen🔒/unfrozen🔓/TR-rejected⛔ status badges).
+
+**Company Outbound Automation tab (new in v2.4, backs F-16)**: three sub-panels — ① client management (KYB field form + `POST /api/company-clients` to create + client list); ② Vault/payment binding (select a client + fill in vaultAccountId/address/assetId + `POST /api/company-clients/:id/vaults`); ③ automation event monitoring (`GET /api/company-clients/automation-events`, filterable by client/match status). All three panels preload once on `window.onload`, and each also has its own "Refresh" button for manual reload.
 
 **URL Parameters**:
 

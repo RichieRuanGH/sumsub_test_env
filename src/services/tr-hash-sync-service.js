@@ -17,6 +17,8 @@
  */
 const syncStore  = require('./tr-hash-sync-store');
 const trService  = require('./travel-rule-service');
+const fbTxnPersist = require('./fb-transaction-persistence-service');
+const automationEventPersist = require('./automation-event-persistence-service');
 const { findPendingByApplicantId } = require('./pending-store-utils');
 
 async function syncIfReady(entry) {
@@ -56,6 +58,24 @@ async function handleApplicantKytTxnCreatedWebhook(payload) {
 
   entry.kytTxnId = kytTxnId;
   console.log(`[TR Hash Sync] 已补全 kytTxnId (fbTxnId=${entry.fbTxnId}, kytTxnId=${kytTxnId})`);
+  // 分支2 场景下持久化表在交易创建时还不知道 trTxnId（见 fireblocks-transaction-service.js 的
+  // websdk_created 返回值），此刻是它第一次可知，顺带回填，供 unhosted-wallet-service.js 等
+  // 后续按 kytTxnId 反查交易归属的场景使用
+  // In the Branch 2 scenario the persistence row didn't know trTxnId at creation time (see the
+  // websdk_created return value in fireblocks-transaction-service.js) — this is the first moment
+  // it becomes known, so backfill it here too, for later scenarios like unhosted-wallet-service.js
+  // that look up a transaction's owner by kytTxnId
+  await fbTxnPersist.updateFreezeState(entry.fbTxnId, { trTxnId: kytTxnId });
+  // 同样的道理，出金自动化监控事件（company-outbound-service.js 的 WebSDK 兜底路径登记时同样
+  // 不知道 trTxnId）也需要在此刻补全，否则后续 applicantKytTxnApproved/Rejected 到达时
+  // handleKytOutcome() 按 trTxnId 反查会永远落空，监控面板的结果状态永远卡在 pending
+  // （对非本场景登记的 fbTxnId，这里是无操作的 no-op，安全）
+  // Same reasoning applies to the outbound-automation monitoring event (registered without a known
+  // trTxnId by company-outbound-service.js's WebSDK-fallback path) — it must be backfilled here
+  // too, otherwise handleKytOutcome()'s later lookup by trTxnId when
+  // applicantKytTxnApproved/Rejected arrives will never match, leaving the monitoring panel's
+  // outcome stuck at pending forever (a no-op, safely, for any fbTxnId not registered by that scenario)
+  await automationEventPersist.updateTrTxnIdByFbTxnId(entry.fbTxnId, kytTxnId);
   await syncIfReady(entry);
 }
 

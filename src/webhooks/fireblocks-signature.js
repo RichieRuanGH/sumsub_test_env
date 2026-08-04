@@ -41,6 +41,9 @@ function parseWebhookPayload(rawBody) {
                  || eventType === 'TRANSACTION_CREATED';
   const data       = payload.data || {};
   const resourceId = payload.resourceId || null;
+  // 多 workspace 场景下用于选择对应的 Fireblocks API Key/私钥（见 config.js 的 fireblocks.workspaces）
+  // Used in multi-workspace setups to select the matching Fireblocks API Key/private key (see fireblocks.workspaces in config.js)
+  const workspaceId = payload.workspaceId || null;
 
   // 交易状态更新事件，且已进入链上确认完成状态（此时 data.txHash 才会真正出现）
   // Transaction status update event that has reached on-chain confirmed/completed status (only then does data.txHash actually appear)
@@ -48,7 +51,7 @@ function parseWebhookPayload(rawBody) {
                       || eventType === 'TRANSACTION_STATUS_UPDATED';
   const isCompleted     = isStatusUpdate && data.status === 'COMPLETED';
 
-  return { payload, eventType, isCreate, isCompleted, data, resourceId };
+  return { payload, eventType, isCreate, isCompleted, data, resourceId, workspaceId };
 }
 
 module.exports = {

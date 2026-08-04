@@ -24,6 +24,9 @@ services:
       - EMAIL_FROM_ADDRESS=${EMAIL_FROM_ADDRESS}
       - TR_LEVEL_NAME=${TR_LEVEL_NAME}
       - FIREBLOCKS_API_KEY=${FIREBLOCKS_API_KEY}
+      - INTEGRAL_API_URL=${INTEGRAL_API_URL}
+      - INTEGRAL_USERNAME=${INTEGRAL_USERNAME}
+      - INTEGRAL_PASSWORD=${INTEGRAL_PASSWORD}
       - LOG_LEVEL=debug
     volumes:
       - ./src:/app/src
@@ -31,6 +34,7 @@ services:
       - ./logs:/app/logs
       - ./public:/app/public
       - ./auth:/app/auth
+      - ./config:/app/config
     networks:
       - sumsub-network
     restart: unless-stopped
@@ -53,6 +57,14 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./docker/init_company_outbound.sql:/docker-entrypoint-initdb.d/02_init_company_outbound.sql
+      - ./docker/init_counterparty_directory.sql:/docker-entrypoint-initdb.d/03_init_counterparty_directory.sql
+      - ./docker/init_balance_ops.sql:/docker-entrypoint-initdb.d/04_init_balance_ops.sql
+      - ./docker/init_payment_types.sql:/docker-entrypoint-initdb.d/05_init_payment_types.sql
+      - ./docker/init_inbound_freezes.sql:/docker-entrypoint-initdb.d/06_init_inbound_freezes.sql
+      - ./docker/init_counterparty_ceo.sql:/docker-entrypoint-initdb.d/07_init_counterparty_ceo.sql
+      - ./docker/init_tr_status_events.sql:/docker-entrypoint-initdb.d/08_init_tr_status_events.sql
+      - ./docker/init_fireblocks_whitelist.sql:/docker-entrypoint-initdb.d/09_init_fireblocks_whitelist.sql
     networks:
       - sumsub-network
     restart: unless-stopped

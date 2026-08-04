@@ -68,8 +68,15 @@ async function handleApplicantKytTxnApprovedWebhook(payload) {
       senderWallet      : entry.senderWallet,
       counterpartyWallet: entry.counterpartyWallet,
       counterpartyType  : counterparty.type || 'individual',
+      // Sumsub 返回的 KYT 记录里公司名字段是 fullName（官方字段名），不是 companyName——之前这里
+      // 读错字段名，导致捕获的公司类型受益人档案里公司名一直是 undefined，见 submitTravelRuleAutomated()
+      // 同一次修正里的说明
+      // Sumsub's KYT record response uses fullName (the official field name) for the company name,
+      // not companyName — this used to read the wrong field, so captured company-type counterparty
+      // profiles always ended up with an undefined company name; see the note alongside this same
+      // fix in submitTravelRuleAutomated()
       counterpartyInfo  : counterparty.type === 'company'
-        ? { companyName: counterparty.companyName }
+        ? { fullName: counterparty.fullName }
         : { firstName: counterparty.firstName, lastName: counterparty.lastName },
       counterpartyVaspInternalId: counterparty.institutionInfo?.internalId || null,
       currencyCode: entry.currencyCode,

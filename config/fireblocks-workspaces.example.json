@@ -1,0 +1,16 @@
+{
+  "workspaces": [
+    {
+      "id": "d50eaaa8-bc4c-524d-a547-416fdd0cf4a4",
+      "label": "Main Workspace",
+      "apiKey": "8e0a2b27-d1b1-473e-839c-1a8ae1090cbd",
+      "secretKeyPath": "auth/fireblocks_secret.key"
+    },
+    {
+      "id": "another-workspace-uuid-goes-here",
+      "label": "Second Workspace",
+      "apiKey": "REPLACE_WITH_SECOND_WORKSPACE_API_KEY",
+      "secretKeyPath": "auth/fireblocks_secret_ws2.key"
+    }
+  ]
+}

@@ -314,6 +314,11 @@ trService.initWebSDKToken(userId, txnInfo, env)              // 分支2：无已
 trService.findInboundTxn(paymentTxnId, beneficiaryWallet, env, { counterpartyWallet, amount })
   // 查重：paymentTxnId 可用时仅凭它判定（最可靠的唯一标识）；不可用时要求同时提供
   // 发送方钱包 + 受益人钱包 + 金额，金额按 ±1 范围匹配，三者缺一律判定为「未找到」
+  // 供 fireblocks-transaction-service.js 的自动化入金流程调用，参数要求故意收紧（见下方 queryInboundTxns 的区别说明）
+trService.queryInboundTxns({ paymentTxnId, beneficiaryWallet, counterpartyWallet, currencyCode, cryptoChain, amountMin, amountMax, txnDateFrom, txnDateTo, limit }, env)
+  // （v2.4 新增）灵活查询，供「入金检查」面板人工核对：只按调用方实际提供的字段组合查询，
+  // 不要求任何字段齐全，返回原始候选记录数组（而非单条 found 布尔值）——与 findInboundTxn
+  // 是两个不同用途的函数：后者服务自动化查重（故意严格，避免误判漏冻结），前者服务人工判断
 trService.createInboundTravelRule(txnInfo, env)  // 直接 API 创建入金 TR（需 Dashboard 规则包）
 trService.initInboundWebSDK(txnInfo, env)        // WebSDK 降级方案（direction=in）
 
@@ -323,6 +328,8 @@ trService.updateTravelRuleHash(kytTxnId, txnHash, env)
 ```
 
 > **v2.3 变更说明**：原分支1（`findExistingCase` + `submitTravelRuleDirect`，按“钱包在 KYT 里是否已有记录”判断、提交扁平请求体）已完全删除并替换为上面的 `submitTravelRuleAutomated`——新逻辑改为按“是否已持久化受益人身份+VASP 档案”判断（见 3.16 节 `counterparty-profile-service.js`），提交端点、请求体结构也随之改为 Sumsub 官方文档描述的全自动方案（`applicant`/`counterparty` 嵌套对象 + `institutionInfo.internalId`）。分支2（WebSDK 收集）本身的逻辑未受影响。
+>
+> **v2.4 新增**：`travel-rule.html` 的「入金 Inbound」标签页新增「🔍 入金检查」卡片，供对方未主动提供 `beneficiaryTxnId` 时人工核对 + 手动发起 After Deposit 流程——Step A 调用 `GET /api/tr/txns/query-inbound`（`queryInboundTxns()`）查询是否已有记录，Step B 确认没有后调用 `POST /api/tr/txns/inbound`（`createInboundTravelRule()`）手动创建。**已知限制**：`POST /resources/kyt/txns` 在本沙盒账号上返回 `404`（Dashboard 未启用该规则包），与 F-03 自动化流程遇到的同一限制一致，生产上线前需与 Sumsub 客户成功团队确认账号侧配置（详见第 9 节 Checklist）。
 
 ### 3.4.1 Sumsub `POST /resources/applicants/{applicantId}/kyt/txns/-/data` 已知坑点
 
@@ -368,8 +375,6 @@ txnService.handleTransactionCreated(data, env, resourceId)  // 主编排：出�
 
 ```
 extractTxnInfo()                ← 按 source.type/destination.type 判断方向
-  ↓
-（测试专用）amount===0.014 且非入金 → 交换收发钱包，强制按入金处理
   ↓
 if direction==='in':
     步骤1 trService.findInboundTxn()                  ← 查重
@@ -615,6 +620,96 @@ walletService.linkWalletToApplicant(applicantId, paymentData, env)  // POST /res
 
 ---
 
+### 3.21 services/company-client-*.js、company-outbound-service.js、automation-event-persistence-service.js、routes/company-client-routes.js — 出金 Travel Rule 自动化场景1
+
+**文件路径**：[src/services/company-client-persistence-service.js](../src/services/company-client-persistence-service.js)、[src/services/company-client-service.js](../src/services/company-client-service.js)、[src/services/company-outbound-service.js](../src/services/company-outbound-service.js)、[src/services/automation-event-persistence-service.js](../src/services/automation-event-persistence-service.js)、[src/routes/company-client-routes.js](../src/routes/company-client-routes.js)
+
+四个规划中的出金自动化场景的第一个：本公司企业客户提前手动登记 KYB 身份 + Fireblocks Vault 归属关系，出金 webhook 到达时尽量全自动完成 Travel Rule 提交。四个文件职责划分（沿用项目一贯的 persistence / business-logic 拆分惯例）：
+
+- **`company-client-persistence-service.js`**：`travel_rule_company_clients` / `travel_rule_company_client_vaults` 两张表的纯读写。`findClientByVaultOrAddress()` 是唯一会被出金主流程（非管理 API）调用的函数，数据库不可用/查询失败一律返回 `null`（等价于"未命中登记客户"），绝不抛出中断 webhook 处理
+- **`automation-event-persistence-service.js`**：`travel_rule_automation_events` 表的读写，是新监控面板 `GET /api/company-clients/automation-events` 的唯一数据源
+- **`company-client-service.js`**：管理侧业务逻辑（供 `company-client-routes.js` 调用）——创建客户时先调 Sumsub `POST /resources/applicants?levelName=`（`type=company`）成功后再落库，避免出现"本地已建、Sumsub 未建"的孤儿记录；`addVaultBinding()` 同时写入本地绑定表 + 调用 `wallet-address-service.js` 的 `linkWalletToApplicant()`（Sumsub `POST /resources/applicants/{id}/payments`）
+- **`company-outbound-service.js`**：`tryHandle(txnInfo, envName)` 是 `fireblocks-transaction-service.js` 出金主流程调用的唯一入口，插入在钱包地址校验之后、通用分支1/2的 `applicantService.getOrCreateApplicant()` 调用之前：
+
+```javascript
+const companyResult = await companyOutboundService.tryHandle(txnInfo, envName);
+if (companyResult.handled) return companyResult;  // 命中登记客户，本场景接管，不再走下面的通用流程
+// 未命中（handled:false）→ 原代码继续往下执行，行为完全不变
+```
+
+命中后按以下顺序处理，任一分支的返回值 `handled` 均为 `true`：
+
+1. `kyb_status !== 'approved'` → 记 `matched_kyb_pending` 事件，不提交不冻结，等下次交易重试
+2. 有已知受益人档案（`counterparty-profile-service.js`，与 F-03 分支1 共用同一张表）→ `trService.submitTravelRuleAutomated()` 全自动提交，`match_status='matched_auto_submitted'`
+3. 无受益人档案 → `trService.initWebSDKToken()` + `counterparty-profile-capture-service.js` 登记待捕获（与 F-03 分支2 完全同一套闭环，下次同一 (applicant, 对方钱包) 出金即可命中第2步全自动），邮件发到该客户的 `notify_email`（不是 `txnInfo.userEmail`）
+
+`handleKytOutcome(payload)` 供 `tr-routes.js` 的 `applicantKytTxnApproved`/`applicantKytTxnRejected` 分支调用：按 `kytTxnId` 命中本场景的事件才处理（未命中说明不是本场景产生的 TR 记录），更新 `tr_outcome` 并调用 `notification-service.js` 新增的 `sendAutomationOutcomeEmail()` 发结果通知邮件。`company-client-service.js` 的 `handleApplicantReviewedWebhook(payload)` 供 `applicantReviewed` 分支调用，按 `sumsub_applicant_id` 命中才更新 `kyb_status`，与既有的 `applicant-persistence-service.js` 处理并列执行、互不干扰。
+
+独立 SQL 文件 [docker/init_company_outbound.sql](../docker/init_company_outbound.sql)（不与主 `init.sql` 混合），随 `docker-compose.yml` 新增的第二条 volume 挂载条目一并加载到 `/docker-entrypoint-initdb.d/`。
+
+---
+
+### 3.22 services/unhosted-wallet-service.js — 出金 Unhosted Wallet 钱包所有权验证
+
+**文件路径**：[src/services/unhosted-wallet-service.js](../src/services/unhosted-wallet-service.js)
+
+官方流程见 [Unhosted Wallet Verification](https://docs.sumsub.com/docs/unhosted-wallet-verification)。`handleOnHold(payload, envName)` 供 `tr-routes.js` 的 `applicantKytOnHold` 分支调用，与既有的 `freezeCoordinator.handleTrStatusChange` / `incomingTransfer.handleOnHold` 并列执行——内部先取交易详情判断是否属于"我方出金交易因 Unhosted Wallet 被挂起"，不属于则直接返回，不影响另外两个处理器。
+
+```javascript
+// modules/src/travel-rule/travel-rule.service.js 新增的两个 API 封装（已用真实沙盒账号验证）
+trService.getApplicantAction(actionId, envName)
+  // GET /resources/applicantActions/{actionId}/one
+  // 返回值 review.levelName 是生成验证链接必须的 level；review.reviewStatus === 'completed'
+  // 表示该 (applicant, 钱包) 组合此前已验证过，Sumsub 会跳过重复验证直接放行
+trService.generateWebSDKLink({ levelName, externalUserId, ttlInSecs }, envName)
+  // POST /resources/sdkIntegrations/levels/{levelName}/websdkLink
+  // body 只需 { ttlInSecs, externalUserId }，返回 { url } —— 一个 Sumsub 直接签发的外部链接，
+  // 不同于本项目 /travel-rule.html?token= 的内部 WebSDK 集成方式
+```
+
+**检测逻辑**（`isUnhostedWallet()`）：`GET /resources/kyt/txns/{id}/one` 的响应里，`typedTags` 数组含 label 形如 `"Assumed Unhosted Wallet"` 的项即可判定（已用真实沙盒记录验证），`data.counterparty.paymentMethod.type === 'unhostedWallet'` 作为兜底。`applicantActionId` 从 `scoringResult.applicantActions[0].applicantActionId` 取得。
+
+**收件人解析**（`resolveRecipient()`）：不新建任何表/内存 store，依次尝试两条已有的持久化查询——
+
+```javascript
+automationEventPersist.getByTrTxnId(kytTxnId)     // （新增只读查询）命中 F-16 公司出金自动化场景 → company_client_id → notify_email
+fbTxnPersist.findByTrTxnId(kytTxnId)              // （新增只读查询）命中 F-02 通用分支1/2 场景 → user_email
+```
+
+**顺带修复的两处 `tr_txn_id` 落库缺口**（否则上面第二条查询永远查不到数据）：
+
+1. `fireblocks-transaction-service.js` 分支1（`direct_submit`）的返回值此前只在嵌套的 `result.id` 里有 Sumsub TR 记录 ID，顶层没有 `trTxnId` 字段，导致 `fireblocks-routes.js` 的 `recordEvent()` 落库时 `tr_txn_id` 恒为空——已补上 `trTxnId: result?.id || result?.txnId || null`。
+2. 分支2（WebSDK）场景下，Sumsub TR 记录延后生成，此前 `tr-hash-sync-service.js` 的 `applicantKytTxnCreated` 回调只把 `kytTxnId` 补进了内存态的 `tr-hash-sync-store.js`，从未回填进持久化表——已在同一处加了一行 `fbTxnPersist.updateFreezeState(entry.fbTxnId, { trTxnId: kytTxnId })`（复用已有的通用局部更新函数，未新增函数）。
+
+**邮件**：`notification-service.js` 新增 `sendWalletVerificationEmail({toEmail, toName, sdkUrl, txnInfo})`，复用 `sendTransactionEmail` 已有的 `buildTransactionEmailHtml()` 表格/按钮结构（新增 `headerTitle`/`headerSubtitle`/`introText`/`buttonText` 四个可选覆盖参数），只换文案不新建模板。
+
+**去重**：`handleOnHold()` 内部维护一个纯内存 `Set`（已处理过的 kytTxnId），避免 Sumsub webhook 重发导致重复发送验证邮件——与 `freeze-store.js`/`tr-hash-sync-store.js` 同一约定，重启即丢失，最坏情况是重启窗口期内重发一次，不影响合规结果本身。
+
+**结果闭环**：验证通过/拒绝仍以 `applicantKytTxnApproved`/`applicantKytTxnRejected` 收尾，复用 3.21 节已有的 `companyOutboundService.handleKytOutcome()`（结果通知邮件）和 `freezeCoordinator.handleTrStatusChange()`，本文件不重复处理；命中 F-16 场景时额外调用 `automationEventPersist.updateOutcomeByTrTxnId(kytTxnId, { trOutcome: 'on_hold' })`（复用既有更新函数），前端 `renderCompanyAutomationEvents()` 已有的 `on_hold` 徽标无需改动即可展示。
+
+---
+
+### 3.23 services/counterparty-directory-service.js、routes/counterparty-directory-routes.js — 交易对手地址簿
+
+**文件路径**：[src/services/counterparty-directory-service.js](../src/services/counterparty-directory-service.js)、[src/routes/counterparty-directory-routes.js](../src/routes/counterparty-directory-routes.js)
+
+纯本地表 CRUD，不涉及任何 Sumsub API 调用，因此不像 `company-client-service.js` 那样需要 persistence/business-logic 两层拆分，单文件即可（与 `vasp-directory-service.js`/`wallet-address-service.js` 的简单封装风格一致）：
+
+```javascript
+const directoryService = require('./services/counterparty-directory-service');
+directoryService.createEntry({ label?, counterpartyType, counterpartyInfo, walletAddress, currencyCode?, cryptoChain?, vaspInternalId?, fireblocksWorkspaceId?, companyClientId?, env?, notes? })
+directoryService.listEntries({ workspaceId?, companyClientId?, type?, env?, q?, limit? })  // 查询失败返回空数组，前端优雅降级 / returns [] on failure, frontend degrades gracefully
+directoryService.getEntry(id)
+directoryService.updateEntry(id, patch)
+directoryService.deleteEntry(id)
+```
+
+与 F-13 自动捕获写入的 `counterparty-profile-service.js`/`travel_rule_counterparty_profiles` 是两张不同用途的表：后者是分支1全自动提交的合规判断依据（系统自动写入，键为 `applicant_id + counterparty_wallet_address`），前者是人工维护的通讯录（服务表单填写体验，不参与任何自动化合规判断，键为独立自增 `id`，`company_client_id` 只是可选的关联标注）。
+
+**前端联动**（`public/js/travel-rule.js`，新增函数 `onSelectOutboundDirectory()`/`onSelectDirectSubmitDirectory()`/`onSelectDirectSubmitSender()`/`onSelectInboundCheckDirectory()`）：出金 Step1（`o-cpd-select` → 填 `o-to`/`o-cur`/`o-chain`）、Direct-submit（`ds-cpd-select` → 填全部 `ds-cp-*` 受益人字段；`ds-sender-select` → 复用 3.21 节已有的 `/api/company-clients` 接口，填全部 `ds-app-*` 发送方字段，并调用 `GET /api/company-clients/:id/vaults` 一并带出已绑定的钱包地址）、入金检查 Step B（`ic-cpd-select` → 填 `ic-fromwallet`/`ic-cur`/`ic-c-chain`）。已用真实沙盒账号验证：按这套联动逻辑组装出的 Direct-submit 请求可被 Sumsub 正常接受并生成 Travel Rule 记录。
+
+---
+
 ## 4. 后台业务逻辑独立调用指南
 
 `services/` 目录下的每个模块都是**普通 Node.js 模块**，只依赖 `config.js` 和彼此，不依赖 Express、不依赖 `req`/`res`。这意味着任何未来的调用方——CLI 脚本、另一个 Node 服务、消息队列消费者、定时任务——都可以直接 `require()` 这些模块来复用完全相同的业务逻辑，无需经过 HTTP 层，也无需启动本应用的 Express 服务器。
@@ -842,8 +937,6 @@ POST /api/fireblocks/test/inbound
 
 参数与 5.1/5.2 节类似（`fromWallet` / `toWallet` / `amount` / `asset` / `email` / `name` / `env`），触发与真实 Webhook 完全相同的业务逻辑（内部同样调用 `services/fireblocks-transaction-service.js` 的 `handleTransactionCreated`），但跳过签名验证。**入金测试会完整走一遍 After Deposit 流程（查重 → 提交 TR → 冻结 → 通知）**。
 
-**测试用魔法金额**：任意方向的交易，若 `amount` 精确等于 `0.014`，系统会自动交换发送方/接收方钱包并强制按入金处理 —— 这样即使 Fireblocks 侧只方便发起一笔"出金"交易，也能验证完整的入金冻结流程，无需真实构造入金交易。
-
 ### 5.8 查询已批准 Applicant 列表
 
 **用途**：供前端下拉框选择已完成 KYC/KYB 且审核通过的发送方/受益人（数据来自 3.15 节的持久化流程）。
@@ -930,9 +1023,11 @@ public/
 | Step 3 | 启动 WebSDK | 加载 Sumsub WebSDK 组件，用户完成 Travel Rule 信息填写 |
 | Step 4 | 事件日志 | 实时显示每一步操作结果 |
 
-**入金（Inbound）标签页**：手动生成入金 SDK Token（`beneficiaryTxnId` 需从出金方查询结果中获取）。
+**入金（Inbound）标签页**：手动生成入金 SDK Token（`beneficiaryTxnId` 需从出金方查询结果中获取）；新增「🔍 入金检查」卡片（v2.4，对方未提供 `beneficiaryTxnId` 时使用）——Step A 灵活查询是否已有记录，Step B 确认没有后手动创建 `direction=in` 的 Travel Rule 交易。
 
 **查询交易 / Webhook / FB Webhook 标签页**：查询 KYT 交易记录、查看 Sumsub 和 Fireblocks 的 Webhook 事件日志（含冻结🔒/解冻🔓/TR拒绝⛔状态徽标）。
+
+**公司出金自动化标签页（v2.4 新增，对应 F-16）**：三个子面板——① 客户管理（KYB 字段表单 + `POST /api/company-clients` 创建 + 客户列表）；② Vault/Payment 绑定（选客户 + 填 vaultAccountId/address/assetId + `POST /api/company-clients/:id/vaults`）；③ 自动化事件监控（`GET /api/company-clients/automation-events`，可按客户/匹配状态筛选）。三个面板均在 `window.onload` 时预加载一次，也可用各自的"刷新"按钮手动重载。
 
 **URL 参数**：
 

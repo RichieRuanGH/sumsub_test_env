@@ -103,6 +103,8 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   <button onclick="tab('query',this)">🔍 查询交易</button>
   <button onclick="tab('hook',this)">📡 Webhook</button>
   <button onclick="tab('fbhook',this)">🔔 FB Webhook</button>
+  <button onclick="tab('company',this)">🏢 公司出金自动化</button>
+  <button onclick="tab('directory',this)">📇 交易对手地址簿</button>
 </nav>
 
 <main>
@@ -137,7 +139,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
     <div class="row">
       <div class="col" style="flex:2">
-        <label>userId（Sumsub User ID / externalUserId）</label>
+        <label>userId（External User ID / externalUserId，你方系统内的用户 ID）</label>
         <input id="o-uid" value="test_out_001"/>
       </div>
       <div class="col">
@@ -178,7 +180,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
     <div class="row">
       <div class="col" style="flex:2">
-        userId 直接复用上方 Step 0 的 <strong>userId（Sumsub User ID）</strong> 输入框。
+        userId 直接复用上方 Step 0 的 <strong>userId（External User ID）</strong> 输入框。
         <strong>本步骤代码本身不包含任何 Applicant 创建或检查逻辑</strong>，只是把填写的 userId 原样传给 Sumsub SDK Init——
         该 userId 对应的 Applicant 是否存在、是否需要创建，完全交由 Sumsub 自行处理，不受本项目干预。
         若已在 Step 0 中确认过 Applicant，此处会关联其 id 并在结果中只读回显，但这只是可选便利，不是必需前提。
@@ -188,6 +190,12 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div class="col"><label>levelName（Travel Rule SDK Level）</label><select id="o-lvl-select" onchange="onLevelChange('o')"></select></div>
       <div class="col" id="o-lvl-custom-col" style="display:none"><label>自定义 Level</label><input id="o-lvl-custom" placeholder="my-level"/></div>
       <div class="col"><label>ttlInSecs</label><input id="o-ttl" value="3600" type="number"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>从地址簿选择接收方（可选，自动填充下方钱包地址）</label>
+        <select id="o-cpd-select" onchange="onSelectOutboundDirectory()"><option value="">— 从地址簿选择 —</option></select>
+      </div>
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>发送方钱包地址 applicantWalletAddress</label><input id="o-from" placeholder="0x..."/></div>
@@ -300,6 +308,12 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <hr class="div"/>
     <div class="ctitle" style="font-size:.85rem;margin-bottom:10px">📤 发送方 Applicant</div>
     <div class="row">
+      <div class="col" style="flex:2">
+        <label>从本公司客户选择发送方（可选，自动填充下方字段）</label>
+        <select id="ds-sender-select" onchange="onSelectDirectSubmitSender()"><option value="">— 请选择 —</option></select>
+      </div>
+    </div>
+    <div class="row">
       <div class="col" style="flex:2"><label>externalUserId</label><input id="ds-app-uid" placeholder="ds_sender_001"/></div>
       <div class="col" style="flex:2"><label>钱包地址 accountId</label><input id="ds-app-wallet" placeholder="1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"/></div>
     </div>
@@ -312,10 +326,18 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="row" id="ds-app-company-fields" style="display:none">
       <div class="col" style="flex:2"><label>公司全称 fullName</label><input id="ds-app-fullname" placeholder="John Posek Ltd."/></div>
       <div class="col" style="flex:2"><label>公司全称(英文,选填) fullNameEn</label><input id="ds-app-fullname-en" placeholder="John Posek Ltd."/></div>
+      <div class="col"><label>注册号(选填) registrationNumber</label><input id="ds-app-regnum" placeholder="REG-12345"/></div>
+      <div class="col"><label>注册国家(选填,ISO3) address.country</label><input id="ds-app-addrcountry" placeholder="SGP"/></div>
     </div>
 
     <hr class="div"/>
     <div class="ctitle" style="font-size:.85rem;margin-bottom:10px">📥 受益人 Counterparty</div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>从地址簿选择受益人（可选，自动填充下方字段）</label>
+        <select id="ds-cpd-select" onchange="onSelectDirectSubmitDirectory()"><option value="">— 从地址簿选择 —</option></select>
+      </div>
+    </div>
     <div class="row">
       <div class="col" style="flex:2"><label>钱包地址 accountId</label><input id="ds-cp-wallet" placeholder="bc1q080rkmk3kj86pxvf5nkxecdrw6nrx3zzy9xl7q"/></div>
       <div class="col" style="flex:2"><label>对方 VASP ID institutionInfo.internalId（强烈建议填写，可显著提升成功率）</label><input id="ds-cp-vasp" placeholder="645a5a60294c3b043c84594f"/></div>
@@ -329,6 +351,8 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="row" id="ds-cp-company-fields" style="display:none">
       <div class="col" style="flex:2"><label>公司全称 fullName</label><input id="ds-cp-fullname" placeholder="Jack Posek Ltd."/></div>
       <div class="col" style="flex:2"><label>公司全称(英文,选填) fullNameEn</label><input id="ds-cp-fullname-en" placeholder="Jack Posek Ltd."/></div>
+      <div class="col"><label>注册号(选填) registrationNumber</label><input id="ds-cp-regnum" placeholder="REG-67890"/></div>
+      <div class="col"><label>注册国家(选填,ISO3) address.country</label><input id="ds-cp-addrcountry" placeholder="USA"/></div>
     </div>
     <div class="row">
       <div class="col"><label>memo（选填，XRP/Stellar/EOS 等 memo 类网络必填）</label><input id="ds-cp-memo" placeholder="83927461"/></div>
@@ -365,6 +389,33 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       或需要等待/联系对方 VASP 等场景，对应 <code>unconfirmedOwnership</code> / <code>awaitingCounterparty</code> 等状态），
       可点击上方按钮，使用与本表单一致的发送方/受益人/金额信息重新生成 Travel Rule WebSDK Token，并复用下方 WebSDK 界面完成人工验证。
     </div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle"><span class="sn">2.5</span> Travel Rule 状态与合规处理（onHold 后续处理）</div>
+    <div class="info">
+      交易被 Sumsub 标记为 <code>onHold</code> 后，合规人员可在此直接调用 API 审批/拒绝，无需登录 Dashboard
+      （<code>POST /resources/kyt/txns/{txnId}/review/status/completed</code>，<code>reviewAnswer</code> 为
+      <code>GREEN</code>/<code>RED</code>）；若 onHold 原因是需要用户本人完成额外操作（如 unhosted wallet 钱包归属验证），
+      可改为生成一个新的外部 WebSDK 验证链接发给发送方完成。三者均会记录到下方"状态记录历史"（数据库表
+      <code>travel_rule_status_events</code>），与 Sumsub webhook 推送的状态变化共同构成该笔交易的完整处理轨迹。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>Sumsub 交易 ID（kytTxnId）或提交时的 txnId</label>
+        <input id="tr-status-tid" placeholder="留空则自动使用上方最近一次直接提交的 txnId"/>
+      </div>
+      <div class="col"><label>&nbsp;</label><button class="btn g" onclick="queryTrStatusPanel()">🔍 查询状态</button></div>
+    </div>
+    <div class="res" id="tr-status-res"></div>
+    <div class="row" style="margin-top:6px">
+      <button class="btn s" onclick="reviewTrTxn('GREEN')">✅ 同意</button>
+      <button class="btn d" onclick="reviewTrTxn('RED')">❌ 拒绝</button>
+      <button class="btn w" onclick="generateTrWebSdkLink()">🔓 生成 WebSDK</button>
+    </div>
+    <div class="res" id="tr-action-res"></div>
+    <div class="ctitle" style="font-size:.85rem;margin-top:16px">🕘 状态记录历史</div>
+    <div class="tl" id="tr-status-history"><div class="tli"><span class="dot x"></span><span style="color:#9ca3af">先查询状态以加载历史记录...</span></div></div>
   </div>
 
   <div class="card" id="o-sdk-card" style="display:none">
@@ -427,6 +478,68 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   <div class="card">
     <div class="ctitle"><span class="sn">4</span> 事件日志</div>
     <div class="tl" id="i-tl"><div class="tli"><span class="dot x"></span><span style="color:#9ca3af">等待启动...</span></div></div>
+  </div>
+
+  <!-- 入金检查（After Deposit，出金方未主动提供 beneficiaryTxnId 时使用） -->
+  <div class="card">
+    <div class="ctitle">🔍 入金检查（After Deposit，无 beneficiaryTxnId 时使用）</div>
+    <div class="info">
+      收到入金但对方未主动提供 <code>beneficiaryTxnId</code> 时，先查询 Sumsub 是否已有对应的 Travel Rule 记录（避免重复创建）；
+      若确认没有，再手动填写双方交易信息，调用 <code>direction=in</code> 的 Travel Rule API（<code>POST /resources/kyt/txns</code>）主动发起入金数据交换。
+    </div>
+
+    <div class="ctitle" style="font-size:.9rem;margin-top:4px">Step A：查询是否已存在记录</div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>链上交易哈希 paymentTxnId（首选，最可靠）</label><input id="ic-paytx" placeholder="0xabc123...（有则其余字段可省略）"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>受益方（我方）钱包</label><input id="ic-benewallet" placeholder="0xOurWallet..."/></div>
+      <div class="col" style="flex:2"><label>发送方钱包</label><input id="ic-cpwallet" placeholder="0xSenderWallet..."/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>币种 currencyCode</label><input id="ic-currency" placeholder="USDT"/></div>
+      <div class="col"><label>链 cryptoChain</label><input id="ic-chain" placeholder="ETH"/></div>
+      <div class="col"><label>金额区间 最小</label><input id="ic-amtmin" type="number" placeholder="100"/></div>
+      <div class="col"><label>金额区间 最大</label><input id="ic-amtmax" type="number" placeholder="500"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>交易时间起 txnDateFrom（UTC）</label><input id="ic-datefrom" placeholder="2025-10-07 00:00:00+0000"/></div>
+      <div class="col"><label>交易时间止 txnDateTo（UTC）</label><input id="ic-dateto" placeholder="2025-10-07 23:59:59+0000"/></div>
+    </div>
+    <div class="info" style="margin-bottom:0">💡 不确定的字段建议留空，避免过严的过滤条件导致漏查；已知字段越多，结果越精确。</div>
+    <hr class="div"/>
+    <div class="row">
+      <button class="btn s" onclick="queryInboundCheck()">🔍 查询是否已存在</button>
+    </div>
+    <div class="res" id="ic-query-res"></div>
+    <div id="ic-query-list" style="margin-top:10px"></div>
+
+    <hr class="div"/>
+    <div class="ctitle" style="font-size:.9rem">Step B：确认没有记录后，手动创建（direction=in）</div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>从地址簿选择发送方（可选，自动填充下方 fromWallet）</label>
+        <select id="ic-cpd-select" onchange="onSelectInboundCheckDirectory()"><option value="">— 从地址簿选择 —</option></select>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>userId（受益方 externalUserId）</label><input id="ic-uid" placeholder="test_in_001"/></div>
+      <div class="col" style="flex:2"><label>受益方姓名/公司名（可选）</label><input id="ic-uname" placeholder="张三 / Test Ltd."/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>我方（受益方）钱包 toWallet</label><input id="ic-towallet" placeholder="0xOurWallet..."/></div>
+      <div class="col" style="flex:2"><label>发送方钱包 fromWallet</label><input id="ic-fromwallet" placeholder="0xSenderWallet..."/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>金额 amount</label><input id="ic-amount" type="number" placeholder="10"/></div>
+      <div class="col"><label>币种 currencyCode</label><input id="ic-cur" placeholder="ETH"/></div>
+      <div class="col"><label>链 cryptoChain（选填）</label><input id="ic-c-chain" placeholder="ETH"/></div>
+      <div class="col"><label>链上交易哈希（选填）</label><input id="ic-c-paytx" placeholder="0xabc123..."/></div>
+    </div>
+    <div class="row">
+      <button class="btn p" onclick="createInboundCheck()">🚀 调用 direction=in Travel Rule API</button>
+    </div>
+    <div class="res" id="ic-create-res"></div>
   </div>
 </div>
 
@@ -545,6 +658,127 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
   </div>
 
+  <!-- Workspace 管理 -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>🗝️ Fireblocks Workspace 管理</span>
+      <button class="btn p" onclick="refreshFbWorkspaces()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="info">
+      Webhook payload 顶层的 <code>workspaceId</code> 字段决定冻结/解冻时使用哪个 workspace 的 API Key + 私钥。
+      在此手动添加每个 workspace 的凭证；未添加的 workspace 收到的 webhook 会在下方以红色提示列出。
+      上传的私钥统一保存为 <code>auth/fireblocks_secret_&lt;workspaceId&gt;.key</code>，文件名与 Workspace ID 一一对应，可在下方列表核对。
+    </div>
+
+    <div id="fb-ws-alert"></div>
+
+    <div id="fb-ws-list" style="margin-bottom:14px">
+      <div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">加载中...</div>
+    </div>
+
+    <div class="row">
+      <div class="col"><label>Workspace ID</label><input id="fb-ws-id" placeholder="如 d50eaaa8-bc4c-524d-a547-416fdd0cf4a4（webhook payload.workspaceId）"/></div>
+      <div class="col"><label>备注名（可选）</label><input id="fb-ws-label" placeholder="如 Second Workspace"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>API Key</label><input id="fb-ws-apikey" placeholder="Fireblocks Console → Settings → API Keys"/></div>
+      <div class="col"><label>私钥文件（.key / .pem）</label><input id="fb-ws-secretfile" type="file" accept=".key,.pem,.txt"/></div>
+    </div>
+    <div class="row">
+      <button class="btn s" onclick="addFbWorkspace()">➕ 添加 Workspace</button>
+    </div>
+    <div class="res" id="fb-ws-res"></div>
+  </div>
+
+  <!-- Vault 地址缓存（钱包归属权判断依据） -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>🏦 Vault 地址缓存（钱包归属权判断依据）</span>
+      <button class="btn p" onclick="loadFbVaultAddresses()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="info">
+      入金预检（对手方 VASP 主动发起的 Travel Rule 请求）到达时，需要判断目标钱包是否属于我方，
+      Fireblocks 没有反查接口，只能靠这份本地缓存判断。请先按 Workspace 同步一次，命中缓存的地址会自动确认归属；
+      未命中的会在下方「入金预检队列」里标记为待人工复核。
+    </div>
+    <div class="row">
+      <div class="col"><label>Workspace</label><select id="fb-vault-ws"><option value="">默认单 Workspace 凭证</option></select></div>
+      <div class="col" style="display:flex;align-items:flex-end">
+        <button class="btn s" onclick="syncFbVaultAddresses()" style="width:100%">🔄 同步该 Workspace 的地址</button>
+      </div>
+    </div>
+    <div class="res" id="fb-vault-sync-res"></div>
+    <div id="fb-vault-list" style="margin-top:10px">
+      <div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击右上角「刷新」加载已缓存地址</div>
+    </div>
+  </div>
+
+  <!-- 白名单地址缓存（External/Internal Wallet 地址解析依据，与上方 Vault 地址缓存互补） -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📇 白名单地址缓存（External/Internal Wallet 地址解析依据）</span>
+      <button class="btn p" onclick="loadFbWhitelistAddresses()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="info">
+      跨 Workspace/跨组织转账，或转给已加入 Fireblocks 白名单的 External Wallet / Internal Wallet（而非直接填写地址）时，
+      webhook payload 的 <code>source</code>/<code>destination</code> 只带 <code>{ type, id, name, subType }</code>，
+      没有原始链上地址——出金/入金自动化匹配（公司客户 Vault 绑定、受益人档案等）都需要真实地址才能命中。
+      收到这类交易时会先尝试实时调用 Fireblocks API 按 id 反查地址，查询失败（未配置该 Workspace 凭证、
+      或目标属于我们无权限访问的对方 Workspace）时才回退到这份本地缓存，因此请先按 Workspace 同步一次。
+    </div>
+    <div class="row">
+      <div class="col"><label>Workspace</label><select id="fb-whitelist-ws"><option value="">默认单 Workspace 凭证</option></select></div>
+      <div class="col" style="display:flex;align-items:flex-end">
+        <button class="btn s" onclick="syncFbWhitelistAddresses()" style="width:100%">🔄 同步该 Workspace 的白名单地址</button>
+      </div>
+    </div>
+    <div class="res" id="fb-whitelist-sync-res"></div>
+    <div id="fb-whitelist-list" style="margin-top:10px">
+      <div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击右上角「刷新」加载已缓存地址</div>
+    </div>
+  </div>
+
+  <!-- 入金预检队列（对手方 VASP 主动发起的 Incoming Transfer Request） -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>🛡️ 入金预检队列（对手方发起）</span>
+      <button class="btn p" onclick="loadFbIncomingRequests()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="info">
+      对手方 VASP 通过 Sumsub 网络在链上转账前主动发起的 Travel Rule 预检请求（<code>applicantKytTxnCreated</code>，
+      非本系统自主提交产生）。「待人工复核」的行说明目标钱包未命中本方 Vault 地址缓存，需要人工判断是否属于我方后再确认/拒绝归属权。
+    </div>
+    <div id="fb-incoming-list">
+      <div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「刷新」加载预检队列</div>
+    </div>
+  </div>
+
+  <!-- 手工查询 / 冻结 / 解冻 -->
+  <div class="card">
+    <div class="ctitle">🔒 手工查询 / 冻结 / 解冻交易（按 Fireblocks 交易 ID）</div>
+    <div class="info">
+      入金交易在 After Deposit 流程中命中 TR 会被<strong>自动冻结</strong>，并在 Sumsub 审核通过（<code>applicantKytTxnApproved</code>）后<strong>自动解冻</strong>；
+      若 TR 被拒绝（<code>applicantKytTxnRejected</code>），交易会保持冻结状态，需要人工复核决定是否放行——此处即用于这类人工介入场景，
+      也可用于对任意 Fireblocks 交易 ID 手工冻结/解冻/查询当前状态。与自动联动逻辑相互独立，不依赖下方事件列表中的记录。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>Fireblocks 交易 ID（txId）</label>
+        <input id="fb-manual-txid" placeholder="如 a1b2c3d4-...（可从下方事件列表的 txnId 复制）"/>
+      </div>
+      <div class="col">
+        <label>Workspace（可选）</label>
+        <select id="fb-manual-ws"><option value="">自动（按事件记录 / 默认凭证）</option></select>
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn g" onclick="fbManualQuery()">🔍 查询状态</button>
+      <button class="btn s" onclick="fbManualFreeze()">🔒 冻结</button>
+      <button class="btn p" onclick="fbManualUnfreeze()">🔓 解冻</button>
+    </div>
+    <div class="res" id="fb-manual-res"></div>
+  </div>
+
   <!-- 实时事件列表 -->
   <div class="card">
     <div class="ctitle" style="justify-content:space-between">
@@ -557,6 +791,49 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
     <div id="fb-events">
       <div style="color:#9ca3af;font-size:13px;padding:20px;text-align:center">尚无事件，请在下方触发交易或等待真实 Webhook 推送...</div>
+    </div>
+  </div>
+
+  <!-- 交易记录查询（数据库持久化，跨重启） -->
+  <div class="card">
+    <div class="ctitle">🗄️ 交易记录查询（数据库，跨重启持久化）</div>
+    <div class="info">
+      与上方「实时事件」不同：上方是内存里的最近 20 条（重启即丢失），这里查的是写入 PostgreSQL 的完整历史记录，
+      覆盖出金/入金、Travel Rule 状态、冻结/解冻状态。
+    </div>
+    <div class="row">
+      <div class="col">
+        <label>方向</label>
+        <select id="fbq-direction"><option value="">全部</option><option value="in">入金</option><option value="out">出金</option></select>
+      </div>
+      <div class="col">
+        <label>冻结状态</label>
+        <select id="fbq-frozen"><option value="">全部</option><option value="true">仅已冻结</option><option value="false">仅未冻结</option></select>
+      </div>
+      <div class="col">
+        <label>Workspace</label>
+        <select id="fbq-workspace"><option value="">全部</option></select>
+      </div>
+      <div class="col">
+        <label>Env</label>
+        <select id="fbq-env"><option value="">全部</option><option value="sandbox">sandbox</option><option value="production">production</option></select>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>搜索（txnId / 钱包地址 / 邮箱）</label>
+        <input id="fbq-q" placeholder="模糊匹配"/>
+      </div>
+      <div class="col">
+        <label>返回条数</label>
+        <input id="fbq-limit" value="50"/>
+      </div>
+      <div class="col" style="display:flex;align-items:flex-end">
+        <button class="btn s" onclick="queryFbTransactions()" style="width:100%">🔍 查询</button>
+      </div>
+    </div>
+    <div id="fbq-results">
+      <div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「查询」加载历史交易记录</div>
     </div>
   </div>
 
@@ -610,6 +887,228 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <button class="btn s" onclick="sendMockTxn('in')">🚀 发送模拟入金事件</button>
     </div>
     <div class="res" id="fb-res-in"></div>
+  </div>
+
+</div>
+
+<!-- ══ 公司出金自动化（场景1：本公司客户 → 外公司客户） ══════ -->
+<div id="p-company" class="panel">
+  <div class="info">
+    <strong>📖 出金 Travel Rule 自动化 · 场景1（本公司客户 → 外公司客户）</strong>
+    本公司的企业客户（KYB 身份 + Fireblocks Vault 归属关系）提前在此手动登记；Fireblocks 出金交易到达时，
+    系统按 Workspace + Vault Account / 地址自动识别发送方，命中已知受益人档案则全自动提交 Travel Rule，
+    未命中则生成 WebSDK 链接发到该客户配置的邮箱由人工补全；未登记的交易完全不受影响，回退到原有流程。
+  </div>
+
+  <!-- 客户管理 -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>🏢 本公司客户管理</span>
+      <button class="btn p" onclick="loadCompanyClients()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="info">
+      填写下方 KYB 字段并提交后，系统会调用 Sumsub 创建企业类型 Applicant 并记录返回的 applicantId。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>externalUserId（本系统内唯一标识）</label><input id="cc-uid" placeholder="company_client_001"/></div>
+      <div class="col" style="flex:2"><label>Fireblocks Workspace ID</label><input id="cc-ws" placeholder="webhook payload.workspaceId"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>公司名称 fullName</label><input id="cc-fullname" placeholder="John Posek Ltd."/></div>
+      <div class="col" style="flex:2"><label>公司英文名 fullNameEn（留空同 fullName）</label><input id="cc-fullname-en" placeholder="John Posek Ltd."/></div>
+      <div class="col"><label>注册国家 address.country（ISO3）</label><input id="cc-country" placeholder="FRA"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>CEO 名 firstName</label><input id="cc-ceo-fname" placeholder="John"/></div>
+      <div class="col"><label>CEO 姓 lastName</label><input id="cc-ceo-lname" placeholder="Posek"/></div>
+      <div class="col"><label>CEO 居住国 residenceCountry（ISO3）</label><input id="cc-residence" placeholder="FRA"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>CEO 名(英文,选填) firstNameEn</label><input id="cc-ceo-fname-en" placeholder="John"/></div>
+      <div class="col"><label>CEO 姓(英文,选填) lastNameEn</label><input id="cc-ceo-lname-en" placeholder="Posek"/></div>
+      <div class="col"><label>CEO 生日 dob</label><input id="cc-ceo-dob" type="date" placeholder="YYYY-MM-DD"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>合规提醒邮箱 notifyEmail（步骤5，逐客户独立配置）</label><input id="cc-email" type="email" placeholder="compliance@example.com"/></div>
+      <div class="col"><label>环境 env</label><select id="cc-env"><option value="sandbox">sandbox</option><option value="production">production</option></select></div>
+    </div>
+    <div class="row">
+      <button class="btn s" onclick="createCompanyClient()">➕ 创建客户 + 建 Sumsub Applicant</button>
+    </div>
+    <div class="res" id="cc-res"></div>
+
+    <hr class="div"/>
+    <div id="cc-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">加载中...</div></div>
+  </div>
+
+  <!-- 生成 WebSDK 链接（Permalink） -->
+  <div class="card">
+    <div class="ctitle">🔗 生成 WebSDK 链接（Permalink）</div>
+    <div class="info">
+      不嵌入 SDK，直接生成一个可分享的验证链接发给客户，客户点击后进入验证流程
+      （<a href="https://docs.sumsub.com/reference/create-permalink-via-api" target="_blank" rel="noopener">官方文档</a>）。
+      对应 <code>POST /resources/sdkIntegrations/levels/-/websdkLink</code>。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>选择客户（决定 userId = externalUserId）</label><select id="wl-client"><option value="">— 请选择 —</option></select></div>
+      <div class="col" style="flex:2"><label>levelName</label><input id="wl-level" placeholder="basic-kyc-level"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>有效时长 ttlInSecs（默认 24 小时）</label><input id="wl-ttl" type="number" value="86400"/></div>
+      <div class="col" style="display:flex;align-items:flex-end">
+        <button class="btn s" onclick="generateCompanyClientWebsdkLink()" style="width:100%">🚀 生成链接</button>
+      </div>
+    </div>
+    <div class="res" id="wl-res"></div>
+  </div>
+
+  <!-- Vault / Payment 绑定 -->
+  <div class="card">
+    <div class="ctitle">🔗 Vault / Payment 绑定（步骤3：手动添加 payment）</div>
+    <div class="info">
+      支持 Sumsub Add Payment Method 全部 5 种类型（<a href="https://docs.sumsub.com/reference/add-payment-method" target="_blank" rel="noopener">官方文档</a>）。
+      cryptoWallet 类型还会把 Vault Account ID / 地址绑定到本地登记表，用于出金 webhook 到达时按 Workspace+Vault 反查客户；
+      填写「账户标识」后会调用 Sumsub <code>POST /resources/applicants/{id}/payments</code> 把该支付方式关联到客户的 Applicant。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>选择客户</label><select id="cv-client" onchange="loadCompanyClientVaults(this.value)"><option value="">— 请选择 —</option></select></div>
+      <div class="col">
+        <label>支付方式类型</label>
+        <select id="cv-type" onchange="onCvTypeChange()">
+          <option value="cryptoWallet">🪙 cryptoWallet（加密钱包）</option>
+          <option value="bankCard">💳 bankCard（银行卡）</option>
+          <option value="bankAccount">🏦 bankAccount（银行账户）</option>
+          <option value="eWallet">📱 eWallet（电子钱包）</option>
+          <option value="other">📎 other（其他）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row" id="cv-crypto-fields">
+      <div class="col"><label>Vault Account ID（Fireblocks，可选）</label><input id="cv-vault" placeholder="12"/></div>
+      <div class="col"><label>币种 currencyCode</label><input id="cv-currency" placeholder="USDT"/></div>
+      <div class="col"><label>链 cryptoChain</label><input id="cv-chain" placeholder="XRP"/></div>
+    </div>
+    <div class="row" id="cv-fullname-field" style="display:none">
+      <div class="col" style="flex:2"><label>持有人姓名 fullName</label><input id="cv-fullname" placeholder="John Doe"/></div>
+    </div>
+    <div class="row" id="cv-validuntil-field" style="display:none">
+      <div class="col"><label>有效期 validUntil</label><input id="cv-validuntil" type="date" placeholder="2030-12-01"/></div>
+    </div>
+    <div class="row" id="cv-subtype-field" style="display:none">
+      <div class="col"><label>子类型 subType（eWallet 如 PayPal；other 实测同样必填，官方文档示例未列出）</label><input id="cv-subtype" placeholder="PayPal"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label id="cv-address-label">账户标识 accountIdentifier（钱包地址，cryptoWallet 可选留空仅做 Vault 绑定）</label>
+        <input id="cv-address" placeholder="0x... / 12345678*4321 / DE75512108001245126199"/>
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn s" onclick="addCompanyClientVault()">➕ 绑定 / 添加 Payment</button>
+    </div>
+    <div class="res" id="cv-res"></div>
+    <div id="cv-list" style="margin-top:10px"></div>
+  </div>
+
+  <!-- 自动化事件监控 -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📊 自动化事件监控</span>
+      <button class="btn p" onclick="loadCompanyAutomationEvents()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="info">
+      每一笔命中已登记客户的出金交易都会在此留痕：全自动提交成功、回退 WebSDK 待补全、KYB 未通过暂缓、或出错。
+    </div>
+    <div class="row">
+      <div class="col"><label>按客户筛选</label><select id="ce-client"><option value="">全部</option></select></div>
+      <div class="col">
+        <label>按匹配状态筛选</label>
+        <select id="ce-status">
+          <option value="">全部</option>
+          <option value="matched_auto_submitted">matched_auto_submitted</option>
+          <option value="matched_websdk_fallback">matched_websdk_fallback</option>
+          <option value="matched_kyb_pending">matched_kyb_pending</option>
+          <option value="error">error</option>
+        </select>
+      </div>
+      <div class="col" style="display:flex;align-items:flex-end">
+        <button class="btn s" onclick="loadCompanyAutomationEvents()" style="width:100%">🔍 筛选</button>
+      </div>
+    </div>
+    <div id="ce-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「刷新」加载监控事件</div></div>
+  </div>
+
+</div>
+
+<!-- ══ 交易对手地址簿 ══════════════════════════════════ -->
+<div id="p-directory" class="panel">
+  <div class="info">
+    <strong>📖 交易对手地址簿</strong>
+    手动维护常用交易对手的身份信息、钱包地址、所属 Fireblocks Workspace、关联本公司客户，
+    录入后即可在「出金 Step1」「Direct-submit 直接提交」「入金检查」等手动表单里从下拉框一键选择自动填充，无需每次重新输入。
+  </div>
+
+  <div class="card">
+    <div class="ctitle">➕ 录入对手方</div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>别名 label（可选，用于下拉框展示，留空则用姓名/公司名）</label><input id="cpd-label" placeholder="如：ACME 常用出金对手"/></div>
+      <div class="col">
+        <label>类型</label>
+        <div style="display:flex;gap:16px;align-items:center;height:35px">
+          <label style="text-transform:none;font-weight:500;font-size:13px;letter-spacing:0"><input type="radio" name="cpd-type" value="individual" checked onchange="onCpdTypeChange()"/> 🧑 Individual</label>
+          <label style="text-transform:none;font-weight:500;font-size:13px;letter-spacing:0"><input type="radio" name="cpd-type" value="company" onchange="onCpdTypeChange()"/> 🏢 Company</label>
+        </div>
+      </div>
+    </div>
+    <div class="row" id="cpd-individual-fields">
+      <div class="col"><label>名 firstName</label><input id="cpd-fname" placeholder="Jack"/></div>
+      <div class="col"><label>姓 lastName</label><input id="cpd-lname" placeholder="Posek"/></div>
+      <div class="col"><label>名(英文,选填)</label><input id="cpd-fname-en" placeholder="Jack"/></div>
+      <div class="col"><label>姓(英文,选填)</label><input id="cpd-lname-en" placeholder="Posek"/></div>
+    </div>
+    <div class="row" id="cpd-company-fields" style="display:none">
+      <div class="col" style="flex:2"><label>公司全称 fullName</label><input id="cpd-fullname" placeholder="Jack Posek Ltd."/></div>
+      <div class="col" style="flex:2"><label>公司全称(英文,选填)</label><input id="cpd-fullname-en" placeholder="Jack Posek Ltd."/></div>
+    </div>
+    <div class="row" id="cpd-ceo-fields" style="display:none">
+      <div class="col"><label>CEO 名 firstName（选填）</label><input id="cpd-ceo-fname" placeholder="Jack"/></div>
+      <div class="col"><label>CEO 姓 lastName（选填）</label><input id="cpd-ceo-lname" placeholder="Posek"/></div>
+      <div class="col"><label>CEO 名(英文,选填)</label><input id="cpd-ceo-fname-en" placeholder="Jack"/></div>
+      <div class="col"><label>CEO 姓(英文,选填)</label><input id="cpd-ceo-lname-en" placeholder="Posek"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>钱包地址 walletAddress</label><input id="cpd-wallet" placeholder="0x... / bc1q..."/></div>
+      <div class="col"><label>对方 VASP ID internalId（选填）</label><input id="cpd-vasp" placeholder="645a5a60294c3b043c84594f"/></div>
+    </div>
+    <div class="row">
+      <div class="col"><label>币种 currencyCode（选填）</label><input id="cpd-currency" placeholder="ETH"/></div>
+      <div class="col"><label>链 cryptoChain（选填）</label><input id="cpd-chain" placeholder="ETH"/></div>
+      <div class="col"><label>所属 Fireblocks Workspace（选填）</label><input id="cpd-ws" placeholder="webhook payload.workspaceId"/></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>关联本公司客户（选填）</label><select id="cpd-client"><option value="">— 不关联 —</option></select></div>
+      <div class="col"><label>环境 env</label><select id="cpd-env"><option value="sandbox">sandbox</option><option value="production">production</option></select></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>备注 notes（选填）</label><input id="cpd-notes" placeholder=""/></div>
+    </div>
+    <div class="row">
+      <button class="btn s" onclick="createCounterpartyDirectoryEntry()">➕ 保存</button>
+    </div>
+    <div class="res" id="cpd-res"></div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📋 已录入的对手方</span>
+      <button class="btn p" onclick="loadCounterpartyDirectory()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>搜索（姓名/公司名/钱包地址）</label><input id="cpd-search" placeholder="输入后点查询" onkeydown="if(event.key==='Enter')loadCounterpartyDirectory()"/></div>
+      <div class="col" style="display:flex;align-items:flex-end"><button class="btn s" onclick="loadCounterpartyDirectory()" style="width:100%">🔍 查询</button></div>
+    </div>
+    <div id="cpd-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「刷新」加载已录入的对手方</div></div>
   </div>
 
 </div>

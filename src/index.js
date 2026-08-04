@@ -4,6 +4,8 @@ const morgan  = require('morgan');
 const axios   = require('axios');
 const config  = require('./config');
 const { sumsubGet, sumsubPost } = require('./services/sumsub-client');
+const freezeStore = require('./services/freeze-store');
+const inboundFreezePersist = require('./services/inbound-freeze-persistence-service');
 
 const app  = express();
 const PORT = config.app.port;
@@ -23,12 +25,18 @@ app.use(morgan('dev'));
 
 // ── 路由 ─────────────────────────────────────────────────
 // Routes
-const fireblocksRouter = require('./routes/fireblocks-routes');
-const trRouter         = require('./routes/tr-routes');
-const walletRouter     = require('./routes/wallet-routes');
+const fireblocksRouter    = require('./routes/fireblocks-routes');
+const trRouter            = require('./routes/tr-routes');
+const walletRouter        = require('./routes/wallet-routes');
+const companyClientRouter = require('./routes/company-client-routes');
+const counterpartyDirectoryRouter = require('./routes/counterparty-directory-routes');
+const balanceOpsRouter     = require('./routes/balance-ops-routes');
 app.use('/api/fireblocks', fireblocksRouter);
 app.use('/api/tr', trRouter);
 app.use('/api/wallet', walletRouter);
+app.use('/api/company-clients', companyClientRouter);
+app.use('/api/counterparties', counterpartyDirectoryRouter);
+app.use('/api/balance-ops', balanceOpsRouter);
 
 // ── 健康检查 ──────────────────────────────────────────────
 // Health check
@@ -122,7 +130,34 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: err.message });
 });
 
-app.listen(PORT, () => {
-  console.log(`✅ Server: http://localhost:${PORT}`);
-  console.log(`🔑 Token: ${!!config.sumsub.appToken} | Secret: ${!!config.sumsub.secretKey}`);
-});
+// 启动前先把仍处于冻结状态的入金记录从数据库重新加载回 freeze-store.js 的内存 Map，
+// 使冻结映射能跨重启存活——放在 app.listen 之前 await，避免 rehydrate 完成前就开始接收
+// webhook 请求导致刚重启这一小段时间内收到的审核结果 webhook 因内存暂时是空的而查不到
+// 对应记录（见 inbound-freeze-persistence-service.js 头部注释）。
+// Reload still-frozen inbound records from the database back into freeze-store.js's in-memory Map
+// before starting the server, letting the freeze mapping survive a restart — awaited before
+// app.listen so the server doesn't start accepting webhook requests before rehydration finishes
+// (otherwise a review-outcome webhook arriving in that brief window right after restart could fail
+// to find its record because the in-memory map is still empty; see the header comment in
+// inbound-freeze-persistence-service.js).
+async function rehydrateFreezeStore() {
+  const rows = await inboundFreezePersist.listActive();
+  for (const row of rows) {
+    const entry = {
+      fbTxnId: row.fb_txn_id, direction: row.direction, frozenAt: row.frozen_at,
+      frozen: true, workspaceId: row.workspace_id || null,
+    };
+    if (row.kyt_txn_id)   freezeStore.set(row.kyt_txn_id, entry);
+    if (row.applicant_id) freezeStore.set(`app:${row.applicant_id}`, entry);
+  }
+  if (rows.length) console.log(`[Startup] 已从数据库重新加载 ${rows.length} 条活跃冻结记录`);
+}
+
+rehydrateFreezeStore()
+  .catch((e) => console.warn('[Startup] 重新加载冻结记录失败，继续启动:', e.message))
+  .finally(() => {
+    app.listen(PORT, () => {
+      console.log(`✅ Server: http://localhost:${PORT}`);
+      console.log(`🔑 Token: ${!!config.sumsub.appToken} | Secret: ${!!config.sumsub.secretKey}`);
+    });
+  });

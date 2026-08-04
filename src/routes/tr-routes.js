@@ -20,9 +20,14 @@ const freezeCoordinator  = require('../services/freeze-coordinator-service');
 const applicantPersist   = require('../services/applicant-persistence-service');
 const trHashSync          = require('../services/tr-hash-sync-service');
 const counterpartyCapture = require('../services/counterparty-profile-capture-service');
+const incomingTransfer    = require('../services/incoming-transfer-service');
 const vaspDirectory       = require('../services/vasp-directory-service');
 const directSubmission    = require('../services/direct-submission-service');
 const trEventLog          = require('../services/tr-event-log');
+const trStatusEvents      = require('../services/tr-status-event-service');
+const companyClientService = require('../services/company-client-service');
+const companyOutboundService = require('../services/company-outbound-service');
+const unhostedWalletService = require('../services/unhosted-wallet-service');
 const { verifySumsubSignature } = require('../webhooks/sumsub-signature');
 
 const router = express.Router();
@@ -215,10 +220,12 @@ router.post('/direct-submit', wrap(async req => {
     applicantExternalUserId, applicantType,
     applicantFirstName, applicantLastName, applicantFirstNameEn, applicantLastNameEn,
     applicantFullName, applicantFullNameEn, applicantWallet,
+    applicantRegistrationNumber, applicantAddressCountry,
     counterpartyType,
     counterpartyFirstName, counterpartyLastName, counterpartyFirstNameEn, counterpartyLastNameEn,
     counterpartyFullName, counterpartyFullNameEn, counterpartyWallet, counterpartyMemo,
     counterpartyVaspInternalId, counterpartyPaymentMethodType,
+    counterpartyRegistrationNumber, counterpartyAddressCountry,
     amount, currencyCode, cryptoChain, contractAddress,
   } = req.body;
 
@@ -229,6 +236,7 @@ router.post('/direct-submit', wrap(async req => {
     firstNameEn: applicantFirstNameEn, lastNameEn: applicantLastNameEn,
     fullName: applicantFullName, fullNameEn: applicantFullNameEn,
     accountId: applicantWallet,
+    registrationNumber: applicantRegistrationNumber, addressCountry: applicantAddressCountry,
   };
   const counterparty = {
     type: counterpartyType || 'individual',
@@ -237,6 +245,7 @@ router.post('/direct-submit', wrap(async req => {
     fullName: counterpartyFullName, fullNameEn: counterpartyFullNameEn,
     accountId: counterpartyWallet, memo: counterpartyMemo,
     vaspInternalId: counterpartyVaspInternalId, paymentMethodType: counterpartyPaymentMethodType,
+    registrationNumber: counterpartyRegistrationNumber, addressCountry: counterpartyAddressCountry,
   };
 
   if (!applicant.externalUserId) throw new Error('applicantExternalUserId is required');
@@ -314,6 +323,54 @@ router.get('/txns', wrap(async req => {
   return sumsubGet(path, env);
 }));
 
+// GET /api/tr/txns/query-inbound — 灵活查询入金 Travel Rule 交易（供「入金检查」面板人工核对使用）
+// GET /api/tr/txns/query-inbound — flexible inbound Travel Rule transaction lookup (used by the "inbound check" panel for manual review)
+// 对应官方文档 Find specific TR transactions 的两步查询法：paymentTxnId 可用时单独判定，
+// 否则按调用方实际提供的其余字段（钱包/币种/链/金额范围/日期范围）任意组合查询，未提供的字段直接省略，
+// 不强制要求任何字段齐全——与 findInboundTxn（自动化查重，故意收紧要求）是两个不同用途的函数，见 travel-rule.service.js 注释
+// Corresponds to the official Find specific TR transactions doc's two-step approach: paymentTxnId
+// alone when available, otherwise any combination of whatever the caller actually supplies
+// (wallets/currency/chain/amount range/date range) — unsupplied fields are simply omitted, no field
+// is required. Distinct in purpose from findInboundTxn (automated dedup, deliberately strict), see
+// the comment in travel-rule.service.js
+// query: paymentTxnId? beneficiaryWallet? counterpartyWallet? currencyCode? cryptoChain? amountMin? amountMax? txnDateFrom? txnDateTo? limit? env?
+router.get('/txns/query-inbound', wrap(async req => {
+  const {
+    paymentTxnId, beneficiaryWallet, counterpartyWallet,
+    currencyCode, cryptoChain, amountMin, amountMax,
+    txnDateFrom, txnDateTo, limit, env,
+  } = req.query;
+  const items = await trService.queryInboundTxns({
+    paymentTxnId, beneficiaryWallet, counterpartyWallet, currencyCode, cryptoChain,
+    amountMin: amountMin !== undefined ? parseFloat(amountMin) : undefined,
+    amountMax: amountMax !== undefined ? parseFloat(amountMax) : undefined,
+    txnDateFrom, txnDateTo, limit,
+  }, env);
+  return { items };
+}));
+
+// POST /api/tr/txns/inbound — 手动创建入金 Travel Rule 交易（"After Deposit" 直接 API 方式，direction=in）
+// POST /api/tr/txns/inbound — manually create an inbound Travel Rule transaction (the "After Deposit" direct API approach, direction=in)
+// 供「入金检查」面板在 query-inbound 查无结果时使用：手动填双方交易信息后调用，
+// 对应 trService.createInboundTravelRule()，POST /resources/kyt/txns
+// Used by the "inbound check" panel when query-inbound finds nothing: manually fill in both
+// parties' transaction info and call this. Maps to trService.createInboundTravelRule(), POST /resources/kyt/txns
+router.post('/txns/inbound', wrap(async req => {
+  const { userId, userName, toWallet, fromWallet, amount, currencyCode, cryptoChain, paymentTxnId, env } = req.body;
+  if (!userId)    throw new Error('userId (受益方 externalUserId) is required');
+  if (!toWallet)  throw new Error('toWallet (我方/受益方钱包) is required');
+  if (!fromWallet) throw new Error('fromWallet (发送方钱包) is required');
+  if (!amount)     throw new Error('amount is required');
+  if (!currencyCode) throw new Error('currencyCode is required');
+
+  const txnInfo = {
+    txnId: paymentTxnId || `manual_in_${Date.now()}`,
+    userId, userName, toWallet, fromWallet,
+    amount: parseFloat(amount), currencyCode, cryptoChain,
+  };
+  return trService.createInboundTravelRule(txnInfo, env);
+}));
+
 // {txnId} 既可以是 Sumsub 自己的内部交易 ID（kytTxnId，如 6a5c01b43a09e3fe4c151a08），
 // 也可以是提交交易时使用的外部 txnId（如 direct_1784414643678，即交易记录 data.txnId 字段的值）——
 // 后者需要先解析成 kytTxnId 再查询 Sumsub，因为 Sumsub 的查询接口只认自己签发的 ID，
@@ -374,13 +431,117 @@ router.get('/txns/:txnId/status', wrap(async req => {
   const detail = await sumsubGet(`/resources/kyt/txns/${encodeURIComponent(kytTxnId)}`, req.query.env);
   const txn = detail?.list?.items?.[0] || detail;
   if (!txn?.id) throw new Error('Transaction not found');
-  return {
+  const result = {
     id: txn.id,
     reviewStatus: txn.review?.reviewStatus ?? null,
     reviewAnswer: txn.review?.reviewResult?.reviewAnswer ?? null,
     score: txn.score ?? null,
     txnInactive: txn.txnInactive ?? null,
   };
+  await trStatusEvents.record({
+    kytTxnId: txn.id, txnId: req.params.txnId, env: req.query.env,
+    eventType: 'status_query', reviewStatus: result.reviewStatus, reviewAnswer: result.reviewAnswer,
+    rawPayload: result,
+  });
+  return result;
+}));
+
+// POST /api/tr/txns/:txnId/approve — 人工审批通过一笔 onHold 的 Travel Rule 交易（reviewAnswer=GREEN）
+// POST /api/tr/txns/:txnId/approve — manually approves an onHold Travel Rule transaction (reviewAnswer=GREEN)
+// 对应 Sumsub 官方文档 Approve and reject transaction，合规人员可跳过 Dashboard 直接处理
+// Maps to Sumsub's official Approve and reject transaction doc — lets compliance staff act without the Dashboard
+// https://docs.sumsub.com/reference/approve-and-reject-transaction
+router.post('/txns/:txnId/approve', wrap(async req => {
+  const env = req.query.env || req.body?.env;
+  const kytTxnId = await resolveTxnId(req.params.txnId, env);
+  const result = await trService.reviewKytTransaction(kytTxnId, 'GREEN', env);
+  await trStatusEvents.record({
+    kytTxnId, txnId: req.params.txnId, env,
+    eventType: 'approve', reviewAnswer: 'GREEN', rawPayload: result,
+  });
+  return result;
+}));
+
+// POST /api/tr/txns/:txnId/reject — 人工拒绝一笔 onHold 的 Travel Rule 交易（reviewAnswer=RED）
+// POST /api/tr/txns/:txnId/reject — manually rejects an onHold Travel Rule transaction (reviewAnswer=RED)
+router.post('/txns/:txnId/reject', wrap(async req => {
+  const env = req.query.env || req.body?.env;
+  const kytTxnId = await resolveTxnId(req.params.txnId, env);
+  const result = await trService.reviewKytTransaction(kytTxnId, 'RED', env);
+  await trStatusEvents.record({
+    kytTxnId, txnId: req.params.txnId, env,
+    eventType: 'reject', reviewAnswer: 'RED', rawPayload: result,
+  });
+  return result;
+}));
+
+// POST /api/tr/txns/:txnId/websdk-link — 为 onHold 交易生成外部 WebSDK 验证链接（降级方案）
+// POST /api/tr/txns/:txnId/websdk-link — generates an external WebSDK verification link for an onHold transaction (the downgrade fallback)
+// 对应知识库"方式二"：优先按 Unhosted Wallet 验证流程读取交易详情里的
+// scoringResult.applicantActions[0].applicantActionId → 查 Action 详情取其 review.levelName
+// （与 unhosted-wallet-service.js 的自动化路径一致）；查不到 action（例如 onHold 原因并非需要
+// 用户操作，或该字段本身不存在）时，退回通用 Permalink 方式（generateSdkPermalink），
+// levelName 使用调用方指定值或项目默认 Travel Rule level。
+// Maps to knowledge-base "Method 2": prefers reading
+// scoringResult.applicantActions[0].applicantActionId from the transaction detail (per the
+// Unhosted Wallet verification flow) → fetches the Action detail for its review.levelName (same
+// path as unhosted-wallet-service.js's automated flow); when no action is found (e.g. the onHold
+// reason doesn't require user action, or the field is simply absent), falls back to the generic
+// Permalink approach (generateSdkPermalink), using the caller-supplied levelName or the project's
+// default Travel Rule level.
+router.post('/txns/:txnId/websdk-link', wrap(async req => {
+  const env = req.query.env || req.body?.env;
+  const kytTxnId = await resolveTxnId(req.params.txnId, env);
+  const detail = await trService.getKytTransaction(kytTxnId, env);
+  const externalUserId = detail?.externalUserId || detail?.applicantId;
+  if (!externalUserId) throw new Error('无法从交易详情解析 externalUserId，无法生成 WebSDK 链接');
+
+  // applicantActionId/externalActionId 均来自同一笔交易详情的 scoringResult.applicantActions[0]——
+  // 前者用于查 Action 详情拿 review.levelName，后者是官方文档要求随生成链接请求一并传入的字段，
+  // 用来把生成的链接与这笔交易已存在的待处理 action 关联起来（而不是凭 levelName+userId 另起一个
+  // 不相关的验证会话）；两者必须来自同一个 action 对象，不能只取其一
+  // applicantActionId/externalActionId both come from the same transaction detail's
+  // scoringResult.applicantActions[0] — the former is used to fetch the Action detail for its
+  // review.levelName, the latter is the field the official docs require alongside the link-generation
+  // request, tying the generated link back to this transaction's existing pending action (rather than
+  // starting an unrelated new verification session keyed only on levelName+userId); both must come
+  // from the same action object, not just one or the other
+  const applicantAction   = detail?.scoringResult?.applicantActions?.[0];
+  const applicantActionId = applicantAction?.applicantActionId;
+  const externalActionId  = applicantAction?.externalActionId;
+  let levelName;
+  let viaAction = false;
+  if (applicantActionId) {
+    try {
+      const action = await trService.getApplicantAction(applicantActionId, env);
+      if (action?.review?.levelName) { levelName = action.review.levelName; viaAction = true; }
+    } catch (e) {
+      console.warn('[TR Route] 获取 applicantAction 详情失败，回退通用 Permalink 方式:', e?.response?.data || e.message);
+    }
+  }
+  levelName = levelName || req.body?.levelName || trLevelName;
+
+  const linkData = viaAction
+    ? await trService.generateWebSDKLink({ levelName, externalUserId, externalActionId, ttlInSecs: req.body?.ttlInSecs }, env)
+    : await trService.generateSdkPermalink({ levelName, userId: externalUserId, ttlInSecs: req.body?.ttlInSecs }, env);
+
+  await trStatusEvents.record({
+    kytTxnId, txnId: req.params.txnId, env,
+    eventType: 'websdk_link', rawPayload: { ...linkData, levelName, externalUserId, externalActionId, viaAction },
+  });
+  return { ...linkData, levelName, externalUserId, externalActionId };
+}));
+
+// GET /api/tr/txns/:txnId/status-history — 查询本地记录的状态事件历史（webhook/查询/审批/拒绝/WebSDK链接生成）
+// GET /api/tr/txns/:txnId/status-history — queries the locally recorded status-event history (webhook/query/approve/reject/WebSDK link generation)
+router.get('/txns/:txnId/status-history', wrap(async req => {
+  const env = req.query.env;
+  const kytTxnId = await resolveTxnId(req.params.txnId, env);
+  const items = await trStatusEvents.listByTxn({
+    kytTxnId, txnId: req.params.txnId,
+    limit: req.query.limit ? parseInt(req.query.limit) : 50,
+  });
+  return { items };
 }));
 
 // POST /api/tr/txns/:txnId/cancel — 手动取消 Travel Rule 交易
@@ -445,9 +606,44 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
 
     // TR 状态变更 → 驱动 Fireblocks 冻结/解冻
     // TR status change → drives Fireblocks freeze/unfreeze
+    // Webhook payload 本身不带环境标识（sandbox/production 共用同一接收地址，见文件顶部签名校验的注释）；
+    // 已有的自主提交场景都是靠"发起时登记的 env"复用（见 tr-hash-sync-service.js / counterparty-profile-capture-service.js），
+    // 但对手方主动发起的预检请求我方从未发起过、没有登记可复用，只能退回默认环境，与项目里其它
+    // 无法判断环境来源的场景（如 fireblocks-routes.js 的真实 webhook 处理）保持一致的兜底策略。
+    // The webhook payload itself carries no environment marker (sandbox/production share one
+    // receiving endpoint, see the signature-verification comment atop this file); existing
+    // self-initiated scenarios reuse the "env recorded when we initiated the action" (see
+    // tr-hash-sync-service.js / counterparty-profile-capture-service.js), but for a
+    // counterparty-initiated precheck we never initiated anything and have nothing to reuse, so it
+    // falls back to the default environment — consistent with the same fallback strategy used
+    // elsewhere in this project when the environment can't otherwise be determined (e.g. the real
+    // webhook handler in fireblocks-routes.js).
+    const envName = config.sumsub.defaultEnv;
+
     const trType = payload.type || '';
+
+    // 所有带 kytTxnId 的 TR 相关 webhook 都落一条状态记录（无论具体走哪个分支处理），
+    // 供 GET /api/tr/txns/:txnId/status-history 汇总展示，与下方的具体业务处理并列、互不影响
+    // Every TR-related webhook carrying a kytTxnId gets a status-event row (regardless of which
+    // branch below handles it), feeding GET /api/tr/txns/:txnId/status-history; runs alongside the
+    // specific business handling below without affecting it
+    if (payload.kytTxnId) {
+      await trStatusEvents.record({
+        kytTxnId: payload.kytTxnId, env: envName,
+        eventType: 'webhook', webhookType: trType, reviewStatus: trType,
+        reviewAnswer: trType === 'applicantKytTxnApproved' ? 'GREEN'
+                     : trType === 'applicantKytTxnRejected' ? 'RED' : null,
+        rawPayload: payload,
+      });
+    }
+
     if (trType === 'applicantKytTxnApproved' || trType === 'applicantKytTxnRejected') {
       await freezeCoordinator.handleTrStatusChange(payload);
+      await incomingTransfer.handleApprovalOutcome(payload);
+      // 出金自动化场景1的结果通知（步骤5）——按 kytTxnId 命中该场景登记的事件才处理，未命中忽略
+      // Outbound automation scenario 1's outcome notification (step 5) — only processed when kytTxnId
+      // matches an event registered by this scenario, ignored otherwise
+      await companyOutboundService.handleKytOutcome(payload);
       if (trType === 'applicantKytTxnApproved') {
         // 出金分支2（WebSDK）审核通过 → 拉取完整 KYT 记录，捕获受益人身份 + 对方 VASP，
         // Outbound Branch 2 (WebSDK) approved → fetch the full KYT record, capture the beneficiary identity + counterparty VASP,
@@ -455,6 +651,23 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         // and write it to the database so the next transaction with the same (applicant, counterparty wallet) hits the new Branch 1 (fully automated)
         await counterpartyCapture.handleApplicantKytTxnApprovedWebhook(payload);
       }
+    } else if (trType === 'applicantKytOnHold') {
+      // 交易被挂起，需人工审核（入金预检 Step 4 交叉核对结果之一）——保持冻结，标记待人工处理
+      // Transaction put on hold, needs manual review (one possible outcome of the inbound precheck's
+      // Step 4 cross-validation) — stays frozen, marked pending manual handling
+      await freezeCoordinator.handleTrStatusChange(payload);
+      await incomingTransfer.handleOnHold(payload);
+      // 出金 Unhosted Wallet 挂起——按 kytTxnId 命中"我方出金交易因 Unhosted Wallet 被挂起"才处理
+      // （内部先取交易详情判断，未命中直接返回），与上面两个 on-hold 处理并列执行、互不干扰
+      // Outbound Unhosted Wallet hold — only processed when the kytTxnId matches "our outbound
+      // transaction put on hold due to an Unhosted Wallet" (fetches the transaction detail
+      // internally first to decide, returns immediately on no match), running alongside the two
+      // on-hold handlers above without interfering
+      await unhostedWalletService.handleOnHold(payload, envName);
+    } else if (trType === 'applicantKytTxnDataChanged') {
+      // 交易数据发生变更 —— 仅刷新预检记录快照，不触发状态跳转
+      // Transaction data changed — only refreshes the precheck record snapshot, no state transition
+      await incomingTransfer.handleDataChanged(payload, envName);
     } else if (trType === 'applicantKytTxnAwaitingUser') {
       console.log(`[TR Webhook] TR 等待对方 VASP 响应 (kytTxnId=${payload.kytTxnId})，交易保持冻结`);
     } else if (trType === 'applicantCreated') {
@@ -465,6 +678,12 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       // Applicant 审核结果 → 登记表 PostgreSQL 持久化流程的第二个条件（仅 GREEN 才写入）
       // Applicant review result → the second condition of the registration-table PostgreSQL persistence flow (only written when GREEN)
       await applicantPersist.handleApplicantReviewedWebhook(payload);
+      // 出金自动化场景1：命中本场景登记的公司客户才更新 kyb_status，未命中忽略，与上面的
+      // applicantPersist 处理并列执行、互不干扰
+      // Outbound automation scenario 1: only updates kyb_status when it matches a company client
+      // registered in this scenario, ignored otherwise — runs alongside the applicantPersist handling
+      // above without interfering with it
+      await companyClientService.handleApplicantReviewedWebhook(payload);
     } else if (trType === 'applicantKytTxnCreated') {
       // 出金分支2（WebSDK）场景下，Sumsub KYT 记录此时才真正生成 → 补全链上哈希回传所需的 kytTxnId，
       // In the outbound Branch 2 (WebSDK) scenario, the Sumsub KYT record is only actually generated at this point → fill in the kytTxnId needed for the on-chain hash callback,
@@ -472,6 +691,13 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       // and also fill in the kytTxnId needed for beneficiary profile capture (both run in parallel, independent of each other)
       await trHashSync.handleApplicantKytTxnCreatedWebhook(payload);
       await counterpartyCapture.handleApplicantKytTxnCreatedWebhook(payload);
+      // 若以上两个都判定"非本系统自主提交" → 视为对手方主动发起的入金预检请求，
+      // 走 Step 2-3（取详情 + 钱包归属权确认）并登记预检记录（内部会自行判断是否需要介入）
+      // If both of the above determine "not one of our own self-initiated submissions" → treat as a
+      // counterparty-VASP-initiated inbound precheck request, run Steps 2-3 (fetch details + wallet
+      // ownership confirmation) and register the precheck record (internally self-guards whether it
+      // needs to intervene at all)
+      await incomingTransfer.handleApplicantKytTxnCreated(payload, envName);
     }
   } catch (e) {
     console.error('[TR Webhook] 异常:', e.message);

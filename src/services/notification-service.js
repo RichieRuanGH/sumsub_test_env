@@ -26,4 +26,6 @@ const { service: notificationModule } = NotificationModule.forRoot({
 module.exports = {
   sendOutboundManualEmail: (...args) => notificationModule.sendOutboundManualEmail(...args),
   sendTransactionEmail: (...args) => notificationModule.sendTransactionEmail(...args),
+  sendAutomationOutcomeEmail: (...args) => notificationModule.sendAutomationOutcomeEmail(...args),
+  sendWalletVerificationEmail: (...args) => notificationModule.sendWalletVerificationEmail(...args),
 };

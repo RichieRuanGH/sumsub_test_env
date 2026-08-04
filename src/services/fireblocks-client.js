@@ -18,23 +18,54 @@ const { FireblocksAuthModule } = require('../../modules');
 
 // lazy-load config + service to avoid circular require and to only fail
 // once credentials are actually needed (matches previous behavior)
-let _service;
-function service() {
-  if (_service) return _service;
+//
+// 多 workspace 支持：按 workspaceId 缓存独立的 FireblocksAuthService 实例，
+// 每个实例持有各自的 apiKey/私钥，互不影响。workspaceId 缺省或未在配置表中
+// 找到匹配项时，回退到 config.fireblocks 顶层的默认凭证（向后兼容单 workspace 部署）。
+// Multi-workspace support: caches a separate FireblocksAuthService instance per workspaceId,
+// each holding its own apiKey/private key. When workspaceId is omitted or has no match in the
+// config table, falls back to the top-level default credentials in config.fireblocks
+// (backward-compatible with single-workspace deployments).
+const _services = new Map();
+
+/** 解析给定 workspaceId 对应的凭证配置（未命中时回退默认凭证） */
+/** Resolves the credential config for a given workspaceId (falls back to default credentials on miss) */
+function resolveCreds(workspaceId) {
   const cfg = require('../config').fireblocks;
-  _service = FireblocksAuthModule.forRoot({
-    apiKey: cfg.apiKey,
-    privateKeyPath: cfg.secretKeyPath,
-    apiUrl: cfg.apiUrl,
-  }).service;
-  return _service;
+  if (workspaceId && cfg.workspaces?.[workspaceId]) {
+    return cfg.workspaces[workspaceId];
+  }
+  if (workspaceId) {
+    console.warn(`[FB API] workspaceId=${workspaceId} 未在 fireblocks-workspaces.json 中配置，回退到默认凭证`);
+  }
+  return { apiKey: cfg.apiKey, secretKeyPath: cfg.secretKeyPath, apiUrl: cfg.apiUrl };
 }
 
-/** 是否已配置 Fireblocks API 凭证 */
-/** Whether Fireblocks API credentials are configured */
-function isConfigured() {
+function service(workspaceId) {
+  const creds = resolveCreds(workspaceId);
+  const cacheKey = creds.apiKey || 'default';
+  if (_services.has(cacheKey)) return _services.get(cacheKey);
+  const instance = FireblocksAuthModule.forRoot({
+    apiKey: creds.apiKey,
+    privateKeyPath: creds.secretKeyPath,
+    apiUrl: creds.apiUrl,
+  }).service;
+  _services.set(cacheKey, instance);
+  return instance;
+}
+
+/** 是否已配置 Fireblocks API 凭证（可选按 workspaceId 检查） */
+/** Whether usable Fireblocks API credentials are configured (optionally checked per workspaceId) */
+function isConfigured(workspaceId) {
+  const creds = resolveCreds(workspaceId);
+  return !!(creds.apiKey && creds.secretKeyPath && fs.existsSync(creds.secretKeyPath));
+}
+
+/** 给定 workspaceId 是否在 fireblocks-workspaces.json 中登记过（不含默认凭证兜底判断） */
+/** Whether the given workspaceId is registered in fireblocks-workspaces.json (does not consider the default-credential fallback) */
+function isKnownWorkspace(workspaceId) {
   const cfg = require('../config').fireblocks;
-  return !!(cfg.apiKey && cfg.secretKeyPath && fs.existsSync(cfg.secretKeyPath));
+  return !!(workspaceId && cfg.workspaces?.[workspaceId]);
 }
 
 /**
@@ -42,10 +73,10 @@ function isConfigured() {
  * Freezes a Fireblocks transaction (blocks the fund transfer)
  * POST /v1/transactions/{txId}/freeze
  */
-async function freezeTransaction(txId) {
+async function freezeTransaction(txId, workspaceId) {
   const path = `/v1/transactions/${encodeURIComponent(txId)}/freeze`;
-  const data = await service().post(path);
-  console.log(`[FB API] 冻结交易 ${txId}:`, JSON.stringify(data));
+  const data = await service(workspaceId).post(path);
+  console.log(`[FB API] 冻结交易 ${txId} (workspace=${workspaceId || 'default'}):`, JSON.stringify(data));
   return data;
 }
 
@@ -54,11 +85,21 @@ async function freezeTransaction(txId) {
  * Unfreezes a Fireblocks transaction (restores the fund transfer)
  * POST /v1/transactions/{txId}/unfreeze
  */
-async function unfreezeTransaction(txId) {
+async function unfreezeTransaction(txId, workspaceId) {
   const path = `/v1/transactions/${encodeURIComponent(txId)}/unfreeze`;
-  const data = await service().post(path);
-  console.log(`[FB API] 解冻交易 ${txId}:`, JSON.stringify(data));
+  const data = await service(workspaceId).post(path);
+  console.log(`[FB API] 解冻交易 ${txId} (workspace=${workspaceId || 'default'}):`, JSON.stringify(data));
   return data;
+}
+
+/**
+ * 查询 Fireblocks 交易详情（含当前状态，用于冻结/解冻操作前确认交易状态）
+ * Queries Fireblocks transaction details (including current status, to confirm state before freeze/unfreeze)
+ * GET /v1/transactions/{txId}
+ */
+async function getTransaction(txId, workspaceId) {
+  const path = `/v1/transactions/${encodeURIComponent(txId)}`;
+  return service(workspaceId).get(path);
 }
 
 /**
@@ -74,9 +115,9 @@ async function unfreezeTransaction(txId) {
  * @returns {Promise<string|null>} 钱包地址字符串，失败返回 null
  * @returns {Promise<string|null>} Wallet address string, or null on failure
  */
-async function getVaultAddress(vaultAccountId, assetId) {
+async function getVaultAddress(vaultAccountId, assetId, workspaceId) {
   const path = `/v1/vault/accounts/${encodeURIComponent(vaultAccountId)}/${encodeURIComponent(assetId)}/addresses`;
-  const data = await service().get(path);
+  const data = await service(workspaceId).get(path);
   // Fireblocks API 返回直接数组 [{address, type, ...}]，非 {addresses:[...]}
   // Fireblocks API returns a direct array [{address, type, ...}], not {addresses:[...]}
   const addrs = Array.isArray(data) ? data : (data?.addresses || []);
@@ -90,12 +131,112 @@ async function getVaultAddress(vaultAccountId, assetId) {
   return addr;
 }
 
+/**
+ * 枚举 Vault 账户列表（分页），用于同步本方钱包地址缓存（钱包归属权判断的依据）
+ * Enumerates Vault accounts (paginated), used to sync the local wallet-address cache
+ * (the basis for wallet-ownership determination)
+ * GET /v1/vault/accounts_paged
+ */
+async function listVaultAccounts(workspaceId) {
+  const accounts = [];
+  let after;
+  for (;;) {
+    const qs = after ? `?limit=100&after=${encodeURIComponent(after)}` : '?limit=100';
+    const page = await service(workspaceId).get(`/v1/vault/accounts_paged${qs}`);
+    const items = page?.accounts || [];
+    accounts.push(...items);
+    after = page?.paging?.after;
+    if (!after || !items.length) break;
+  }
+  return accounts;
+}
+
+/**
+ * 查询白名单外部钱包（External Wallet）指定资产的地址。跨 Workspace/跨组织转账、或转给
+ * 已加入地址簿的第三方钱包时，Fireblocks webhook 的 destination/source 只带
+ * { type: 'EXTERNAL_WALLET', id, name }，没有原始链上地址，需要用这个接口按 id+assetId 反查。
+ * Queries the address for a given asset on a whitelisted External Wallet. For cross-workspace/
+ * cross-organization transfers, or transfers to a third-party wallet already in the address book,
+ * the Fireblocks webhook's destination/source only carries { type: 'EXTERNAL_WALLET', id, name } —
+ * no raw on-chain address — so this endpoint resolves it by id+assetId.
+ * GET /v1/external_wallets/{walletId}/{assetId}
+ * @returns {Promise<string|null>}
+ */
+async function getExternalWalletAsset(walletId, assetId, workspaceId) {
+  const path = `/v1/external_wallets/${encodeURIComponent(walletId)}/${encodeURIComponent(assetId)}`;
+  const data = await service(workspaceId).get(path);
+  console.log(`[FB API] externalWallet=${walletId} asset=${assetId} → ${data?.address || '(无地址)'}`);
+  return data?.address || null;
+}
+
+/**
+ * 查询白名单内部钱包（Internal Wallet，常见于把另一个 Fireblocks Workspace/组织的 Vault
+ * 登记为"内部钱包"以实现跨 Workspace 转账）指定资产的地址，同上没有原始地址时用于按 id+assetId 反查。
+ * Queries the address for a given asset on a whitelisted Internal Wallet (commonly used when
+ * another Fireblocks Workspace's/organization's Vault is registered as an "internal wallet" to
+ * enable cross-workspace transfers); same as above, resolves by id+assetId when no raw address is present.
+ * GET /v1/internal_wallets/{walletId}/{assetId}
+ * @returns {Promise<string|null>}
+ */
+async function getInternalWalletAsset(walletId, assetId, workspaceId) {
+  const path = `/v1/internal_wallets/${encodeURIComponent(walletId)}/${encodeURIComponent(assetId)}`;
+  const data = await service(workspaceId).get(path);
+  console.log(`[FB API] internalWallet=${walletId} asset=${assetId} → ${data?.address || '(无地址)'}`);
+  return data?.address || null;
+}
+
+/**
+ * 枚举所有白名单外部钱包（含各自资产列表，每项资产自带 address/tag），用于同步本地
+ * 白名单地址缓存（fireblocks-whitelist-address-service.js）
+ * Enumerates all whitelisted External Wallets (including each one's asset list, each asset
+ * carrying its own address/tag), used to sync the local whitelist-address cache
+ * (fireblocks-whitelist-address-service.js)
+ * GET /v1/external_wallets
+ */
+async function listExternalWallets(workspaceId) {
+  const data = await service(workspaceId).get('/v1/external_wallets');
+  return Array.isArray(data) ? data : (data?.wallets || []);
+}
+
+/**
+ * 枚举所有白名单内部钱包（含各自资产列表），同上
+ * Enumerates all whitelisted Internal Wallets (including each one's asset list), same as above
+ * GET /v1/internal_wallets
+ */
+async function listInternalWallets(workspaceId) {
+  const data = await service(workspaceId).get('/v1/internal_wallets');
+  return Array.isArray(data) ? data : (data?.wallets || []);
+}
+
+/**
+ * 创建一笔出金交易（Vault Account → 目标地址），供上下分「出金」流程调用。
+ * Creates an outbound transaction (Vault Account -> destination address), used by the top-up/
+ * withdraw feature's "withdraw" flow.
+ * POST /v1/transactions
+ */
+async function createTransaction({ workspaceId, assetId, sourceVaultAccountId, destinationAddress, amount, note }) {
+  const body = {
+    assetId,
+    source: { type: 'VAULT_ACCOUNT', id: String(sourceVaultAccountId) },
+    destination: { type: 'ONE_TIME_ADDRESS', oneTimeAddress: { address: destinationAddress } },
+    amount: String(amount),
+    note: note || undefined,
+  };
+  const data = await service(workspaceId).post('/v1/transactions', JSON.stringify(body));
+  console.log(`[FB API] 创建交易 vault=${sourceVaultAccountId} asset=${assetId} amount=${amount} → ${destinationAddress} (workspace=${workspaceId || 'default'}): id=${data?.id}`);
+  return data;
+}
+
 // 供其他 app 层 service（freeze-coordinator-service.js 等）复用同一个 FireblocksAuthService 实例。
 // 调用前请先用 isConfigured() 判断,未配置凭证时构造会抛出异常。
 // Lets other app-level services reuse this same FireblocksAuthService instance. Callers should
 // check isConfigured() first — construction throws if credentials aren't configured.
-function getService() {
-  return service();
+function getService(workspaceId) {
+  return service(workspaceId);
 }
 
-module.exports = { isConfigured, getVaultAddress, freezeTransaction, unfreezeTransaction, getService };
+module.exports = {
+  isConfigured, isKnownWorkspace, getVaultAddress, listVaultAccounts, getTransaction,
+  freezeTransaction, unfreezeTransaction, createTransaction, getService,
+  getExternalWalletAsset, getInternalWalletAsset, listExternalWallets, listInternalWallets,
+};

@@ -36,6 +36,15 @@ function buildIdentity(side) {
   if (identity.type === 'company') {
     if (side.fullName)   identity.fullName   = side.fullName;
     if (side.fullNameEn) identity.fullNameEn = side.fullNameEn;
+    // registrationNumber/address.country 均为选填，与项目其余"公司"身份字段
+    // （见 company-client-service.js 的 nameType/address.country/ceo 约定）保持同名一致，
+    // 补全公司场景下 FATF Travel Rule 常见的注册信息，非 Sumsub 强制要求字段
+    // Both registrationNumber and address.country are optional; kept consistent in naming with
+    // this project's other "company" identity fields (see company-client-service.js's
+    // nameType/address.country/ceo convention). Fills in the registration info commonly expected
+    // for company-side FATF Travel Rule data — not fields Sumsub strictly requires
+    if (side.registrationNumber) identity.registrationNumber = side.registrationNumber;
+    if (side.addressCountry)     identity.address = { country: side.addressCountry };
   } else {
     if (side.firstName)   identity.firstName   = side.firstName;
     if (side.lastName)    identity.lastName    = side.lastName;

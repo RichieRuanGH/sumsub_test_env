@@ -133,7 +133,6 @@ Sumsub 完成合规核查，推送 Webhook：
 #### 场景 D：手动触发测试
 
 - 开发人员可通过 `/api/fireblocks/test/outbound` 和 `/api/fireblocks/test/inbound` 接口模拟 Webhook 事件，不依赖真实 Fireblocks 交易
-- 特殊测试金额 `0.014`：无论原始方向如何，检测到该金额时自动交换收发钱包并按入金处理，用于在不发起真实入金交易的情况下快速验证冻结流程
 
 ---
 
@@ -161,7 +160,6 @@ Sumsub 完成合规核查，推送 Webhook：
   2. 调用 Fireblocks REST API 查询 Vault 地址（需配置 `FIREBLOCKS_API_KEY`）
   3. `data.source.walletId` / `data.destination.walletId`（兜底）
 - 用户邮箱提取：`customerRefId` 含 `@` 时作为邮箱，否则使用 `DEFAULT_NOTIFY_EMAIL`
-- **测试专用**：金额精确等于 `0.014` 且原始方向非入金时，自动交换收发钱包并强制按入金处理，便于无需真实入金交易即可测试冻结流程
 
 #### F-03：出金 Travel Rule 双分支处理
 
@@ -298,6 +296,44 @@ Sumsub 完成合规核查，推送 Webhook：
 - `POST /api/tr/vasps/refresh`：分页拉取 Sumsub 全量 VASP 列表并刷新本地缓存
 - `GET /api/tr/vasps`：按名称模糊查询本地缓存
 - **非核心依赖**：F-13 自动捕获的对方 VASP `internalId` 直接来自已完成的 KYT 记录，不依赖这张缓存表
+
+#### F-16：出金 Travel Rule 自动化 · 场景1（本公司客户 → 外公司客户，v2.4 新增）
+
+四个规划中的出金自动化场景的第一个：本公司的企业客户身份（KYB）与 Fireblocks Vault 归属关系提前手动登记，
+Fireblocks 出金 webhook 到达时按 Workspace + Vault Account / 地址自动识别发送方，尽量全自动完成 Travel Rule
+提交，不依赖 F-02 的动态 `customerRefId` 推导。命中登记客户后本场景全权接管这笔交易，未命中则完全不受影响，
+回退到 F-03 现有的通用分支1/2 流程。
+
+- **客户登记**：`POST /api/company-clients` 手动录入 KYB 字段（`type=company`/`nameType`/`fullName`/`fullNameEn`/`address.country`/`ceo`/`residenceCountry`），调用 Sumsub 创建企业 Applicant 并记录 `applicantId`
+- **Vault/Payment 绑定**：`POST /api/company-clients/:id/vaults` 把客户在 Fireblocks 的 Vault Account / 地址绑定到本地登记表，并调用 Sumsub `POST /resources/applicants/{id}/payments`（复用 F-14 的 `linkWalletToApplicant`）关联到该客户的 Applicant
+- **自动匹配与提交**：出金 webhook 到达时，按 `(workspaceId, vaultAccountId)` 优先、`(workspaceId, address)` 兜底匹配已登记客户；命中且 KYB 已通过审核时：
+  - 已有受益人档案（F-13）→ 直接调用 Sumsub existing-applicant API 全自动提交，跳过 SDK
+  - 无受益人档案 → 复用 F-03 分支2 的 WebSDK 兜底逻辑，链接发到该客户的 `notify_email`
+  - KYB 尚未通过审核 → 暂缓提交，登记为 `matched_kyb_pending`，不冻结不报错，等待下次交易重试
+- **结果通知**：Sumsub 回传 `applicantKytTxnApproved`/`applicantKytTxnRejected` 后，按该客户的 `notify_email`（逐客户独立配置，不复用全局 `DEFAULT_NOTIFY_EMAIL`）发送结果通知邮件
+- **监控面板**：`travel-rule.html` 新增「🏢 公司出金自动化」Tab，含客户管理、Vault/Payment 绑定、自动化事件监控（`travel_rule_automation_events` 表，`scenario` 字段为后续三个场景预留）三个子面板
+
+#### F-17：出金 Unhosted Wallet 钱包所有权验证（v2.4 新增）
+
+出金 Travel Rule 提交后，Sumsub 自动执行 VASP Attribution；未识别到对手方 VASP 时判定为 Unhosted Wallet，交易转入 `applicantKytOnHold`，需生成外部 WebSDK 验证链接发给发送方证明其对收款钱包的所有权（[官方流程](https://docs.sumsub.com/docs/unhosted-wallet-verification)）。已用真实沙盒账号验证全流程（`docs/INTEGRATION_GUIDE.md` 3.22 节记录了完整请求/响应示例）。
+
+- **检测**：收到 `applicantKytOnHold` 后取 `GET /resources/kyt/txns/{id}/one`，按 `direction=out` 且 `typedTags` 含 "Unhosted Wallet"（或 `counterparty.paymentMethod.type === 'unhostedWallet'`）判定是否属于本场景，其余 on-hold 原因（如 F-04 入金预检交叉核对）由既有处理器并列处理，互不干扰
+- **生成验证链接**：取 `scoringResult.applicantActions[].applicantActionId` → `GET /resources/applicantActions/{actionId}/one` 拿到 `review.levelName` → `POST /resources/sdkIntegrations/levels/{levelName}/websdkLink` 生成外部链接；action 已 `reviewStatus=completed`（同一钱包此前已验证过，Sumsub 会缓存结果）时跳过，不重复发送
+- **收件人解析**：复用已有持久化查询而非新建表——优先查 F-16 的 `travel_rule_automation_events`（公司出金自动化场景）取 `notify_email`，查不到则回退查 `travel_rule_fireblocks_transactions`（F-02 通用分支1/2 场景，按 `tr_txn_id` 反查 `user_email`）
+- **顺带修复**：为使上一条回退查询生效，修复了通用分支1（`direct_submit`）返回值缺失顶层 `trTxnId` 导致落库时 `tr_txn_id` 恒为空的问题；并在分支2 `applicantKytTxnCreated` 回调里补上此前遗漏的 `tr_txn_id` 回填
+- **结果闭环**：验证通过/拒绝仍以 `applicantKytTxnApproved`/`applicantKytTxnRejected` 收尾，复用 F-16 已有的 `handleKytOutcome`（结果通知邮件）与 `freeze-coordinator-service.js`，未新增结果处理逻辑；命中 F-16 场景时额外把 `tr_outcome` 推进为 `on_hold`，监控面板已有的徽标无需改动即可展示
+
+#### F-18：交易对手地址簿（v2.4 新增）
+
+手动维护常用交易对手的身份信息、钱包地址、所属 Fireblocks Workspace、关联本公司客户，供出/入金各手动表单下拉选择、自动填充，避免每次重复手动录入。与 F-13 自动捕获写入的 `travel_rule_counterparty_profiles`（分支1全自动提交的合规判断依据）是两张不同用途的表：本表面向人工维护，服务表单填写体验，不参与任何自动化合规判断。
+
+- **数据表**：`travel_rule_counterparty_directory`（独立 SQL 文件 `docker/init_counterparty_directory.sql`，`company_client_id` 外键关联 F-16 的 `travel_rule_company_clients`）
+- **管理面板**：`travel-rule.html` 新增「📇 交易对手地址簿」Tab，含录入表单（类型/身份信息/钱包地址/币种/链/VASP ID/所属 Workspace/关联本公司客户/备注）+ 列表查询/删除
+- **表单联动**（核心价值所在）：
+  - 出金 Step1：新增"从地址簿选择接收方"下拉，自动填充 `counterpartyWalletAddress`（及币种/链）
+  - Direct-submit 直接提交：新增两个下拉——"从本公司客户选择发送方"（复用 F-16 已有的 `/api/company-clients` 接口，自动填充 Applicant 全部字段 + 关联的 Vault 钱包地址）、"从地址簿选择受益人"（自动填充 Counterparty 全部字段，含 VASP internalId），均会联动更新场景类型（`ds-scenario`）
+  - 入金检查 Step B：新增"从地址簿选择发送方"下拉，自动填充 `fromWallet`
+- 已用真实沙盒账号验证：从地址簿/本公司客户选取数据拼装的 Direct-submit 请求可被 Sumsub 正常接受并生成 Travel Rule 记录
 
 ---
 
@@ -442,6 +478,16 @@ Sumsub 完成合规核查，推送 Webhook：
 
 以上三张新表均遵循同一条"fail-open"约定：数据库未配置（`DATABASE_URL` 为空）或查询/写入失败时，一律静默降级（返回空结果/跳过写入），绝不阻塞 Sumsub/Fireblocks Webhook 主流程或影响交易本身的合规提交结果。
 
+**travel_rule_company_clients / travel_rule_company_client_vaults / travel_rule_automation_events 三张表**（v2.4 新增，对应 F-16，独立 SQL 文件 `docker/init_company_outbound.sql`，不与主 `init.sql` 混合）
+
+| 表 | 关键字段 | 说明 |
+|------|------|------|
+| `travel_rule_company_clients` | `external_user_id`（唯一）、`fireblocks_workspace_id`、`sumsub_applicant_id`、`company_info` JSONB、`notify_email`、`kyb_status`（`pending`\|`approved`\|`rejected`）、`status`（`draft`\|`applicant_created`\|`active`\|`disabled`）、`env` | 本公司客户登记表 |
+| `travel_rule_company_client_vaults` | `company_client_id` FK、`fireblocks_vault_account_id`、`address`、`asset_id` | 客户 ↔ Fireblocks Vault/地址绑定，一个客户可绑定多条 |
+| `travel_rule_automation_events` | `scenario`（本次固定 `company_out_company`，为后续场景预留）、`fb_txn_id`、`company_client_id` FK、`match_status`、`tr_txn_id`、`tr_outcome`、`email_sent`/`email_to` | 自动化流程监控日志，新监控面板的唯一数据源 |
+
+同样遵循"fail-open"约定：`fireblocks-transaction-service.js` 主流程侧的读取（客户匹配）失败一律静默降级为"未匹配"，回退现有分支1/2；管理侧的增删改（`company-client-routes.js`）失败则正常返回 5xx，由前端管理面板展示错误。
+
 ### 6.2 内存数据结构
 
 **fbWebhookStore**（最近 20 条 Fireblocks 事件，`src/services/fb-event-log.js`）
@@ -541,6 +587,8 @@ value: { externalUserId, type, info, levelName, env, createdConfirmed: bool, app
 | GET | `/api/tr/applicants` | **（v2.3 新增）** 查询已批准 Applicant 列表（对应 F-11 KYC 持久化） | `routes/tr-routes.js` |
 | POST | `/api/tr/vasps/refresh` | **（v2.3 新增）** 刷新本地 VASP 目录缓存（对应 F-15） | `routes/tr-routes.js` |
 | GET | `/api/tr/vasps` | **（v2.3 新增）** 按名称模糊查询本地缓存的 VASP 列表 | `routes/tr-routes.js` |
+| GET | `/api/tr/txns/query-inbound` | **（v2.4 新增）** 灵活查询入金 Travel Rule 交易（供「入金检查」面板人工核对，任意组合 paymentTxnId/钱包/币种/链/金额区间/日期区间过滤条件） | `routes/tr-routes.js` |
+| POST | `/api/tr/txns/inbound` | **（v2.4 新增）** 手动创建入金 Travel Rule 交易（"After Deposit" 直接 API，`direction=in`，对应 `POST /resources/kyt/txns`） | `routes/tr-routes.js` |
 
 ### 7.3 钱包地址白名单（v2.3 新增，独立路由前缀 `/api/wallet`，对应 F-14）
 
@@ -560,6 +608,29 @@ value: { externalUserId, type, info, levelName, env, createdConfirmed: bool, app
 | GET | `/api/sumsub/applicant/:id/review` | 查询最新审核详情 | `index.js` |
 | GET | `/api/ngrok-url` | 获取当前 ngrok 公网地址 | `index.js` |
 | GET | `/health` | 服务健康检查 | `index.js` |
+
+### 7.5 本公司客户管理 + 出金自动化监控（v2.4 新增，独立路由前缀 `/api/company-clients`，对应 F-16）
+
+| 方法 | 路径 | 描述 | 文件 |
+|------|------|------|------|
+| POST | `/api/company-clients` | 创建本公司客户 + 调 Sumsub 创建企业 Applicant | `routes/company-client-routes.js` |
+| GET | `/api/company-clients` | 客户列表 | `routes/company-client-routes.js` |
+| GET | `/api/company-clients/:id` | 客户详情 | `routes/company-client-routes.js` |
+| PATCH | `/api/company-clients/:id` | 修改 `notifyEmail`/`status`/`fireblocksWorkspaceId` | `routes/company-client-routes.js` |
+| POST | `/api/company-clients/:id/vaults` | 绑定 Vault/地址 + 触发 Sumsub payments 关联 | `routes/company-client-routes.js` |
+| GET | `/api/company-clients/:id/vaults` | 绑定列表 | `routes/company-client-routes.js` |
+| DELETE | `/api/company-clients/:id/vaults/:vaultId` | 解绑 | `routes/company-client-routes.js` |
+| GET | `/api/company-clients/automation-events` | 自动化事件监控列表（`GET /api/tr/webhook` 回传结果后更新） | `routes/company-client-routes.js` |
+
+### 7.6 交易对手地址簿（v2.4 新增，独立路由前缀 `/api/counterparties`，对应 F-18）
+
+| 方法 | 路径 | 描述 | 文件 |
+|------|------|------|------|
+| POST | `/api/counterparties` | 新增对手方地址簿条目 | `routes/counterparty-directory-routes.js` |
+| GET | `/api/counterparties` | 列表（供各手动表单下拉框加载，支持 `workspaceId`/`companyClientId`/`type`/`env`/`q` 过滤） | `routes/counterparty-directory-routes.js` |
+| GET | `/api/counterparties/:id` | 详情 | `routes/counterparty-directory-routes.js` |
+| PATCH | `/api/counterparties/:id` | 编辑 | `routes/counterparty-directory-routes.js` |
+| DELETE | `/api/counterparties/:id` | 删除 | `routes/counterparty-directory-routes.js` |
 
 ---
 

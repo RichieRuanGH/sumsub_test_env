@@ -115,3 +115,125 @@ CREATE TABLE IF NOT EXISTS travel_rule_direct_submissions (
 CREATE INDEX IF NOT EXISTS idx_tr_direct_submissions_env      ON travel_rule_direct_submissions(env);
 CREATE INDEX IF NOT EXISTS idx_tr_direct_submissions_scenario ON travel_rule_direct_submissions(scenario);
 CREATE INDEX IF NOT EXISTS idx_tr_direct_submissions_created  ON travel_rule_direct_submissions(created_at DESC);
+
+-- Fireblocks 交易记录表：每一笔经过 handleTransactionCreated 处理的 Fireblocks 交易
+-- （真实 Webhook 或模拟测试均会写入）一行记录，覆盖出金/入金、Travel Rule 状态、冻结/解冻状态。
+-- Fireblocks transaction record table: one row for every Fireblocks transaction processed by
+-- handleTransactionCreated (both real webhooks and mock test triggers write here), covering
+-- outbound/inbound direction, Travel Rule status, and freeze/unfreeze state.
+--
+-- 在此之前，这些信息只存在于进程内存（freeze-store.js 的 Map + fb-event-log.js 的环形缓冲区），
+-- 服务重启即丢失；本表提供跨重启的持久化查询能力。写入/更新均为 best-effort（数据库不可用时
+-- 静默跳过，不影响 Fireblocks/Sumsub 主流程，与 applicant-persistence-service.js 相同约定）。
+-- Previously this information only existed in process memory (the Map in freeze-store.js and the
+-- ring buffer in fb-event-log.js) and was lost on every restart; this table provides queryable
+-- persistence across restarts. Writes/updates are best-effort (silently skipped when the database
+-- is unavailable, never affecting the Fireblocks/Sumsub main flow — same convention as
+-- applicant-persistence-service.js).
+-- （由 src/services/fb-transaction-persistence-service.js 维护）
+-- (maintained by src/services/fb-transaction-persistence-service.js)
+CREATE TABLE IF NOT EXISTS travel_rule_fireblocks_transactions (
+  id              SERIAL PRIMARY KEY,
+  txn_id          VARCHAR(255) UNIQUE NOT NULL,   -- Fireblocks 交易 ID（resourceId / data.id）/ Fireblocks transaction ID (resourceId / data.id)
+  workspace_id    VARCHAR(128),                   -- 来自 webhook payload 顶层 workspaceId，可为空（旧数据/单 workspace 部署）/ from the webhook payload's top-level workspaceId; may be null (legacy data / single-workspace deployments)
+  direction       VARCHAR(10) NOT NULL,           -- 'in' | 'out'
+  action          VARCHAR(30),                    -- 'inbound_tr' | 'direct_submit' | 'websdk_created' | 'skipped'
+  amount          NUMERIC,
+  currency_code   VARCHAR(20),
+  crypto_chain    VARCHAR(20),
+  from_wallet     VARCHAR(255),
+  to_wallet       VARCHAR(255),
+  user_id         VARCHAR(255),
+  user_email      VARCHAR(255),
+  applicant_id    VARCHAR(64),                    -- Sumsub applicantId
+  tr_txn_id       VARCHAR(64),                    -- Sumsub KYT/Travel Rule 记录 ID / Sumsub KYT/Travel Rule record ID
+  tr_status       VARCHAR(30),                    -- 'created' | 'sdk_created' | 'existing' | 'error' | 'skipped_no_wallets' 等 / etc.
+  frozen          BOOLEAN NOT NULL DEFAULT false,
+  frozen_at       TIMESTAMP,
+  unfrozen_at     TIMESTAMP,
+  tr_rejected_at  TIMESTAMP,                      -- TR 被拒绝但交易仍保持冻结，等待人工处理 / TR was rejected but the transaction stays frozen, awaiting manual handling
+  email_sent      BOOLEAN NOT NULL DEFAULT false,
+  email_to        VARCHAR(255),
+  env             VARCHAR(20),                    -- 'sandbox' | 'production'
+  source          VARCHAR(10),                    -- 'real' | 'mock'
+  created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_fb_txns_direction   ON travel_rule_fireblocks_transactions(direction);
+CREATE INDEX IF NOT EXISTS idx_fb_txns_workspace    ON travel_rule_fireblocks_transactions(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_fb_txns_frozen       ON travel_rule_fireblocks_transactions(frozen);
+CREATE INDEX IF NOT EXISTS idx_fb_txns_created      ON travel_rule_fireblocks_transactions(created_at DESC);
+
+-- 入金 Travel Rule 检查确认重设计（对手方 VASP 主动发起的 Incoming Transfer Request）新增两张表。
+-- Inbound Travel Rule check/confirmation redesign (counterparty-VASP-initiated Incoming Transfer
+-- Request) adds the following two tables.
+
+-- OnHold 是独立状态，不与 rejected 混淆；命中预检不匹配/被拒但资金仍到账时置位 compliance_flag。
+-- OnHold is a distinct status, not conflated with rejected; compliance_flag is set when funds
+-- still arrive despite a mismatched/rejected precheck.
+ALTER TABLE travel_rule_fireblocks_transactions ADD COLUMN IF NOT EXISTS on_hold_at TIMESTAMP;
+ALTER TABLE travel_rule_fireblocks_transactions ADD COLUMN IF NOT EXISTS compliance_flag BOOLEAN NOT NULL DEFAULT false;
+
+-- 本方 Vault 地址缓存：钱包归属权判断的依据（Fireblocks 无地址反查接口，需自行维护）。
+-- 由 src/services/fireblocks-vault-address-service.js 维护，通过手动"同步"按钮触发枚举写入。
+-- Our own Vault address cache: the basis for wallet-ownership determination (Fireblocks has no
+-- reverse address lookup, so this must be maintained ourselves). Maintained by
+-- src/services/fireblocks-vault-address-service.js, populated via a manual "sync" trigger.
+CREATE TABLE IF NOT EXISTS fireblocks_vault_addresses (
+  id                SERIAL PRIMARY KEY,
+  address           VARCHAR(255) NOT NULL,
+  asset_id          VARCHAR(64),
+  vault_account_id  VARCHAR(64),
+  vault_account_name VARCHAR(255),
+  workspace_id      VARCHAR(128),
+  synced_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_fb_vault_addr_address   ON fireblocks_vault_addresses(address);
+CREATE INDEX IF NOT EXISTS idx_fb_vault_addr_workspace ON fireblocks_vault_addresses(workspace_id);
+-- 用表达式唯一索引代替普通 UNIQUE(address, asset_id, workspace_id)：workspace_id 为 NULL
+-- （默认单 Workspace 部署、未显式传 workspaceId 时）的场景下，Postgres 认为两个 NULL
+-- 不相等，普通 UNIQUE 约束形同虚设——ON CONFLICT 永远不会命中，每次同步都会插入新的
+-- 重复行。COALESCE(workspace_id, '') 把 NULL 归一化为空字符串参与去重比较，修复该问题。
+-- Uses an expression-based unique index instead of a plain UNIQUE(address, asset_id,
+-- workspace_id): when workspace_id is NULL (the default single-workspace deployment, when no
+-- workspaceId is explicitly passed), Postgres treats two NULLs as unequal, so the plain UNIQUE
+-- constraint is effectively inert — ON CONFLICT never matches, and every sync inserts fresh
+-- duplicate rows. COALESCE(workspace_id, '') normalizes NULL to an empty string for the
+-- dedup comparison, fixing this.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fb_vault_identity
+  ON fireblocks_vault_addresses (address, asset_id, COALESCE(workspace_id, ''));
+
+-- 对手方 VASP 主动发起的入金 Travel Rule 预检请求全生命周期记录。以 Sumsub 的 kyt_txn_id 为主键
+-- （不是 Fireblocks txnId）——因为预检发生在链上转账之前，此时往往还没有对应的 Fireblocks 交易。
+-- 由 src/services/incoming-request-persistence-service.js 维护，业务编排见
+-- src/services/incoming-transfer-service.js。
+-- Full-lifecycle record of a counterparty-VASP-initiated inbound Travel Rule precheck request.
+-- Keyed by Sumsub's kyt_txn_id (not the Fireblocks txnId) — since the precheck happens before the
+-- on-chain transfer, there's often no corresponding Fireblocks transaction yet. Maintained by
+-- src/services/incoming-request-persistence-service.js; orchestration in
+-- src/services/incoming-transfer-service.js.
+CREATE TABLE IF NOT EXISTS travel_rule_incoming_requests (
+  id                  SERIAL PRIMARY KEY,
+  kyt_txn_id          VARCHAR(64) UNIQUE NOT NULL,
+  workspace_id        VARCHAR(128),                 -- 由命中的 Vault 地址缓存反查得出 / resolved from the matched Vault address cache entry
+  need_masking        BOOLEAN,
+  destination_wallet  VARCHAR(255),                 -- 我方钱包 / our wallet
+  origin_wallet       VARCHAR(255),                 -- 对方钱包 / counterparty's wallet
+  ownership_status    VARCHAR(20) NOT NULL DEFAULT 'pending_manual', -- 'pending_manual' | 'confirmed' | 'unconfirmed'
+  tr_status           VARCHAR(20) NOT NULL DEFAULT 'created',        -- 'created' | 'on_hold' | 'approved' | 'rejected'
+  applicant_id        VARCHAR(64),
+  counterparty_info   JSONB,
+  on_hold_at          TIMESTAMP,
+  approved_at         TIMESTAMP,
+  rejected_at         TIMESTAMP,
+  matched_fb_txn_id   VARCHAR(255),                 -- 命中真实 Fireblocks 入金后回填 / filled in once matched to a real Fireblocks inbound transaction
+  env                 VARCHAR(20),
+  created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_tr_incoming_req_wallets ON travel_rule_incoming_requests(destination_wallet, origin_wallet);
+CREATE INDEX IF NOT EXISTS idx_tr_incoming_req_status  ON travel_rule_incoming_requests(ownership_status, tr_status);
+CREATE INDEX IF NOT EXISTS idx_tr_incoming_req_matched ON travel_rule_incoming_requests(matched_fb_txn_id);

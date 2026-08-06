@@ -10,6 +10,9 @@ node_modules/
 # --- 多 Workspace Fireblocks 凭证（含各 workspace 的 API Key）---
 config/fireblocks-workspaces.json
 
+# --- Fireblocks RSA 私钥（含手动添加 Workspace 时生成的 auth/fireblocks_secret_<id>.key）---
+auth/*.key
+
 # --- Docker 相关 ---
 # 忽略 Docker 运行时的临时状态
 .docker/

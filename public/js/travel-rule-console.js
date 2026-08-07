@@ -1,6 +1,8 @@
 // ── Travel Rule 控制台：「记录总览看板」逻辑 ─────────────────────────
 // Travel Rule console: "records overview dashboard" logic
 //
+// 2026-08-08 创建：该页面仅用于布局展示调整测试，暂时先不使用，之后有需要再进行调整
+//
 // 独立文件，只服务于 travel-rule-console.html 新增的 #p-dashboard 面板，不修改/依赖
 // travel-rule.js 内部实现（只复用它暴露的全局函数 api()/g()/v()/tab() 和状态变量
 // currentEnv/currentCredentialId）。数据全部来自既有只读接口，不新增任何后端路由：

@@ -148,6 +148,12 @@ router.patch('/credentials/:id', wrap(async req => {
   return sumsubCredentialService.update(req.params.id, req.body);
 }));
 
+// DELETE /api/tr/credentials/:id — 彻底删除一条凭证（硬删除；仍被 Fireblocks workspace 绑定时会报错）
+// DELETE /api/tr/credentials/:id — hard-deletes a credential (errors if still bound to a Fireblocks workspace)
+router.delete('/credentials/:id', wrap(async req => {
+  return sumsubCredentialService.remove(req.params.id);
+}));
+
 // POST /api/tr/init/out — 出金 SDK Token（手动测试用）
 // POST /api/tr/init/out — outbound SDK Token (for manual testing)
 router.post('/init/out', wrap(async req => {

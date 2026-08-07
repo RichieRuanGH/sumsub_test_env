@@ -181,6 +181,35 @@ async function update(id, input) {
 }
 
 /**
+ * 彻底删除一条凭证（硬删除，非 toggleActive 的软停用）。fireblocks_workspace_sumsub_bindings
+ * 表的 credential_id 是 REFERENCES sumsub_credentials(id)（无 ON DELETE CASCADE），仍被某个
+ * Fireblocks workspace 绑定时数据库会抛外键约束错误（23503）——这里捕获后转成中文提示，
+ * 而不是让调用方看到裸的 Postgres 报错。
+ * Hard-deletes a credential (distinct from toggleActive's soft deactivation).
+ * fireblocks_workspace_sumsub_bindings.credential_id REFERENCES sumsub_credentials(id) with no
+ * ON DELETE CASCADE, so deleting a credential still bound to a Fireblocks workspace raises a
+ * foreign-key violation (23503) — caught here and turned into a friendly message instead of
+ * surfacing the raw Postgres error to the caller.
+ */
+async function remove(id) {
+  if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法删除 Sumsub 凭证');
+  const existing = await getById(id);
+  if (!existing) throw new Error(`凭证 id=${id} 不存在`);
+
+  try {
+    await dbClient.query(`DELETE FROM sumsub_credentials WHERE id = $1`, [id]);
+  } catch (e) {
+    if (e.code === '23503') {
+      throw new Error('该凭证仍被 Fireblocks Workspace 绑定，请先在"FB Webhook"面板解除绑定后再删除');
+    }
+    throw e;
+  }
+  invalidateCache();
+  invalidateAuthCache(existing.client_id, existing.env);
+  return { id };
+}
+
+/**
  * 按 (clientId, env) 解析出完整凭证（含解密后的 secretKey）。供两处调用：
  * 1. sumsub-client.js 内部动态凭证层
  * 2. tr-routes.js 的 Sumsub webhook 接收器——按 payload 的 clientId + sandboxMode（布尔，
@@ -300,6 +329,7 @@ module.exports = {
   getById,
   create,
   update,
+  remove,
   resolveForClientEnv,
   resolveById,
   getDefault,

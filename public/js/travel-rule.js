@@ -80,6 +80,26 @@ function tab(name, btn) {
   document.querySelectorAll('nav button').forEach(b => b.classList.remove('on'));
   g('p-' + name).classList.add('on');
   btn.classList.add('on');
+  localStorage.setItem('tr_activeTab', name);
+}
+
+// 页面刷新后恢复上次所在的 Tab（localStorage）。邮件深链（?direction=in&token=...）代表用户
+// 是从外部链接点进来的，此时深链的目标 Tab 优先于"上次停留位置"——readUrlParams() 已经处理过
+// 这种情况，这里只在 URL 完全没带 direction/token 参数（普通刷新/直接打开）时才生效。
+// Restores the last-active tab after a refresh (localStorage). An email deep link
+// (?direction=in&token=...) means the user arrived via an external link, so its target tab must
+// win over "last position" — readUrlParams() already handles that case; this only kicks in when
+// the URL carries neither a direction nor a token param (a plain refresh / direct open).
+function restoreActiveTab() {
+  const sp = new URLSearchParams(location.search);
+  if (sp.get('direction') || sp.get('token')) return;
+  const saved = localStorage.getItem('tr_activeTab');
+  if (!saved) return;
+  const tabNames = ['out', 'in', 'query', 'hook', 'fbhook', 'company', 'directory'];
+  const idx = tabNames.indexOf(saved);
+  if (idx === -1) return;
+  const btn = document.querySelectorAll('nav button')[idx];
+  if (btn) tab(saved, btn);
 }
 
 // ── Health ───────────────────────────────────────────
@@ -128,9 +148,30 @@ async function loadCredentials() {
   if (currentCredentialId && !CREDENTIALS.some(c => String(c.id) === String(currentCredentialId))) {
     currentCredentialId = '';
     currentEnv = META.defaultEnv || 'sandbox';
+    localStorage.removeItem('tr_credentialId');
   }
   renderCredentialBar();
   renderEnvBar();
+}
+
+// 页面刷新后恢复上次选中的顶部凭证（存在 localStorage，跟随浏览器/设备，不跟随服务端）。
+// 只在 window.onload 里、loadMeta()（内部已调用 loadCredentials() 填好 CREDENTIALS）完成后
+// 调用一次；之后的选择变更全部走 selectTopBarCredential() 自己维护 localStorage，不会重复触发。
+// Restores the last-selected top-bar credential after a page refresh (kept in localStorage,
+// per-browser/device, not server-side). Called once in window.onload after loadMeta() (which
+// internally calls loadCredentials() and populates CREDENTIALS); subsequent selection changes are
+// all persisted by selectTopBarCredential() itself, so this never re-fires mid-session.
+function restoreCredentialSelection() {
+  const saved = localStorage.getItem('tr_credentialId');
+  if (!saved) return;
+  if (!CREDENTIALS.some(c => String(c.id) === String(saved))) {
+    localStorage.removeItem('tr_credentialId');
+    return;
+  }
+  const sel = g('topbar-credential');
+  if (!sel) return;
+  sel.value = saved;
+  selectTopBarCredential();
 }
 
 // 邮件发送模式（Mailtrap 测试 / 真实投递）：读取当前模式并同步下拉框 + 未配置提示；
@@ -199,6 +240,8 @@ function renderCredentialBar() {
 
 function selectTopBarCredential() {
   currentCredentialId = v('topbar-credential') || '';
+  if (currentCredentialId) localStorage.setItem('tr_credentialId', currentCredentialId);
+  else localStorage.removeItem('tr_credentialId');
   const cred = CREDENTIALS.find(c => String(c.id) === String(currentCredentialId));
   // 选中具体凭证 -> 用它的 env；选回"未指定" -> 退回系统默认环境（与改造前行为一致）
   // A specific credential selected -> uses its env; back to "unspecified" -> falls back to the
@@ -259,9 +302,32 @@ async function renderCredentialSettingsList() {
       <div style="display:flex;gap:6px;flex-shrink:0">
         <button type="button" class="btn g" style="padding:4px 10px;font-size:11px" onclick="editCredential(${c.id})">编辑</button>
         <button type="button" class="btn ${c.isActive ? 'd' : 's'}" style="padding:4px 10px;font-size:11px" onclick="toggleCredentialActive(${c.id}, ${!c.isActive})">${c.isActive ? '停用' : '启用'}</button>
+        <button type="button" class="btn d" style="padding:4px 10px;font-size:11px" onclick="deleteCredential(${c.id})">🗑️ 删除</button>
       </div>
     </div>
   `).join('');
+}
+
+// 硬删除一条凭证（与上面"停用"的软删除不同，删除后无法恢复）。若该凭证仍被某个 Fireblocks
+// workspace 绑定，后端因外键约束会返回错误——这里直接把后端返回的中文提示透传给用户，
+// 不额外做绑定检查（避免前后端各维护一套判断逻辑）。
+// Hard-deletes a credential (distinct from the "deactivate" soft-delete above — irreversible once
+// done). If the credential is still bound to a Fireblocks workspace, the backend's foreign-key
+// constraint rejects it — the backend's Chinese-language error message is surfaced to the user
+// as-is rather than duplicating the binding check on the frontend.
+async function deleteCredential(id) {
+  const c = _credAdminList.find(x => x.id === id);
+  if (!c) return;
+  const ok = confirmTwice(
+    `确定要删除凭证「${credentialLabel(c)}」吗？`,
+    '此操作不可撤销，删除后该凭证将从系统中永久移除。若仍被 Fireblocks Workspace 绑定则会删除失败，请确认。'
+  );
+  if (!ok) return;
+  const d = await api(`/api/tr/credentials/${id}`, 'DELETE');
+  if (!d.success) { alert('删除失败: ' + JSON.stringify(d.error)); return; }
+  await renderCredentialSettingsList();
+  await loadCredentials();
+  await loadFbWorkspaceList();
 }
 
 function editCredential(id) {
@@ -3409,7 +3475,9 @@ function onSelectInboundCheckBeneficiaryWallet() {
 // Startup
 window.onload = async () => {
   await loadMeta();
+  restoreCredentialSelection();
   readUrlParams();
+  restoreActiveTab();
   health();
   setWebhookUrl();
   // 必须等 workspace 列表先加载完（填充 _fbWorkspaces）再加载下面这几个会把 workspace_id

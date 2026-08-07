@@ -16,10 +16,56 @@
  */
 const { SumsubAuthModule, SumsubAuthService } = require('../../modules');
 const config = require('../config');
+const dbClient = require('./db-client');
+const credentialCrypto = require('./credential-crypto');
+const requestContext = require('./sumsub-request-context');
 
 const { environments, defaultEnv } = config.sumsub;
 
 const registry = SumsubAuthModule.forEnvironments(environments, defaultEnv);
+
+// 多租户凭证（sumsub_credentials 表）动态解析出的 SumsubAuthService 缓存，key 为 `${clientId}::${env}`。
+// 之所以是"同步 Map + 请求入口处提前异步预热"而不是让 getService()/registry.get() 本身变成 async：
+// resolveSumsub(this.sumsub, envName).post(...) 这类调用链（modules/src/travel-rule 等 20+ 处）
+// 全部假设 .get(envName) 同步返回一个已就绪的 service 实例，改成 async 会波及所有这些调用点。
+// 路由入口在进入 requestContext.runWithClientId() 之前先 await ensureDynamicCredential()，
+// 保证深层同步 registry.get() 命中时缓存必然已经预热好。
+//
+// Dynamic-credential (sumsub_credentials table) SumsubAuthService cache, keyed by
+// `${clientId}::${env}`. Why "sync Map + async pre-warm at the request entry point" instead of
+// making getService()/registry.get() itself async: call chains like
+// resolveSumsub(this.sumsub, envName).post(...) (20+ call sites across modules/src/travel-rule
+// etc.) all assume .get(envName) synchronously returns an already-ready service instance —
+// making it async would ripple through every one of those call sites. Route entry points instead
+// `await ensureDynamicCredential()` before entering requestContext.runWithClientId(), guaranteeing
+// the cache is already warm by the time the synchronous registry.get() deep in the call chain reads it.
+const dynamicServices = new Map();
+
+/** 请求入口处调用：确保 (clientId, env) 对应的凭证已从 DB 加载进同步缓存，供后续同步解析读取 */
+async function ensureDynamicCredential(clientId, env) {
+  if (!clientId || !env) return null;
+  const key = `${clientId}::${env}`;
+  if (dynamicServices.has(key)) return dynamicServices.get(key);
+  if (!dbClient.isConfigured()) { dynamicServices.set(key, null); return null; }
+
+  const result = await dbClient.query(
+    `SELECT app_token, secret_key_enc, api_url FROM sumsub_credentials
+      WHERE client_id = $1 AND env = $2 AND is_active = true LIMIT 1`,
+    [clientId, env]
+  );
+  const row = result.rows[0];
+  const svc = row
+    ? new SumsubAuthService({ appToken: row.app_token, secretKey: credentialCrypto.decrypt(row.secret_key_enc), apiUrl: row.api_url })
+    : null;
+  dynamicServices.set(key, svc);
+  return svc;
+}
+
+/** 凭证增删改后使缓存失效（由 sumsub-credential-service.js 写操作后调用），不传参代表清空全部 */
+function invalidateDynamicCredential(clientId, env) {
+  if (clientId && env) dynamicServices.delete(`${clientId}::${env}`);
+  else dynamicServices.clear();
+}
 
 // envName 不传或无效时回退到 config.sumsub.defaultEnv
 // Falls back to config.sumsub.defaultEnv when envName is not provided or invalid
@@ -32,7 +78,21 @@ function resolveEnv(envName) {
   return { key, ...envConfig };
 }
 
+// 当前请求已通过 runWithClientId() 绑定了 clientId、且该 (clientId, envName) 组合已被
+// ensureDynamicCredential() 预热时，优先使用动态多租户凭证；否则回退到今天的静态 .env 双环境配置
+// （clientId 未设置是绝大多数现有调用点的默认状态，行为与改造前完全一致）。
+// When the current request is bound to a clientId via runWithClientId() and
+// ensureDynamicCredential() has pre-warmed that (clientId, envName) pair, prefer the dynamic
+// multi-tenant credential; otherwise fall back to today's static two-environment .env config
+// (no clientId set is the default state for the overwhelming majority of existing call sites,
+// behavior is unchanged from before this feature).
 function getService(envName) {
+  const clientId = requestContext.getCurrentClientId();
+  if (clientId) {
+    const dynamicKey = `${clientId}::${envName}`;
+    const dynamicSvc = dynamicServices.get(dynamicKey);
+    if (dynamicSvc) return dynamicSvc;
+  }
   const { key } = resolveEnv(envName);
   return registry.get(key);
 }
@@ -63,10 +123,18 @@ async function sumsubPatch(path, body = {}, envName) {
 
 // 供其他 app 层 service（applicant-service.js 等）复用同一个 registry，
 // 组装 modules/ 里的业务模块（ApplicantModule/TravelRuleModule 等）时避免重复解析凭证。
+// 这些业务模块内部通过 resolveSumsub(this.sumsub, envName) 直接调用 registry.get(envName)，
+// 绕过了上面的 getService()，所以这里返回的不是原始 registry，而是一个同样查一遍动态凭证层
+// 的包装对象，保证 applicant-service.js/travel-rule-service.js 等也能感知多租户凭证。
+//
 // Lets other app-level services reuse this same registry when composing modules/ business
-// modules (ApplicantModule/TravelRuleModule etc.), avoiding re-parsing credentials.
+// modules (ApplicantModule/TravelRuleModule etc.), avoiding re-parsing credentials. Those business
+// modules call registry.get(envName) directly via resolveSumsub(this.sumsub, envName), bypassing
+// getService() above — so what's returned here isn't the raw registry, but a wrapper that runs
+// the same dynamic-credential check, so applicant-service.js/travel-rule-service.js etc. are also
+// multi-tenant-credential-aware.
 function getRegistry() {
-  return registry;
+  return { services: registry.services, get: getService };
 }
 
 module.exports = {
@@ -79,4 +147,6 @@ module.exports = {
   strictEncode: SumsubAuthService.strictEncode,
   getService,
   getRegistry,
+  ensureDynamicCredential,
+  invalidateDynamicCredential,
 };

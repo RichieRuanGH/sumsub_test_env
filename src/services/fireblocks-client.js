@@ -209,6 +209,51 @@ async function listInternalWallets(workspaceId) {
 }
 
 /**
+ * 查询 Fireblocks 支持的全部资产及其元数据（含每个资产所在的底层网络/链），用于把
+ * Vault 地址缓存里的 asset_id（如 "USDT_ERC20"）解析成人类可读的网络/链名称。
+ * nativeAsset 字段就是官方定义的"该资产实际运行在哪条链上"——对代币类资产（如
+ * USDT_ERC20）指向其底层原生资产（ETH）；对原生资产本身（如 ETH、BTC）nativeAsset
+ * 就是它自己。之所以查这个接口而不是从 asset_id 字符串猜（比如按下划线切出 "ERC20"
+ * 后缀），是因为 Fireblocks 的 assetId 命名规则并不总是"资产_链"这种可靠模式（原生资产
+ * 没有后缀，部分资产的后缀也不是标准链名缩写），字符串猜测不可靠，只有这个接口的数据是权威的。
+ * Queries every asset Fireblocks supports and its metadata (including the underlying
+ * network/chain each one runs on), used to resolve a Vault address cache row's asset_id (e.g.
+ * "USDT_ERC20") into a human-readable network/chain name. The nativeAsset field is the officially
+ * defined "which chain this asset actually runs on" — for token-type assets (e.g. USDT_ERC20) it
+ * points to the underlying native asset (ETH); for a native asset itself (e.g. ETH, BTC),
+ * nativeAsset is itself. This endpoint is queried instead of guessing from the asset_id string
+ * (e.g. splitting off an "_ERC20" suffix) because Fireblocks' assetId naming isn't a reliably
+ * parseable "asset_chain" pattern (native assets have no suffix, and not every suffix is a
+ * standard chain abbreviation) — string-guessing is unreliable, only this endpoint's data is authoritative.
+ * GET /v1/supported_assets
+ */
+async function getSupportedAssets(workspaceId) {
+  const data = await service(workspaceId).get('/v1/supported_assets');
+  return Array.isArray(data) ? data : (data?.assets || []);
+}
+
+/**
+ * 查询单个资产的详细元数据（含所属链），用于处理 `vault_account.asset.added` webhook——
+ * 该事件只带 assetId（如 "XRP_TEST"），不含链/网络信息，需要用这个接口按 assetId 反查
+ * blockchainId（所属区块链 ID）/ onchain.name、onchain.symbol（链上名称/符号）/ assetClass
+ * （NATIVE、FT 等资产类型）。与 getSupportedAssets() 不同：那个是批量列表用于离线构建
+ * assetId → nativeAsset 映射表，这个是按需查单个资产的详细信息（含 blockchainId，批量列表
+ * 接口不返回该字段）。
+ * Queries a single asset's detailed metadata (including the chain it belongs to), used to handle
+ * the `vault_account.asset.added` webhook — that event only carries an assetId (e.g. "XRP_TEST"),
+ * no chain/network info, so this endpoint is used to look up blockchainId (the ID of the
+ * blockchain it belongs to) / onchain.name, onchain.symbol (on-chain name/symbol) / assetClass
+ * (asset type: NATIVE, FT, etc.) by assetId. Differs from getSupportedAssets(): that one is a bulk
+ * list used to build an offline assetId -> nativeAsset lookup table; this one queries a single
+ * asset's detail on demand (including blockchainId, which the bulk list endpoint doesn't return).
+ * GET /v1/assets/{id}
+ */
+async function getAssetDetails(assetId, workspaceId) {
+  const path = `/v1/assets/${encodeURIComponent(assetId)}`;
+  return service(workspaceId).get(path);
+}
+
+/**
  * 创建一笔出金交易（Vault Account → 目标地址），供上下分「出金」流程调用。
  * Creates an outbound transaction (Vault Account -> destination address), used by the top-up/
  * withdraw feature's "withdraw" flow.
@@ -237,6 +282,7 @@ function getService(workspaceId) {
 
 module.exports = {
   isConfigured, isKnownWorkspace, getVaultAddress, listVaultAccounts, getTransaction,
-  freezeTransaction, unfreezeTransaction, createTransaction, getService,
+  freezeTransaction, unfreezeTransaction, createTransaction, getService, getSupportedAssets,
   getExternalWalletAsset, getInternalWalletAsset, listExternalWallets, listInternalWallets,
+  getAssetDetails,
 };

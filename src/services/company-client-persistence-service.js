@@ -98,12 +98,137 @@ async function updateClient(clientId, { notifyEmail, status, fireblocksWorkspace
   return result.rows[0] || null;
 }
 
+/**
+ * 解除某个 workspace 名下全部本公司客户的绑定关系——由 Fireblocks workspace 删除路由在移除凭证
+ * 后一并调用（用户已确认这个联动语义，2026-08-08）：
+ *   1. 清空这些客户的 fireblocks_workspace_id（不删除客户本身，只是失去 workspace 归属，需要
+ *      运营后续手动重新绑定到一个新/其它 workspace）
+ *   2. 一并删除这些客户名下的 Vault 绑定（travel_rule_company_client_vaults）——这些绑定记的
+ *      fireblocks_vault_account_id 是该 workspace 专属的 Fireblocks Vault 账户 ID，脱离了这个
+ *      workspace 的凭证就再也无法解析/使用，即使客户之后被重新绑定到另一个 workspace，这些旧
+ *      vault account id 大概率对新 workspace 毫无意义，必须重新走一遍"🔗 Vault/Payment 绑定"
+ *      （步骤3）
+ * 全程包在一个事务里；返回被解绑的 clientId 列表，供路由层告知调用方"这些客户需要重新绑定"。
+ *
+ * Unbinds every company client under a workspace — called by the Fireblocks workspace-deletion
+ * route right after removing the credentials (user confirmed this cascading semantics,
+ * 2026-08-08):
+ *   1. Clears these clients' fireblocks_workspace_id (the clients themselves are not deleted, they
+ *      just lose their workspace association and need an operator to manually rebind them to a
+ *      new/different workspace afterward)
+ *   2. Also deletes these clients' Vault bindings (travel_rule_company_client_vaults) — those
+ *      bindings' fireblocks_vault_account_id values are Fireblocks Vault account IDs specific to
+ *      this workspace; once its credentials are gone they can never be resolved/used again, and
+ *      even if the client later gets rebound to a different workspace, those old vault account ids
+ *      are almost certainly meaningless there — the "🔗 Vault/Payment Binding" step (step 3) has
+ *      to be redone from scratch
+ * Wrapped in one transaction; returns the list of unbound clientIds, for the route layer to report
+ * back "these clients need to be rebound".
+ */
+async function unbindWorkspace(workspaceId) {
+  const pool = dbClient.getService().getPool();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const affected = await client.query(
+      `SELECT id FROM travel_rule_company_clients WHERE fireblocks_workspace_id = $1`,
+      [workspaceId]
+    );
+    const clientIds = affected.rows.map(r => r.id);
+    if (clientIds.length) {
+      await client.query(
+        `DELETE FROM travel_rule_company_client_vaults WHERE company_client_id = ANY($1::int[])`,
+        [clientIds]
+      );
+      await client.query(
+        `UPDATE travel_rule_company_clients SET fireblocks_workspace_id = NULL, updated_at = NOW()
+         WHERE id = ANY($1::int[])`,
+        [clientIds]
+      );
+    }
+    await client.query('COMMIT');
+    return clientIds;
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * 硬删除一个本公司客户，级联清理引用它的三张表（用户已确认接受这个语义，2026-08-07）：
+ *   travel_rule_company_client_vaults（Vault 绑定）→ 一并删除
+ *   travel_rule_automation_events（自动化事件历史）→ 一并删除
+ *   travel_rule_counterparty_directory（地址簿关联）→ 只解除 company_client_id 关联，条目本身保留
+ *     （地址簿条目是独立的"已知对手方身份"登记，不因为它曾经关联过某个已删除的本公司客户就该
+ *     跟着消失——这与 vaults/automation_events 是这个客户"专属"的从属数据不同）
+ * 三张表的外键都是 NO ACTION（无级联），直接 DELETE 父行会报错，因此这里手动按顺序清理、
+ * 全程包在一个事务里（任一步失败整体回滚，不会留下"关联表清了一半、主表还在"的中间状态）。
+ *
+ * Hard-deletes a company client, cascading cleanup across the three tables that reference it (user
+ * confirmed accepting this semantics, 2026-08-07):
+ *   travel_rule_company_client_vaults (Vault bindings) → deleted along with it
+ *   travel_rule_automation_events (automation event history) → deleted along with it
+ *   travel_rule_counterparty_directory (directory linkage) → only unlinks company_client_id, the
+ *     entry itself is kept (a directory entry is an independent "known counterparty identity"
+ *     record — it shouldn't disappear just because it once linked to a now-deleted company client,
+ *     unlike vaults/automation_events which are this client's own subordinate data)
+ * All three tables' foreign keys are NO ACTION (no cascade), so a plain DELETE on the parent row
+ * would fail — cleaned up manually in order here, wrapped in one transaction (any step failing
+ * rolls back the whole thing, never leaving a half-cleaned intermediate state).
+ */
+async function deleteClient(clientId) {
+  const pool = dbClient.getService().getPool();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`DELETE FROM travel_rule_company_client_vaults WHERE company_client_id = $1`, [clientId]);
+    await client.query(`DELETE FROM travel_rule_automation_events WHERE company_client_id = $1`, [clientId]);
+    await client.query(`UPDATE travel_rule_counterparty_directory SET company_client_id = NULL WHERE company_client_id = $1`, [clientId]);
+    const result = await client.query(`DELETE FROM travel_rule_company_clients WHERE id = $1 RETURNING id`, [clientId]);
+    await client.query('COMMIT');
+    return result.rows.length > 0;
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 async function getClient(clientId) {
   const result = await dbClient.query(
     `SELECT ${CLIENT_COLUMNS} FROM travel_rule_company_clients WHERE id = $1`,
     [clientId]
   );
   return result.rows[0] || null;
+}
+
+/**
+ * 按 sumsub_applicant_id 查找客户——供"导入已有客户"功能在导入前做去重校验用
+ * （DB 上 sumsub_applicant_id 本身有 UNIQUE 约束，这里只是提前查出来给一个更友好的报错，
+ * 而不是让调用方直接吃一个原始的 Postgres 唯一约束冲突异常）。数据库不可用/查询失败时返回
+ * null（等价于"未找到"），不抛出。
+ *
+ * Looks up a client by sumsub_applicant_id — used by the "import existing client" feature to
+ * dedupe before importing (sumsub_applicant_id already has a UNIQUE constraint at the DB level;
+ * this just surfaces the check early with a friendlier error message instead of letting the caller
+ * hit a raw Postgres unique-violation exception). Returns null on DB unavailability/query failure
+ * (equivalent to "not found"), never throws.
+ */
+async function findClientByApplicantId(sumsubApplicantId) {
+  if (!dbClient.isConfigured() || !sumsubApplicantId) return null;
+  try {
+    const result = await dbClient.query(
+      `SELECT ${CLIENT_COLUMNS} FROM travel_rule_company_clients WHERE sumsub_applicant_id = $1`,
+      [sumsubApplicantId]
+    );
+    return result.rows[0] || null;
+  } catch (e) {
+    console.warn(`[Company Client Persist] findClientByApplicantId 查询失败 (applicantId=${sumsubApplicantId}):`, e.message);
+    return null;
+  }
 }
 
 async function listClients({ env, status, limit = 100 } = {}) {
@@ -120,6 +245,36 @@ async function listClients({ env, status, limit = 100 } = {}) {
     params
   );
   return result.rows;
+}
+
+/**
+ * 列出绑定到某个 Fireblocks workspace 的全部未禁用本公司客户——供 `vault_account.asset.added`
+ * webhook 自动绑定判断"该 workspace 是否只绑定了唯一的本公司客户"用（只有唯一一个才自动绑定
+ * Vault/Payment，绑定了不止一个则交给人工判断该笔新资产该归属哪一个客户，见
+ * company-client-service.js 的 handleVaultAssetAddedWebhook()）。数据库不可用/查询失败时只
+ * console.warn 并返回空数组（等价于"未找到可自动绑定的客户"），绝不抛出中断 webhook 处理。
+ *
+ * Lists every non-disabled company client bound to a given Fireblocks workspace — used by the
+ * `vault_account.asset.added` webhook's auto-bind decision ("is this workspace bound to exactly one
+ * company client?"). Only exactly one triggers an automatic Vault/Payment bind; more than one is
+ * left for an operator to decide who the new asset belongs to (see handleVaultAssetAddedWebhook()
+ * in company-client-service.js). On DB unavailability/query failure, only console.warn and return
+ * an empty array (equivalent to "no auto-bindable client found"), never throw, since that would
+ * break the entire webhook processing chain.
+ */
+async function listClientsByWorkspace(workspaceId) {
+  if (!dbClient.isConfigured() || !workspaceId) return [];
+  try {
+    const result = await dbClient.query(
+      `SELECT ${CLIENT_COLUMNS} FROM travel_rule_company_clients
+       WHERE fireblocks_workspace_id = $1 AND status != 'disabled'`,
+      [workspaceId]
+    );
+    return result.rows;
+  } catch (e) {
+    console.warn(`[Company Client Persist] listClientsByWorkspace 查询失败 (workspaceId=${workspaceId}):`, e.message);
+    return [];
+  }
 }
 
 const VAULT_COLUMNS = `id, company_client_id, payment_type, fireblocks_vault_account_id, address,
@@ -217,8 +372,12 @@ module.exports = {
   markApplicantCreated,
   updateKybStatus,
   updateClient,
+  deleteClient,
+  unbindWorkspace,
   getClient,
   listClients,
+  listClientsByWorkspace,
+  findClientByApplicantId,
   addVaultBinding,
   listVaultBindings,
   deleteVaultBinding,

@@ -114,6 +114,11 @@ module.exports = {
   },
 
   mail: {
+    // Mailtrap（测试模式）：所有邮件都被 Mailtrap 的沙盒 SMTP 拦截进虚拟收件箱，不会真正投递到
+    // 任何真实地址——无论 toEmail 是内部默认邮箱还是客户真实邮箱，Mailtrap 都不会送到对方手上。
+    // Mailtrap (test mode): every email is intercepted by Mailtrap's sandbox SMTP into a virtual
+    // inbox and never actually delivered to any real address — regardless of whether toEmail is
+    // the internal default mailbox or a real customer address, Mailtrap never gets it to them.
     host            : process.env.MAILTRAP_HOST         || 'sandbox.smtp.mailtrap.io',
     port            : parseInt(process.env.MAILTRAP_PORT) || 2525,
     user            : process.env.MAILTRAP_USER,
@@ -121,6 +126,24 @@ module.exports = {
     fromName        : process.env.EMAIL_FROM_NAME        || 'Travel Rule System',
     fromAddress     : process.env.EMAIL_FROM_ADDRESS     || 'noreply@example.com',
     defaultNotifyEmail: process.env.DEFAULT_NOTIFY_EMAIL,
+
+    // 真实模式：一组独立的 SMTP 凭证，实际投递到 toEmail（本公司客户的真实邮箱）。哪一组生效
+    // 由 mail-settings-service.js 里存的运行时开关决定（Travel Rule 页面顶部"📧 邮件模式"切换），
+    // 不是静态二选一的环境变量，可在不重启服务的情况下切换。留空则「真实模式」在前端显示为未配置，
+    // 切过去也会因 isConfigured() 为 false 而跳过发送并打日志，不会误发。
+    // Real mode: a separate set of SMTP credentials that actually delivers to toEmail (the company
+    // client's real inbox). Which set is active is controlled by a runtime toggle stored in
+    // mail-settings-service.js (the "Email Mode" switch at the top of the Travel Rule page), not a
+    // static env-var choice — it can be flipped without restarting the service. Left blank, "real
+    // mode" shows as unconfigured in the UI; switching to it will still just skip sending (via the
+    // same isConfigured() guard) and log a warning rather than silently misfiring.
+    realHost        : process.env.REAL_SMTP_HOST,
+    realPort        : parseInt(process.env.REAL_SMTP_PORT) || 587,
+    realUser        : process.env.REAL_SMTP_USER,
+    realPass        : process.env.REAL_SMTP_PASS,
+    realSecure      : process.env.REAL_SMTP_SECURE === 'true',
+    realFromName    : process.env.REAL_EMAIL_FROM_NAME    || process.env.EMAIL_FROM_NAME    || 'Travel Rule System',
+    realFromAddress : process.env.REAL_EMAIL_FROM_ADDRESS || process.env.EMAIL_FROM_ADDRESS || 'noreply@example.com',
   },
 
   app: {

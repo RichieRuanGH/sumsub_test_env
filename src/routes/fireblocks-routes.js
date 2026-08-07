@@ -26,7 +26,15 @@ const whitelistAddressService = require('../services/fireblocks-whitelist-addres
 const incomingReqPersist  = require('../services/incoming-request-persistence-service');
 const incomingTransfer    = require('../services/incoming-transfer-service');
 const balanceOps          = require('../services/balance-ops-service');
+const companyClientService = require('../services/company-client-service');
+const vaultAssetLog       = require('../services/fb-vault-asset-log');
+const whitelistWalletAssetLog = require('../services/fb-whitelist-wallet-asset-log');
 const { verifyFireblocksSignature, parseWebhookPayload } = require('../webhooks/fireblocks-signature');
+const sumsubCredentialService = require('../services/sumsub-credential-service');
+const sumsubClient   = require('../services/sumsub-client');
+const requestContext = require('../services/sumsub-request-context');
+const companyClientPersist = require('../services/company-client-persistence-service');
+const inboundFreezePersist = require('../services/inbound-freeze-persistence-service');
 
 const router = express.Router();
 
@@ -136,13 +144,28 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       console.warn('[FB] 无签名头（测试模式）');
     }
 
-    const { eventType, isCreate, isCompleted, data, resourceId, workspaceId } = parseWebhookPayload(rawBody);
+    const { eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId } = parseWebhookPayload(rawBody);
     console.log(`[FB] 收到事件: ${eventType} | resourceId=${resourceId || '-'} | id=${data?.id || '-'} | workspaceId=${workspaceId || '-'}`);
     checkKnownWorkspace(workspaceId, { eventType, resourceId, txnId: data?.id || resourceId || null, source: 'real' });
 
     if (isCreate) {
-      const result = await txnService.handleTransactionCreated(data, config.sumsub.defaultEnv, resourceId, workspaceId);
-      recordEvent(result, config.sumsub.defaultEnv, 'real');
+      // 自动化出/入金按 workspaceId 找该 Workspace 绑定的 Sumsub 凭证（见"⚙️ 凭证设置"面板 +
+      // Workspace 管理面板的绑定下拉框）；未绑定则退回一直以来的 config.sumsub.defaultEnv。
+      // Automated outbound/inbound resolves the Sumsub credential bound to this workspaceId (see
+      // the "Credential Settings" panel + the Workspace management binding dropdown); falls back
+      // to the long-standing config.sumsub.defaultEnv when unbound.
+      const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
+      const envName = boundCred ? boundCred.env : config.sumsub.defaultEnv;
+      const run = async () => {
+        const result = await txnService.handleTransactionCreated(data, envName, resourceId, workspaceId);
+        recordEvent(result, envName, 'real');
+      };
+      if (boundCred) {
+        await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+        await requestContext.runWithClientId(boundCred.clientId, run);
+      } else {
+        await run();
+      }
     } else if (isCompleted) {
       // 出金交易链上确认完成 → 把 txHash 回传更新到对应的 Sumsub Travel Rule 记录
       // Outbound transaction confirmed on-chain → write the txHash back to the corresponding Sumsub Travel Rule record
@@ -160,6 +183,42 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       // Top-up/withdraw: if this transaction was initiated by the "withdraw" flow (best-effort,
       // silently skipped on no match), release the hold + call Integral to debit and mark it completed
       await balanceOps.handleWithdrawCompleted(fbTxnId, txHash);
+    } else if (isVaultAssetAdded) {
+      // Vault 账户新挂载了一个资产 → 解析地址+链信息缓存 → 未登记绑定且 workspace 唯一绑定
+      // 一个本公司客户时自动绑定 Vault/Payment（同一套 workspaceId → Sumsub 凭证解析逻辑，
+      // 复用 isCreate 分支已有的模式，因为自动绑定也会调用 Sumsub payments 接口）
+      // A Vault account just had a new asset attached -> resolve address+chain info into the
+      // cache -> auto-bind Vault/Payment when unbound and the workspace has exactly one company
+      // client (same workspaceId -> Sumsub credential resolution as the isCreate branch above,
+      // since auto-binding also calls the Sumsub payments endpoint)
+      const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
+      const envName = boundCred ? boundCred.env : config.sumsub.defaultEnv;
+      const run = async () => {
+        const result = await companyClientService.handleVaultAssetAddedWebhook(data, workspaceId, envName);
+        console.log(`[FB] vault_account.asset.added 处理结果: action=${result.action} vault=${data?.accountId} asset=${data?.assetId}`);
+        vaultAssetLog.add({ _receivedAt: new Date().toISOString(), workspaceId, data, env: envName, ...result });
+      };
+      if (boundCred) {
+        await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+        await requestContext.runWithClientId(boundCred.clientId, run);
+      } else {
+        await run();
+      }
+    } else if (isWalletAssetAdded) {
+      // 白名单钱包（External/Internal）新挂载了一个资产 → 解析链信息缓存 + 联动写入交易对手
+      // 地址簿 → 未关联本公司客户且 workspace 唯一绑定一个本公司客户时自动关联。全程不调用
+      // Sumsub API（纯本地表操作），不需要 isCreate/isVaultAssetAdded 分支那套凭证解析 +
+      // runWithClientId 包裹，env 由 handleWalletAssetAddedWebhook() 内部自行解析
+      // （见该函数头部注释）。
+      // A whitelisted wallet (External/Internal) just had a new asset attached -> resolve chain
+      // info into the cache + write through to the counterparty directory -> auto-link a company
+      // client when unlinked and the workspace has exactly one bound. Never calls the Sumsub API
+      // (pure local-table operations), so it doesn't need the credential-resolution +
+      // runWithClientId wrapping used by the isCreate/isVaultAssetAdded branches — env is resolved
+      // internally by handleWalletAssetAddedWebhook() (see that function's header comment).
+      const result = await whitelistAddressService.handleWalletAssetAddedWebhook(eventType, data, workspaceId);
+      console.log(`[FB] ${eventType} 处理结果: action=${result.action} wallet=${data?.walletId} asset=${data?.assetId}`);
+      whitelistWalletAssetLog.add({ _receivedAt: new Date().toISOString(), eventType, workspaceId, data, ...result });
     }
   } catch (e) {
     console.error('[FB] Webhook 处理异常:', e.message, e.stack?.split('\n')[1] || '');
@@ -207,10 +266,30 @@ router.post('/test/outbound', async (req, res) => {
     const redirectUrl = `${config.app.baseUrl}/travel-rule.html?${params.toString()}`;
 
     checkKnownWorkspace(req.body.workspaceId, { eventType: 'test.outbound', txnId: mockData.id, source: 'mock' });
-    const result = await txnService.handleTransactionCreated(mockData, req.body.env, null, req.body.workspaceId || null);
-    recordEvent(result, req.body.env || config.sumsub.defaultEnv, 'mock');
-
-    res.json({ success: true, result: { ...result, txnInfo: undefined }, redirectUrl });
+    // 2026-08-08 修复：此前直接用 req.body.env 调用 handleTransactionCreated，完全没有走真实
+    // webhook 处理器（isCreate 分支）已有的 workspaceId → 绑定凭证解析 + runWithClientId 包裹，
+    // 导致这个模拟面板测出来的行为和真实 webhook 不一致——workspace 绑定了凭证也不会用上，
+    // 静默落到静态 .env 默认凭证。现在复用同一套解析逻辑，让模拟结果真正代表真实 webhook 的行为。
+    // Fixed 2026-08-08: this previously called handleTransactionCreated with req.body.env directly,
+    // entirely bypassing the workspaceId -> bound-credential resolution + runWithClientId wrapping
+    // that the real webhook handler (the isCreate branch) already has — meaning this simulation
+    // panel's behavior diverged from the real webhook: a workspace-bound credential would silently
+    // never get used, falling through to the static .env default instead. Now reuses the same
+    // resolution logic so simulated results actually represent real webhook behavior.
+    const boundCred = await sumsubCredentialService.resolveForWorkspace(req.body.workspaceId);
+    const envName = boundCred ? boundCred.env : (req.body.env || config.sumsub.defaultEnv);
+    const runMock = async () => {
+      const result = await txnService.handleTransactionCreated(mockData, envName, null, req.body.workspaceId || null);
+      recordEvent(result, envName, 'mock');
+      res.json({ success: true, result: { ...result, txnInfo: undefined }, redirectUrl });
+    };
+    if (boundCred) {
+      await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+      await requestContext.runWithClientId(boundCred.clientId, runMock);
+    } else {
+      await runMock();
+    }
+    return;
   } catch (e) {
     console.error('[FB Test Outbound]', e.message);
     res.status(500).json({ success: false, error: e?.response?.data || e.message });
@@ -243,10 +322,25 @@ router.post('/test/inbound', async (req, res) => {
     };
 
     checkKnownWorkspace(req.body.workspaceId, { eventType: 'test.inbound', txnId: mockData.id, source: 'mock' });
-    const result = await txnService.handleTransactionCreated(mockData, req.body.env, null, req.body.workspaceId || null);
-    recordEvent(result, req.body.env || config.sumsub.defaultEnv, 'mock');
-
-    res.json({ success: true, result: { ...result, txnInfo: undefined } });
+    // 2026-08-08 修复：与 /test/outbound 同一个问题，见该路由的注释——此前未走 workspaceId →
+    // 绑定凭证解析，模拟结果和真实 webhook 行为不一致。
+    // Fixed 2026-08-08: same issue as /test/outbound, see that route's comment — previously skipped
+    // the workspaceId -> bound-credential resolution, so the simulated result diverged from real
+    // webhook behavior.
+    const boundCred = await sumsubCredentialService.resolveForWorkspace(req.body.workspaceId);
+    const envName = boundCred ? boundCred.env : (req.body.env || config.sumsub.defaultEnv);
+    const runMock = async () => {
+      const result = await txnService.handleTransactionCreated(mockData, envName, null, req.body.workspaceId || null);
+      recordEvent(result, envName, 'mock');
+      res.json({ success: true, result: { ...result, txnInfo: undefined } });
+    };
+    if (boundCred) {
+      await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+      await requestContext.runWithClientId(boundCred.clientId, runMock);
+    } else {
+      await runMock();
+    }
+    return;
   } catch (e) {
     console.error('[FB Test Inbound]', e.message);
     res.status(500).json({ success: false, error: e?.response?.data || e.message });
@@ -270,19 +364,25 @@ router.post('/resend-email', async (req, res) => {
     }
 
     let sdkToken = null;
+    let sdkUrl   = null;
     if (txnInfo.direction === 'in') {
       // 入金：重新生成 WebSDK token（After Deposit 方式）
       // Inbound: regenerate the WebSDK token (After Deposit method)
       const tokenData = await trService.initInboundWebSDK(txnInfo, envName);
       sdkToken = tokenData.token;
+      sdkUrl   = trService.resolveSdkUrl(tokenData, 'in');
     } else if (event.applicantId) {
       // 出金：通过 applicantId 重新生成 WebSDK token
       // Outbound: regenerate the WebSDK token via applicantId
       const tokenData = await trService.initWebSDKToken(txnInfo.userId, txnInfo, envName);
       sdkToken = tokenData.token;
+      sdkUrl   = trService.resolveSdkUrl(tokenData, 'out');
     }
 
-    await notify.sendTransactionEmail({ toEmail, toName: txnInfo.userName, sdkToken, txnInfo });
+    // toName 不传（这条事件没有可信的已登记公司客户名可用），邮件模板统一显示 "Customer"
+    // toName is omitted (this event has no trustworthy registered-company-client name available),
+    // the email template uniformly shows "Customer"
+    await notify.sendTransactionEmail({ toEmail, sdkUrl, txnInfo });
 
     event.emailSent  = true;
     event.emailTo    = toEmail;
@@ -309,8 +409,18 @@ router.post('/freeze/register', (req, res) => {
     frozenAt  : frozenAt || new Date().toISOString(),
     frozen    : true,
     workspaceId: workspaceId || null,
+    applicantId: applicantId || null,
+    kytTxnId  : kytTxnId || null,
   };
-  const keys = [];
+  // 'fb:' key 必须始终登记——它是 freeze-store.js 里唯一保证不会被同一 applicantId 下另一笔交易
+  // 覆盖的 key，freeze-coordinator-service.js 的 kytTxnId 消歧绑定逻辑依赖它枚举候选记录
+  // （见 freeze-store.js 头部注释）。
+  // The 'fb:' key must always be registered — it's the one key in freeze-store.js guaranteed never
+  // to be overwritten by another transaction under the same applicantId; freeze-coordinator-service.js's
+  // kytTxnId disambiguation-binding logic depends on it to enumerate candidates (see the header
+  // comment in freeze-store.js).
+  const keys = [`fb:${fbTxnId}`];
+  freezeStore.set(`fb:${fbTxnId}`, entry);
   if (kytTxnId)   { freezeStore.set(kytTxnId,            entry); keys.push(kytTxnId); }
   if (applicantId) { freezeStore.set(`app:${applicantId}`, entry); keys.push(`app:${applicantId}`); }
 
@@ -395,6 +505,17 @@ router.post('/unfreeze', async (req, res) => {
     const event = fbEventLog.find((e) => e.txnInfo?.txnId === fbTxnId);
     if (event) Object.assign(event, { frozen: false, unfrozenAt, trRejected: false });
     await fbTxnPersist.updateFreezeState(fbTxnId, { frozen: false, unfrozenAt });
+    // 同步更新活跃冻结队列影子表——自动解冻路径（freeze-coordination.service.js 的 approved 分支，
+    // 经 freeze-coordinator-service.js 的 syncFbEventLog()）两处都会更新，手工解冻此前只更新了
+    // 上面的 fbTxnPersist（完整历史表），漏了这一张，导致手工放行过的交易会残留在"活跃冻结队列"
+    // 里（该表主要用于服务重启后重新加载 freezeStore，见 src/index.js 的启动流程）。
+    // Also syncs the active-freeze-queue shadow table — the auto-unfreeze path (the approved branch
+    // in freeze-coordination.service.js, via syncFbEventLog() in freeze-coordinator-service.js)
+    // updates both places; manual unfreeze previously only updated fbTxnPersist above (the full
+    // history table) and missed this one, leaving manually-released transactions lingering in the
+    // "active freeze queue" (mainly used to reload freezeStore after a service restart, see the
+    // startup flow in src/index.js).
+    await inboundFreezePersist.markUnfrozen(fbTxnId);
 
     res.json({ success: true, data, unfrozenAt, workspaceId });
   } catch (e) {
@@ -412,13 +533,34 @@ router.get('/webhook/recent', (req, res) => {
 // ── Workspace 管理（多 workspace 凭证：Workspace ID + API Key + 私钥）───
 // Workspace management (multi-workspace credentials: Workspace ID + API Key + private key)
 
-// GET /api/fireblocks/workspaces — 列出已配置的 workspace（apiKey 已脱敏）
-// GET /api/fireblocks/workspaces — list configured workspaces (apiKey masked)
-router.get('/workspaces', (req, res) => {
+// GET /api/fireblocks/workspaces — 列出已配置的 workspace（apiKey 已脱敏），
+// 附带每个 workspace 绑定的 Sumsub 凭证概要（sumsubCredential: null 代表未绑定，走系统默认兜底）
+// GET /api/fireblocks/workspaces — list configured workspaces (apiKey masked), each annotated
+// with its bound Sumsub credential summary (sumsubCredential: null means unbound, falls back to
+// the system default)
+router.get('/workspaces', async (req, res) => {
   try {
-    res.json({ success: true, data: workspaceService.list() });
+    const workspaces = workspaceService.list();
+    const bindings = await sumsubCredentialService.listWorkspaceBindings();
+    const data = workspaces.map(ws => ({ ...ws, sumsubCredential: bindings[ws.id] || null }));
+    res.json({ success: true, data });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// PUT /api/fireblocks/workspaces/:workspaceId/sumsub-binding — 绑定/更新该 workspace 使用的 Sumsub 凭证
+// PUT /api/fireblocks/workspaces/:workspaceId/sumsub-binding — bind/update the Sumsub credential this workspace uses
+// body: { credentialId }；credentialId 必须是已存在且启用中的凭证（校验见 sumsub-credential-service.bindWorkspace）
+// body: { credentialId }; credentialId must reference an existing, active credential (validated in sumsub-credential-service.bindWorkspace)
+router.put('/workspaces/:workspaceId/sumsub-binding', async (req, res) => {
+  try {
+    const { credentialId } = req.body;
+    if (!credentialId) return res.status(400).json({ success: false, error: 'credentialId is required' });
+    const result = await sumsubCredentialService.bindWorkspace(req.params.workspaceId, credentialId);
+    res.json({ success: true, data: result });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
   }
 });
 
@@ -428,11 +570,138 @@ router.get('/workspaces', (req, res) => {
 // secretKeyPem 为私钥文件的 PEM 文本内容（前端用 FileReader 读取 .key 文件后以字符串传入，不走 multipart 上传）
 // secretKeyPem is the private key file's PEM text content (the frontend reads the .key file via
 // FileReader and passes it as a string, no multipart upload involved)
-router.post('/workspaces', (req, res) => {
+//
+// 凭证写入成功后自动触发一次该 workspace 的 Vault 地址缓存同步（best-effort，不影响本次添加
+// 凭证本身的成功结果）——workspaceService.add() 已经把新凭证同步进了 config.fireblocks.workspaces
+// 内存态，此刻 fbClient.isConfigured(id) 立即为 true，可以直接同步，不必等用户再手动去
+// "Vault 地址缓存"卡片点一次同步，减少新增 workspace 后的操作步骤。同步失败（如 API Key
+// 权限不足）只在响应里附带 vaultSync.error，不影响 workspace 凭证已经添加成功这一事实。
+// After the credentials are successfully written, automatically triggers one Vault-address-cache
+// sync for this workspace (best-effort, does not affect the success of adding the credential
+// itself) — workspaceService.add() has already synced the new credential into
+// config.fireblocks.workspaces' in-memory state, so fbClient.isConfigured(id) is immediately true
+// and syncing can happen right away, sparing the user a separate manual "sync" click on the Vault
+// address cache card afterward. A sync failure (e.g. insufficient API Key permissions) is only
+// surfaced via vaultSync.error in the response — it doesn't affect the fact that the workspace
+// credential was already added successfully.
+router.post('/workspaces', async (req, res) => {
   try {
     const { id, label, apiKey, secretKeyPem } = req.body;
     const entry = workspaceService.add({ id, label, apiKey, secretKeyPem });
+
+    let vaultSync = null;
+    try {
+      vaultSync = await vaultAddressService.syncAddresses(id);
+    } catch (e) {
+      vaultSync = { success: false, error: e?.response?.data || e.message };
+    }
+
+    // 同样 best-effort 触发一次白名单地址缓存同步（与上面 Vault 同步同一个道理：凭证刚写入
+    // config.fireblocks.workspaces 内存态就已经生效，不用等用户再去"📇 白名单地址缓存"卡片
+    // 手动点一次同步），失败只在响应里附带 whitelistSync.error，不影响凭证已添加成功这一事实
+    // Also best-effort triggers a whitelist address cache sync (same rationale as the Vault sync
+    // above — the credential is already live in config.fireblocks.workspaces' in-memory state the
+    // moment it's written, no need to make the user separately click "sync" on the "Whitelist
+    // Address Cache" card afterward); a failure is only surfaced via whitelistSync.error in the
+    // response, it doesn't affect the fact that the credential was already added successfully
+    let whitelistSync = null;
+    try {
+      whitelistSync = await whitelistAddressService.syncAddresses(id);
+    } catch (e) {
+      whitelistSync = { success: false, error: e?.response?.data || e.message };
+    }
+
+    res.json({ success: true, data: entry, vaultSync, whitelistSync });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+// PATCH /api/fireblocks/workspaces/:id — 只改 label，不动凭证本身
+// PATCH /api/fireblocks/workspaces/:id — renames only the label, credentials untouched
+// body: { label }
+router.patch('/workspaces/:id', (req, res) => {
+  try {
+    const entry = workspaceService.updateLabel(req.params.id, req.body.label);
     res.json({ success: true, data: entry });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+// DELETE /api/fireblocks/workspaces/:id — 删除一个 workspace 的凭证（不含默认/单 workspace 凭证），
+// 并级联清理这个 workspace 名下的全部数据（用户已确认接受这个联动语义，2026-08-08）：
+//   1. Vault 地址缓存 / 白名单地址缓存 —— 这两份缓存只是"实时查询未命中时的兜底数据"，凭证没了
+//      就再也无法刷新，直接删除（vaultAddressService.deleteByWorkspace / whitelistAddressService.deleteByWorkspace）
+//   2. 本公司客户与这个 workspace 的绑定关系 —— 清空 fireblocks_workspace_id，客户本身不删除，
+//      只是失去 workspace 归属，需要运营后续手动重新绑定（companyClientPersist.unbindWorkspace()）
+//   3. 这些客户名下的 Vault/Payment 绑定 —— 和上一步在同一个函数、同一个事务里一并删除（vault
+//      account id 是该 workspace 专属的，脱离凭证就再也无法解析，重新绑定 workspace 后也必须
+//      重新走一遍"🔗 Vault/Payment 绑定"步骤，见 unbindWorkspace() 的详细注释）
+//   4. Sumsub 凭证绑定（fireblocks_workspace_sumsub_bindings）—— 解除，避免以后复用同一个
+//      workspaceId 时意外继承一条指向已删除凭证的旧绑定
+// 第1步之后的 4 项都是 best-effort：任意一项失败只记日志、通过响应体的 warnings 字段告知调用方，
+// 不影响凭证本身已经删除这个核心结果（凭证文件系统操作和数据库操作不在同一个事务里，没法做到
+// "要么全部成功要么全部回滚"）。
+// DELETE /api/fireblocks/workspaces/:id — deletes a workspace's credentials (excludes the
+// default/single-workspace credentials), and cascades cleanup across everything under that
+// workspace (user confirmed this cascading semantics, 2026-08-08):
+//   1. Vault address cache / whitelist address cache — these are purely "fallback data for when
+//      the live query misses"; once the credentials are gone they can never be refreshed again, so
+//      they're deleted outright (vaultAddressService.deleteByWorkspace /
+//      whitelistAddressService.deleteByWorkspace)
+//   2. Company clients' binding to this workspace — clears fireblocks_workspace_id; the clients
+//      themselves are not deleted, they just lose their workspace association and need an operator
+//      to manually rebind them afterward (companyClientPersist.unbindWorkspace())
+//   3. Those same clients' Vault/Payment bindings — deleted together with step 2, in the same
+//      function/transaction (the vault account ids are specific to this workspace and can never be
+//      resolved once its credentials are gone; rebinding to a different workspace still requires
+//      redoing the "🔗 Vault/Payment Binding" step from scratch — see unbindWorkspace()'s detailed
+//      comment)
+//   4. Sumsub credential binding (fireblocks_workspace_sumsub_bindings) — removed, so reusing the
+//      same workspaceId later doesn't unexpectedly inherit a stale binding pointing at deleted
+//      credentials
+// All 4 steps after step 1 are best-effort: any single failure is only logged and surfaced via the
+// response body's warnings field — it doesn't affect the core fact that the credentials themselves
+// were already deleted (the credential filesystem operation and the database operations aren't in
+// one shared transaction, so "all succeed or all roll back" isn't achievable end-to-end).
+router.delete('/workspaces/:id', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const result = workspaceService.remove(id);
+
+    const warnings = [];
+    let deletedVaultAddresses = 0;
+    let deletedWhitelistAddresses = 0;
+    let unboundClientIds = [];
+
+    try {
+      deletedVaultAddresses = await vaultAddressService.deleteByWorkspace(id);
+    } catch (e) {
+      warnings.push(`Vault 地址缓存清理失败: ${e.message}`);
+    }
+    try {
+      deletedWhitelistAddresses = await whitelistAddressService.deleteByWorkspace(id);
+    } catch (e) {
+      warnings.push(`白名单地址缓存清理失败: ${e.message}`);
+    }
+    try {
+      unboundClientIds = await companyClientPersist.unbindWorkspace(id);
+    } catch (e) {
+      warnings.push(`本公司客户解绑失败: ${e.message}`);
+    }
+    try {
+      await sumsubCredentialService.unbindWorkspace(id);
+    } catch (e) {
+      warnings.push(`Sumsub 凭证绑定解除失败: ${e.message}`);
+    }
+
+    res.json({
+      success: true,
+      data: result,
+      cleanup: { deletedVaultAddresses, deletedWhitelistAddresses, unboundClientIds },
+      warnings: warnings.length ? warnings : undefined,
+    });
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
   }
@@ -442,6 +711,33 @@ router.post('/workspaces', (req, res) => {
 // GET /api/fireblocks/workspaces/alerts — recent webhook/mock events carrying an unregistered workspaceId
 router.get('/workspaces/alerts', (req, res) => {
   res.json({ success: true, data: wsAlertLog.recent(20) });
+});
+
+// GET /api/fireblocks/vault-asset-events — 最近处理过的 vault_account.asset.added webhook 事件
+// （含自动绑定结果），action='skipped' + reason='multiple_clients_for_workspace' 的条目需要
+// 运营去"🔗 Vault/Payment 绑定"面板手动判断归属（见 company-client-service.js 的
+// handleVaultAssetAddedWebhook() 头部注释）
+// GET /api/fireblocks/vault-asset-events — recently processed vault_account.asset.added webhook
+// events (including the auto-bind outcome); entries with action='skipped' +
+// reason='multiple_clients_for_workspace' need an operator to manually decide ownership in the
+// "Vault/Payment Binding" panel (see the header comment on handleVaultAssetAddedWebhook() in
+// company-client-service.js)
+router.get('/vault-asset-events', (req, res) => {
+  res.json({ success: true, data: vaultAssetLog.recent(50) });
+});
+
+// GET /api/fireblocks/whitelist-wallet-events — 最近处理过的 internal_wallet.asset.added /
+// external_wallet.asset.added webhook 事件（含自动关联结果），action='skipped' +
+// reason='multiple_clients_for_workspace' 的条目需要运营去"📋 已录入的对手方"列表手动关联
+// 本公司客户（见 fireblocks-whitelist-address-service.js 的 handleWalletAssetAddedWebhook()
+// 头部注释）
+// GET /api/fireblocks/whitelist-wallet-events — recently processed internal_wallet.asset.added /
+// external_wallet.asset.added webhook events (including the auto-link outcome); entries with
+// action='skipped' + reason='multiple_clients_for_workspace' need an operator to manually link a
+// company client in the "Entered Counterparties" list (see the header comment on
+// handleWalletAssetAddedWebhook() in fireblocks-whitelist-address-service.js)
+router.get('/whitelist-wallet-events', (req, res) => {
+  res.json({ success: true, data: whitelistWalletAssetLog.recent(50) });
 });
 
 // ── 交易记录查询（数据库持久化，跨重启）───────────────────
@@ -480,10 +776,17 @@ router.post('/vault-addresses/sync', async (req, res) => {
   }
 });
 
-// GET /api/fireblocks/vault-addresses — 列出已缓存的地址（可选 ?workspaceId= 过滤）
-// GET /api/fireblocks/vault-addresses — list cached addresses (optional ?workspaceId= filter)
+// GET /api/fireblocks/vault-addresses — 列出已缓存的地址（可选 ?workspaceId= 过滤），分页返回
+// GET /api/fireblocks/vault-addresses — list cached addresses (optional ?workspaceId= filter), paginated
+// query: workspaceId? page?（默认1）pageSize?（默认20，管理面板列表分页；传更大的值可一次性
+// 取完某个 workspace 的全部地址，供"从缓存选择绑定客户 Payment"的选择器使用，不强制分页）
+// query: workspaceId? page? (default 1) pageSize? (default 20, for the admin panel's list
+// pagination; pass a larger value to fetch a whole workspace's addresses in one call, for the
+// "bind client payment from cache" picker, without being forced through pagination)
 router.get('/vault-addresses', async (req, res) => {
-  res.json({ success: true, data: await vaultAddressService.list(req.query.workspaceId || undefined) });
+  const { workspaceId, page, pageSize } = req.query;
+  const result = await vaultAddressService.list({ workspaceId: workspaceId || undefined, page, pageSize });
+  res.json({ success: true, data: result.items, total: result.total, page: result.page, pageSize: result.pageSize });
 });
 
 // ── 白名单地址缓存（External/Internal Wallet 地址解析依据，与上方 Vault 地址缓存互补）──────
@@ -501,10 +804,14 @@ router.post('/whitelist-addresses/sync', async (req, res) => {
   }
 });
 
-// GET /api/fireblocks/whitelist-addresses — 列出已缓存的白名单地址（可选 ?workspaceId= 过滤）
-// GET /api/fireblocks/whitelist-addresses — list cached whitelist addresses (optional ?workspaceId= filter)
+// GET /api/fireblocks/whitelist-addresses — 列出已缓存的白名单地址，分页返回
+// GET /api/fireblocks/whitelist-addresses — list cached whitelist addresses, paginated
+// query: workspaceId?（'__default__' 代表默认单 Workspace 凭证）page?（默认1）pageSize?（默认10）
+// query: workspaceId? ('__default__' means the default single-workspace credentials) page? (default 1) pageSize? (default 10)
 router.get('/whitelist-addresses', async (req, res) => {
-  res.json({ success: true, data: await whitelistAddressService.list(req.query.workspaceId || undefined) });
+  const { workspaceId, page, pageSize } = req.query;
+  const result = await whitelistAddressService.list({ workspaceId: workspaceId || undefined, page, pageSize });
+  res.json({ success: true, data: result.items, total: result.total, page: result.page, pageSize: result.pageSize });
 });
 
 // ── 入金预检队列（对手方 VASP 主动发起的 Incoming Transfer Request）─────

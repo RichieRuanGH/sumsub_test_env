@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS travel_rule_company_clients (
   external_user_id         VARCHAR(255) UNIQUE NOT NULL,
   fireblocks_workspace_id  VARCHAR(128) NOT NULL,
   sumsub_applicant_id      VARCHAR(64) UNIQUE,          -- 创建成功后回填 / filled in after successful creation
-  company_info             JSONB NOT NULL,              -- type/nameType/fullName/fullNameEn/address/ceo/residenceCountry 等 / etc.
+  company_info             JSONB NOT NULL,              -- companyName/registrationNumber/country（Sumsub KYB fixedInfo.companyInfo 字段）/ etc.
   level_name               VARCHAR(255),
   notify_email             VARCHAR(255),                -- 逐客户配置的合规提醒邮箱 / per-client compliance notification email
   kyb_status                VARCHAR(20) NOT NULL DEFAULT 'pending',  -- 'pending' | 'approved' | 'rejected'（由 applicantReviewed webhook 回填）/ (filled in by the applicantReviewed webhook)
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS travel_rule_automation_events (
   to_wallet             VARCHAR(255),
   amount                NUMERIC,
   currency_code         VARCHAR(20),
-  match_status          VARCHAR(30),               -- 'matched_auto_submitted' | 'matched_directory_fallback' | 'matched_websdk_fallback' | 'matched_kyb_pending' | 'no_client_match' | 'error'
+  match_status          VARCHAR(30),               -- 'matched_auto_submitted' | 'matched_directory_fallback' | 'matched_websdk_fallback' | 'matched_no_applicant' | 'no_client_match' | 'error'（'matched_kyb_pending' 为历史值，KYB 不再阻塞自动化后不再产生，仅存量数据可能出现 / legacy value, no longer produced now that KYB no longer gates automation — may still appear in existing rows）
   tr_txn_id             VARCHAR(64),               -- Sumsub KYT 记录 ID，与 applicantKytTxnApproved/Rejected webhook 关联 / Sumsub KYT record ID, correlated with the applicantKytTxnApproved/Rejected webhook
   tr_outcome            VARCHAR(20) DEFAULT 'pending',  -- 'pending' | 'approved' | 'rejected' | 'on_hold'
   email_sent            BOOLEAN DEFAULT false,

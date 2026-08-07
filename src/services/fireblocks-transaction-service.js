@@ -17,7 +17,6 @@ const trService        = require('./travel-rule-service');
 const notify            = require('./notification-service');
 const freezeStore      = require('./freeze-store');
 const trHashSync       = require('./tr-hash-sync-service');
-const counterpartyProfileService = require('./counterparty-profile-service');
 const counterpartyCapture        = require('./counterparty-profile-capture-service');
 const incomingRequestPersist     = require('./incoming-request-persistence-service');
 const companyOutboundService     = require('./company-outbound-service');
@@ -31,14 +30,16 @@ const inboundFreezePersist       = require('./inbound-freeze-persistence-service
  * External/Internal Wallet 而非直接填写地址的场景——此时 entity 只有
  * { type, id, name, subType },没有原始地址)。
  *
- * 解析顺序(每一步都按 entity.type 分派到对应的 Fireblocks 概念,不再对所有类型都套用
- * "vault 账户"接口——这是修复前的问题所在:EXTERNAL_WALLET/INTERNAL_WALLET 的 id 根本不是
- * 合法的 vault account id,套用 vault 接口只会 404):
- *   1. 实时调用 Fireblocks API 按类型查询(VAULT_ACCOUNT → getVaultAddress,
- *      EXTERNAL_WALLET → getExternalWalletAsset, INTERNAL_WALLET → getInternalWalletAsset)
- *   2. 实时查询未命中(未配置该 Workspace 凭证、接口临时不可用、或目标属于我们没有 API 权限
- *      访问的对方 Workspace 等)→ 回退查询本地"中间表"缓存(按 entity 类型分别查
- *      fireblocks_vault_addresses / fireblocks_whitelisted_addresses,需提前手动"同步"过)
+ * 解析顺序（2026-08-08 调整为中间表优先，之前是实时 API 优先——中间表查询是纯本地数据库读取，
+ * 不发外部请求，比每次都打一次 Fireblocks API 更快、也不受 Fireblocks 接口限流/网络抖动影响；
+ * 只有中间表未命中（比如这个 vault/白名单地址是上次"同步"之后才新增的，缓存还没来得及更新）
+ * 才回退到实时 API 兜底，保证新数据依然能解析出来，不会因为顺序调整就漏判）：
+ *   1. 查本地"中间表"缓存，按 entity 类型分派（VAULT_ACCOUNT → fireblocks_vault_addresses，
+ *      EXTERNAL_WALLET/INTERNAL_WALLET → fireblocks_whitelisted_addresses，需提前手动"同步"过）
+ *   2. 中间表未命中 → 实时调用 Fireblocks API 按类型查询(VAULT_ACCOUNT → getVaultAddress,
+ *      EXTERNAL_WALLET → getExternalWalletAsset, INTERNAL_WALLET → getInternalWalletAsset)，
+ *      不再对所有类型都套用"vault 账户"接口——这是更早之前修复过的问题：EXTERNAL_WALLET/
+ *      INTERNAL_WALLET 的 id 根本不是合法的 vault account id，套用 vault 接口只会 404
  * 两步都未命中则返回 null,调用方会再退到 walletId 字段、最终整体判定为地址缺失。
  *
  * Resolves the raw on-chain address for one side (entity) of source/destination, used when the
@@ -47,17 +48,21 @@ const inboundFreezePersist       = require('./inbound-freeze-persistence-service
  * name rather than a directly-entered address — in which case entity only has
  * { type, id, name, subType }, no raw address).
  *
- * Resolution order (each step dispatches by entity.type to the matching Fireblocks concept,
- * instead of applying the "vault account" endpoint to every type — which was the bug: an
- * EXTERNAL_WALLET/INTERNAL_WALLET id is simply not a valid vault account id, so applying the vault
- * endpoint to it just 404s):
- *   1. Live Fireblocks API call dispatched by type (VAULT_ACCOUNT → getVaultAddress,
- *      EXTERNAL_WALLET → getExternalWalletAsset, INTERNAL_WALLET → getInternalWalletAsset)
- *   2. Live query miss (no credentials configured for that Workspace, endpoint temporarily
- *      unavailable, or the target belongs to a counterparty Workspace we have no API access to,
- *      etc.) → falls back to the local "intermediate table" cache (queries
- *      fireblocks_vault_addresses / fireblocks_whitelisted_addresses by entity type, which must
- *      have been synced beforehand via the manual "sync" action)
+ * Resolution order (switched to cache-first on 2026-08-08, previously live-API-first — the
+ * intermediate-table lookup is a pure local database read with no outbound request, faster than
+ * hitting the Fireblocks API every time and immune to Fireblocks-side rate limiting/network
+ * jitter; only on a cache miss — e.g. a vault/whitelist address added after the last manual "sync"
+ * hasn't reached the cache yet — does it fall back to the live API, so newly-added data still
+ * resolves correctly and nothing gets missed just because the order changed):
+ *   1. Query the local "intermediate table" cache, dispatched by entity type (VAULT_ACCOUNT →
+ *      fireblocks_vault_addresses, EXTERNAL_WALLET/INTERNAL_WALLET →
+ *      fireblocks_whitelisted_addresses, which must have been synced beforehand via the manual
+ *      "sync" action)
+ *   2. Cache miss → live Fireblocks API call dispatched by type (VAULT_ACCOUNT → getVaultAddress,
+ *      EXTERNAL_WALLET → getExternalWalletAsset, INTERNAL_WALLET → getInternalWalletAsset) —
+ *      never applies the "vault account" endpoint to every type — a bug fixed earlier: an
+ *      EXTERNAL_WALLET/INTERNAL_WALLET id is simply not a valid vault account id, so applying the
+ *      vault endpoint to it just 404s
  * Returns null if neither step hits; the caller then falls back further to the walletId field, and
  * ultimately treats the address as missing overall.
  *
@@ -71,6 +76,25 @@ async function resolveAddress(entity, assetId, workspaceId, label) {
   const id   = entity?.id;
   if (!id || !assetId) return null;
 
+  // 中间表优先：本地数据库读取，不发外部请求
+  // Intermediate-table first: a local database read, no outbound request
+  if (type === 'VAULT_ACCOUNT') {
+    const cached = await vaultAddressService.resolveVaultAddress({ workspaceId, vaultAccountId: id, assetId });
+    if (cached?.address) {
+      console.log(`[FB] ${label}钱包中间表命中: vault=${id} → ${cached.address}`);
+      return cached.address;
+    }
+  } else if (type === 'EXTERNAL_WALLET' || type === 'INTERNAL_WALLET') {
+    const cached = await whitelistAddressService.resolveWallet({ workspaceId, walletType: type, walletId: id, assetId });
+    if (cached?.address) {
+      console.log(`[FB] ${label}钱包中间表命中: ${type}=${id} → ${cached.address}`);
+      return cached.address;
+    }
+  }
+
+  // 中间表未命中才回退实时 API（新增的、还没同步过的 vault/白名单地址走这里兜底）
+  // Only falls back to the live API on a cache miss (catches newly-added vault/whitelist
+  // addresses that haven't been synced yet)
   if (fbClient.isConfigured(workspaceId)) {
     try {
       let address = null;
@@ -89,23 +113,7 @@ async function resolveAddress(entity, assetId, workspaceId, label) {
       console.warn(`[FB] ${label}钱包实时查询失败 (type=${type} id=${id} asset=${assetId}):`, e?.response?.data || e.message);
     }
   } else {
-    console.warn(`[FB] Workspace(${workspaceId || 'default'}) 未配置 Fireblocks API 凭证，${label}钱包改走中间表查询`);
-  }
-
-  // 中间表兜底：按 entity 类型查对应的本地缓存
-  // Intermediate-table fallback: queries the matching local cache by entity type
-  if (type === 'VAULT_ACCOUNT') {
-    const cached = await vaultAddressService.resolveVaultAddress({ workspaceId, vaultAccountId: id, assetId });
-    if (cached?.address) {
-      console.log(`[FB] ${label}钱包中间表命中: vault=${id} → ${cached.address}`);
-      return cached.address;
-    }
-  } else if (type === 'EXTERNAL_WALLET' || type === 'INTERNAL_WALLET') {
-    const cached = await whitelistAddressService.resolveWallet({ workspaceId, walletType: type, walletId: id, assetId });
-    if (cached?.address) {
-      console.log(`[FB] ${label}钱包中间表命中: ${type}=${id} → ${cached.address}`);
-      return cached.address;
-    }
+    console.warn(`[FB] Workspace(${workspaceId || 'default'}) 未配置 Fireblocks API 凭证，${label}钱包中间表也未命中`);
   }
 
   return null;
@@ -211,6 +219,51 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
   const txnInfo = await extractTxnInfo(data, resourceId, workspaceId);
   console.log(`[FB] TRANSACTION | txnId=${txnInfo.txnId} | dir=${txnInfo.direction} | amount=${txnInfo.amount} | from=${txnInfo.fromWallet || '?'} | to=${txnInfo.toWallet || '?'} | env=${envName || 'default'}`);
 
+  // ── 同一本公司客户名下的内部 Vault 转账：跳过 Travel Rule，只记录，不冻结 ──
+  // ── Internal Vault transfer under the same company client: skip Travel Rule, record only, no freeze ──
+  // 双方都是同一个 workspace 内的 VAULT_ACCOUNT（source.type/destination.type 都是
+  // 'VAULT_ACCOUNT'——同一个 webhook 天然只属于一个 workspace，不需要额外比较 workspaceId），
+  // 且各自绑定的本公司客户是同一个（按 workspaceId+vaultAccountId/地址查两次
+  // findClientByVaultOrAddress，两边都命中且 client.id 相同）→ 判定为客户自己内部倒仓/资金调度，
+  // 不是两个不同实体之间的转账，不属于 Travel Rule 要覆盖的场景（提交上去也只会产生无意义的
+  // 自我验证请求，甚至因为发送方/受益人是同一人在 Sumsub 侧被拒绝），因此整个 TR 提交
+  // （出金分支1/2、入金 After Deposit 直接提交/WebSDK）全部跳过，入金也不执行冻结——
+  // 用户已确认这个判断逻辑和处理方式（2026-08-08）。
+  // 仍然要落一条记录到 fb-transaction-persistence-service（这也是本项目里其它自动化分支共用的
+  // 同一张审计表），保留可追溯性；action 用一个独立值（不是 'skipped'），确保
+  // fireblocks-routes.js 的 recordEvent() 不会因为看到 'skipped' 就整体跳过落库。
+  // Both ends are VAULT_ACCOUNT within the same workspace (source.type/destination.type are both
+  // 'VAULT_ACCOUNT' — a single webhook is inherently scoped to one workspace, no separate
+  // workspaceId comparison needed), and each side's bound company client is the same one (queried
+  // twice via findClientByVaultOrAddress by workspaceId+vaultAccountId/address, both hit and
+  // client.id matches) → judged to be the client's own internal fund shuffling, not a transfer
+  // between two distinct entities — not a scenario Travel Rule is meant to cover (submitting it
+  // would only produce a meaningless self-verification request, and could even get rejected by
+  // Sumsub for sender/beneficiary being the same person) — so the entire TR submission (outbound
+  // Branch 1/2, inbound After Deposit direct-submit/WebSDK) is skipped outright, and inbound freeze
+  // is not executed either — this decision logic and handling were confirmed with the user
+  // (2026-08-08). Still writes a record to fb-transaction-persistence-service (the same audit
+  // table shared by the other automation branches), preserving traceability; the action uses a
+  // distinct value (not 'skipped'), so fireblocks-routes.js's recordEvent() doesn't skip persisting
+  // it outright just because it sees 'skipped'.
+  if (data.source?.type === 'VAULT_ACCOUNT' && data.destination?.type === 'VAULT_ACCOUNT') {
+    const [sourceClient, destClient] = await Promise.all([
+      companyClientPersist.findClientByVaultOrAddress(txnInfo.workspaceId, txnInfo.sourceVaultAccountId, txnInfo.fromWallet),
+      companyClientPersist.findClientByVaultOrAddress(txnInfo.workspaceId, txnInfo.destinationVaultAccountId, txnInfo.toWallet),
+    ]);
+    if (sourceClient && destClient && sourceClient.id === destClient.id) {
+      console.log(`[FB] 命中同一本公司客户名下的内部 Vault 转账 (clientId=${sourceClient.id})，跳过 Travel Rule 提交，不冻结`);
+      return {
+        action: 'internal_transfer_no_tr',
+        applicantId: sourceClient.sumsub_applicant_id,
+        trTxnId: null, trStatus: 'skipped_internal_same_client',
+        frozen: false, frozenAt: null, emailSent: false, emailTo: null,
+        sumsubApplicantId: sourceClient.sumsub_applicant_id,
+        txnInfo,
+      };
+    }
+  }
+
   // ── 入金：先判断是否命中对手方 VASP 主动发起的预检记录 ──
   // ── Inbound: first check whether this matches a counterparty-VASP-initiated precheck record ──
   // 官方"Incoming Transfer Request"流程：对手方通过 Sumsub 网络在链上转账前主动发起 TR 数据交换，
@@ -269,7 +322,21 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     let trTxnId          = null;
     let trStatus         = null;
     let sdkToken         = null;
+    let sdkUrl           = null;
     let sumsubApplicantId = null;
+    // Step 0 命中的已登记公司客户（若有），在函数末尾发邮件时也会用到（收件邮箱优先用其
+    // notify_email、称呼优先用其 company name）——声明在这个外层作用域，与下面 userId 复用逻辑
+    // 各自独立判断：identity 复用要求 KYB 已通过（身份安全考量），但邮件称呼/收件地址只要求
+    // "是已登记客户"这一件事，不看 KYB 状态（与出金自动化的 KYB 网关调整保持同一逻辑，见
+    // company-outbound-service.js 2026-08-07 的修复）。
+    // The registered company client matched in Step 0 (if any) — also used when sending the email
+    // at the end of this function (prefer its notify_email as the recipient, its company name as
+    // the greeting). Declared in this outer scope; judged independently from the userId-reuse logic
+    // below: identity reuse requires KYB already approved (an identity-safety concern), but the
+    // email greeting/recipient only cares about "is this a registered client", regardless of KYB
+    // status (consistent with the KYB-gate adjustment on the outbound automation side, see the
+    // 2026-08-07 fix in company-outbound-service.js).
+    let inboundClient = null;
 
     // 步骤0：收款地址若命中已登记的本公司客户 Payment Method，复用其已审核通过的身份，
     // 而不是退化生成 fb_${txnId} 占位符去建一个全新的匿名 applicant。
@@ -291,7 +358,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     // doesn't exist yet / hasn't finished review — reusing it would just make the direct-submit API
     // below error out; safer to let the existing anonymous fallback flow take over).
     try {
-      const inboundClient = await companyClientPersist.findClientByVaultOrAddress(
+      inboundClient = await companyClientPersist.findClientByVaultOrAddress(
         txnInfo.workspaceId, txnInfo.destinationVaultAccountId, txnInfo.toWallet
       );
       if (inboundClient && inboundClient.kyb_status === 'approved') {
@@ -300,6 +367,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
       }
     } catch (e) {
       console.warn('[FB] 入金：公司客户匹配失败，回退匿名流程:', e.message);
+      inboundClient = null;
     }
 
     // 步骤0b：发送方地址若命中交易对手地址簿（travel_rule_counterparty_directory），直接带上
@@ -348,32 +416,57 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
       trTxnId  = existingIn.txnId;
       trStatus = 'existing';
     } else if (txnInfo.fromWallet && txnInfo.toWallet) {
-      // 步骤2a：优先尝试直接 API（POST /resources/kyt/txns），需 Dashboard 启用规则包
-      // Step 2a: try the direct API first (POST /resources/kyt/txns), requires the rule pack enabled in Dashboard
+      // 步骤2a：优先尝试直接 API（POST /resources/applicants/{applicantId}/kyt/txns/-/data）。
+      // Sumsub 返回 2xx（无论业务状态是 created 还是 onHold）都视为成功，不进入下面的 catch、
+      // 不触发降级——onHold 是"已提交、等待人工审核"的正常结果，不是失败。
+      // 2026-08-08 修复：createInboundTravelRule() 现在要求调用方传入已解析好的 applicant（与
+      // 出金分支1 submitTravelRuleAutomated() 同一分工方式），且要求 txnInfo.txHash 非空（Sumsub
+      // 官方文档规定 info.paymentTxnId 是 After Deposit 场景必填字段）——本文件头部注释已说明
+      // 入金交易在 TRANSACTION_CREATED 阶段通常已有 txHash，这里缺失/解析失败都会被下面的 catch
+      // 统一捕获降级为 WebSDK，不需要额外判断。
+      // Step 2a: try the direct API first (POST
+      // /resources/applicants/{applicantId}/kyt/txns/-/data). Any 2xx response from Sumsub
+      // (regardless of business status — created or onHold) counts as success and never enters the
+      // catch below, never triggers the fallback — onHold means "submitted, pending manual
+      // review", not a failure.
+      // Fixed 2026-08-08: createInboundTravelRule() now requires the caller to pass an
+      // already-resolved applicant (same division of labor as outbound Branch 1's
+      // submitTravelRuleAutomated()), and requires txnInfo.txHash to be non-empty (the official
+      // Sumsub docs mandate info.paymentTxnId for the After Deposit scenario) — the header comment
+      // on extractTxnInfo() in this file already notes txHash is usually already present by the
+      // TRANSACTION_CREATED stage for inbound deposits; either a missing hash or a resolution
+      // failure here is uniformly caught by the catch below and falls back to WebSDK, no extra
+      // branching needed.
       try {
-        const trResult    = await trService.createInboundTravelRule(txnInfo, envName);
-        trTxnId           = trResult.id || trResult.txnId || null;
-        trStatus          = trResult.status || 'created';
-        sumsubApplicantId = trResult.applicantId || null;
+        const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, { env: envName });
+        sumsubApplicantId = applicant.id;
+        const trResult    = await trService.createInboundTravelRule(applicant, txnInfo, envName);
+        trTxnId  = trResult.id || trResult.txnId || null;
+        trStatus = trResult.status || 'created';
         console.log(`[FB] 入金：TR 已提交 (id=${trTxnId}, status=${trStatus})`);
       } catch (e) {
-        if (e?.response?.status === 404) {
-          // 步骤2b：降级为 WebSDK 方式（不需要 Dashboard 规则包）
-          // Step 2b: fall back to the WebSDK approach (doesn't require a Dashboard rule pack)
-          console.log('[FB] 入金：直接 API 不可用(404)，降级为 WebSDK 方式');
-          try {
+        // 步骤2b：直接 API 只要没成功（HTTP 层面报错，包括缺少链上哈希、KYB 未过导致 Sumsub 侧
+        // 校验失败等各种原因），一律降级为 WebSDK 方式兜底。sumsubApplicantId 若已在上面的 try
+        // 里成功解析过就直接复用，避免重复调用 getOrCreateApplicant()；未解析成功（如那一步本身
+        // 就失败了）则在这里重新尝试一次。
+        // Step 2b: whenever the direct API doesn't succeed (an HTTP-level error — including a
+        // missing on-chain hash, Sumsub-side validation failing because KYB hasn't passed, etc.),
+        // unconditionally falls back to the WebSDK approach. Reuses sumsubApplicantId if it was
+        // already resolved successfully in the try block above (avoiding a redundant
+        // getOrCreateApplicant() call); if that resolution itself failed, retries it here.
+        console.warn('[FB] 入金：直接 API 提交未成功，降级为 WebSDK 方式:', e?.response?.data || e.message);
+        try {
+          if (!sumsubApplicantId) {
             const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, { env: envName });
-            sumsubApplicantId   = applicant.id;
-            const tokenData     = await trService.initInboundWebSDK(txnInfo, envName);
-            sdkToken  = tokenData.token;
-            trStatus  = 'sdk_created';
-            console.log(`[FB] 入金：WebSDK token 已生成 (After Deposit 降级方案)`);
-          } catch (sdkErr) {
-            console.error('[FB] 入金：WebSDK 生成失败:', sdkErr?.response?.data || sdkErr.message);
-            trStatus = 'error';
+            sumsubApplicantId = applicant.id;
           }
-        } else {
-          console.error('[FB] 入金：TR 提交失败:', e?.response?.data || e.message);
+          const tokenData = await trService.initInboundWebSDK(txnInfo, envName);
+          sdkToken  = tokenData.token;
+          sdkUrl    = trService.resolveSdkUrl(tokenData, 'in');
+          trStatus  = 'sdk_created';
+          console.log(`[FB] 入金：WebSDK token 已生成 (After Deposit 降级方案)`);
+        } catch (sdkErr) {
+          console.error('[FB] 入金：WebSDK 生成失败:', sdkErr?.response?.data || sdkErr.message);
           trStatus = 'error';
         }
       }
@@ -433,10 +526,26 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
         frozen   = true;
         frozenAt = new Date().toISOString();
         // 存储映射：Sumsub TR ID / applicantId → Fireblocks txnId，供 TR 完成时解冻
-        // 同时记下 workspaceId，freeze-coordinator-service 在自动解冻时需要用它选对 API Key/私钥
-        // Store the mapping: Sumsub TR ID / applicantId → Fireblocks txnId, for unfreezing when TR completes
-        // Also records workspaceId — freeze-coordinator-service needs it to pick the right API Key/private key when auto-unfreezing
-        const entry = { fbTxnId: txnInfo.txnId, direction: 'in', frozenAt, frozen: true, workspaceId: txnInfo.workspaceId || null };
+        // 同时记下 workspaceId，freeze-coordinator-service 在自动解冻时需要用它选对 API Key/私钥。
+        // entry 上的 applicantId/kytTxnId 字段供 freeze-coordinator-service.js 在收到
+        // applicantKytTxnCreated webhook 时消歧使用（同一 applicantId 下可能有多笔并发的 WebSDK
+        // 降级入金冻结记录，见 freeze-store.js 头部注释）；'fb:' 前缀 key 保证每条 entry 无论
+        // applicantId 兜底 key 是否被同一用户的另一笔交易覆盖，都始终可被枚举到。
+        // Store the mapping: Sumsub TR ID / applicantId → Fireblocks txnId, for unfreezing when TR
+        // completes. Also records workspaceId — freeze-coordinator-service needs it to pick the
+        // right API Key/private key when auto-unfreezing. The entry's applicantId/kytTxnId fields
+        // are used by freeze-coordinator-service.js to disambiguate when the applicantKytTxnCreated
+        // webhook arrives (the same applicantId can have multiple concurrent WebSDK-fallback inbound
+        // freeze records in flight, see the header comment in freeze-store.js); the 'fb:'-prefixed
+        // key guarantees every entry stays enumerable regardless of whether its applicantId fallback
+        // key gets overwritten by another one of the same user's transactions.
+        const entry = {
+          fbTxnId: txnInfo.txnId, direction: 'in', frozenAt, frozen: true,
+          workspaceId: txnInfo.workspaceId || null,
+          applicantId: sumsubApplicantId || null,
+          kytTxnId: trTxnId || null,
+        };
+        freezeStore.set(`fb:${txnInfo.txnId}`, entry);
         if (trTxnId)           freezeStore.set(trTxnId,              entry);
         if (sumsubApplicantId) freezeStore.set(`app:${sumsubApplicantId}`, entry);
         // 同步持久化到数据库（best-effort，不 await——数据库不可用/写入失败绝不能影响冻结本身
@@ -455,16 +564,28 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
       }
     }
 
-    // 步骤4：发送邮件（有 SDK token 则附链接，否则发纯通知）
-    // Step 4: send email (attach a link if there's an SDK token, otherwise send a plain notification)
+    // 步骤4：发送邮件（有 SDK 链接则附上，否则发纯通知）
+    // 收件邮箱/称呼：Step 0 命中已登记公司客户时优先用其 notify_email/company name（与出金自动化
+    // 场景1的路由方式保持一致，不看 KYB 状态——这是"是否已登记"的判断，不是"是否可复用身份"的判断）；
+    // 未命中则退回 txnInfo.userEmail（customerRefId 猜测/默认邮箱），toName 留空由邮件模板统一显示
+    // "Customer"，不使用未经验证的 Fireblocks 姓名字段。
+    // Step 4: send email (with the SDK link attached when available, otherwise a plain notice).
+    // Recipient/greeting: when Step 0 matched a registered company client, prefer its
+    // notify_email/company name (consistent with outbound automation Scenario 1's routing —
+    // regardless of KYB status, since this is a "is it registered" question, not an "is identity
+    // reuse safe" question); on no match, falls back to txnInfo.userEmail (the customerRefId
+    // guess/default mailbox), with toName left unset so the email template uniformly shows
+    // "Customer" rather than an unverified Fireblocks name field.
+    const notifyEmail = inboundClient?.notify_email || txnInfo.userEmail;
+    const notifyName  = inboundClient?.company_info?.companyName;
     let emailSent = false;
-    if (txnInfo.userEmail) {
-      await notify.sendTransactionEmail({ toEmail: txnInfo.userEmail, toName: txnInfo.userName, sdkToken, txnInfo });
+    if (notifyEmail) {
+      await notify.sendTransactionEmail({ toEmail: notifyEmail, toName: notifyName, sdkUrl, txnInfo });
       emailSent = true;
     } else {
       console.warn('[FB] 入金：无目标邮箱，跳过发送');
     }
-    return { action: 'inbound_tr', trTxnId, trStatus, frozen, frozenAt, emailSent, emailTo: txnInfo.userEmail || null, sdkToken: sdkToken || null, sumsubApplicantId: sumsubApplicantId || null, txnInfo };
+    return { action: 'inbound_tr', trTxnId, trStatus, frozen, frozenAt, emailSent, emailTo: notifyEmail || null, sdkToken: sdkToken || null, sumsubApplicantId: sumsubApplicantId || null, txnInfo };
   }
 
   // ── 出金：钱包地址校验 ────────────────────────────────
@@ -492,12 +613,28 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
   const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, { env: envName });
 
   // ── 分支1（全自动）：已知受益人身份 + 对方 VASP，直接提交 TR，跳过 SDK ──
-  // ── Branch 1 (fully automated): known beneficiary identity + counterparty VASP, submit TR directly, skip SDK ──
-  const counterpartyProfile = await counterpartyProfileService.findProfile({
+  // 只查该 applicant 专属的 Sumsub 验证过档案（source='sumsub_verified'，见
+  // counterparty-directory-service.js），不像 company-outbound-service.js 场景1那样回退查人工
+  // 地址簿——通用分支1覆盖所有未登记公司客户的出金交易，风险面比"仅限已登记公司客户"的场景1大得多，
+  // 引入未经验证的人工数据兜底需要单独评估，本次合并存储不改变这条判断的风险边界。
+  // ── Branch 1 (fully automated): known beneficiary identity + counterparty VASP, submit TR
+  // directly, skip SDK. Only looks up this applicant's own Sumsub-verified profile
+  // (source='sumsub_verified', see counterparty-directory-service.js) — unlike
+  // company-outbound-service.js's Scenario 1, it does NOT fall back to a manual directory entry:
+  // this generic Branch 1 covers every outbound transaction from any unregistered client, a much
+  // larger risk surface than Scenario 1's "registered company clients only", so introducing an
+  // unverified manual fallback here would need its own separate risk sign-off — this storage merge
+  // does not change that risk boundary.
+  const verifiedEntry = await counterpartyDirectory.findVerifiedProfile({
     applicantId       : applicant.id,
     counterpartyWallet: txnInfo.toWallet,
     env               : envName,
   });
+  const counterpartyProfile = verifiedEntry ? {
+    counterparty_type: verifiedEntry.counterparty_type,
+    counterparty_info: verifiedEntry.counterparty_info,
+    counterparty_vasp_internal_id: verifiedEntry.vasp_internal_id,
+  } : null;
 
   if (counterpartyProfile) {
     console.log(`[FB] 分支1（全自动）：已有受益人档案 (applicantId=${applicant.id})，直接提交 TR`);
@@ -558,9 +695,16 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     });
   } catch (_) { /* 静默忽略 */ /* silently ignore */ }
 
+  // 未登记本公司客户（走到这里说明 companyOutboundService.tryHandle() 已经查过、未命中），
+  // 没有可信的公司名来源可用——不传 toName，邮件模板统一显示 "Customer"，不使用
+  // txnInfo.userName（未经验证的 Fireblocks 实体名称字段）
+  // Not a registered company client (reaching here means companyOutboundService.tryHandle()
+  // already checked and found no match) — no trustworthy company-name source is available; toName
+  // is omitted so the email template uniformly shows "Customer", instead of txnInfo.userName (an
+  // unverified Fireblocks entity name field)
   let emailSent = false;
   if (txnInfo.userEmail) {
-    await notify.sendTransactionEmail({ toEmail: txnInfo.userEmail, toName: txnInfo.userName, sdkToken: tokenData.token, txnInfo });
+    await notify.sendTransactionEmail({ toEmail: txnInfo.userEmail, sdkUrl: trService.resolveSdkUrl(tokenData, 'out'), txnInfo });
     emailSent = true;
   } else {
     console.warn('[FB] 分支2：无目标邮箱，跳过发送');

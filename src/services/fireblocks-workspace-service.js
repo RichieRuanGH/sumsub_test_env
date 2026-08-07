@@ -101,4 +101,89 @@ function add({ id, label, apiKey, secretKeyPem }) {
   return { id, label: entry.label, apiKeyMasked: maskApiKey(apiKey), secretConfigured: true, isDefault: false };
 }
 
-module.exports = { list, add };
+/**
+ * 删除一个 workspace 的凭证：从内存 config、持久化 JSON 文件、私钥文件三处一并移除。
+ * 顶层"默认/单 workspace"凭证（id='(default)'）不是这套动态多 workspace 机制管理的对象，
+ * 本身就不在 config.fireblocks.workspaces 里，禁止在此删除（要移除只能改 .env）。
+ *
+ * 其它数据表（fireblocks_vault_addresses / fireblocks_whitelisted_addresses 地址缓存、
+ * fireblocks_workspace_sumsub_bindings 凭证绑定、travel_rule_company_clients.fireblocks_workspace_id）
+ * 里的 workspaceId 只是松散字符串引用、没有数据库外键约束（workspaceId 的定义源头就是这份
+ * JSON 配置，不是数据库表，见这些表的建表注释），删除这里的凭证后那些引用会变成"指向一个已不存在
+ * 凭证的 workspaceId"——不会报错，只是该 workspace 的实时 API 调用会失效、退回中间表缓存或系统
+ * 默认凭证的既有兜底路径（与之前从未配置过这个 workspace 时的行为一致）。本函数不去扫描/清理
+ * 这些引用，删除操作本身极其轻量（纯文件系统 + 内存操作，不查数据库）。
+ *
+ * Deletes a workspace's credentials: removed from the in-memory config, the persisted JSON file,
+ * and the private key file, all at once. The top-level "default/single workspace" credentials
+ * (id='(default)') aren't managed by this dynamic multi-workspace mechanism — they're not even
+ * present in config.fireblocks.workspaces — deleting them here is disallowed (removing them
+ * requires editing .env instead).
+ *
+ * Other tables (the fireblocks_vault_addresses / fireblocks_whitelisted_addresses address caches,
+ * fireblocks_workspace_sumsub_bindings credential bindings,
+ * travel_rule_company_clients.fireblocks_workspace_id) only hold workspaceId as a loose string
+ * reference with no database foreign key (workspaceId's source of truth is this JSON config, not a
+ * database table — see the table-creation comments on those tables) — after deleting the
+ * credentials here, those references become "pointing at a workspaceId whose credentials no longer
+ * exist": not an error, just that workspace's live API calls stop working and fall back to the
+ * existing intermediate-table-cache/system-default paths (identical to the behavior before this
+ * workspace was ever configured). This function does not scan/clean up those references — deletion
+ * itself stays deliberately lightweight (pure filesystem + in-memory operations, no database query).
+ */
+function remove(id) {
+  if (!id || id === '(default)') throw new Error('cannot delete the default/single-workspace credentials');
+  const entry = config.fireblocks.workspaces[id];
+  if (!entry) throw new Error(`workspace not found: ${id}`);
+
+  delete config.fireblocks.workspaces[id];
+
+  if (entry.secretKeyPath && fs.existsSync(entry.secretKeyPath)) {
+    try { fs.unlinkSync(entry.secretKeyPath); } catch (e) { console.warn(`[Workspace] 删除私钥文件失败 (${entry.secretKeyPath}):`, e.message); }
+  }
+
+  if (fs.existsSync(CONFIG_PATH)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+      const persistedList = Array.isArray(raw) ? raw : (raw.workspaces || []);
+      const next = persistedList.filter((w) => w.id !== id);
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify({ workspaces: next }, null, 2));
+    } catch (e) {
+      console.warn(`[Workspace] 更新持久化配置文件失败:`, e.message);
+    }
+  }
+
+  return { id, deleted: true };
+}
+
+/** 只改 label，不动凭证本身（apiKey/私钥不变）——凭证轮换必须走 add()，因为私钥文本本身不落库、
+ *  无法在只改名字时"保留原值" */
+/** Renames only the label, leaving the credentials themselves untouched (apiKey/private key
+ *  unchanged) — rotating credentials must go through add(), since the raw private key text is
+ *  never persisted in a form that could be "kept as-is" while only the label changes */
+function updateLabel(id, label) {
+  if (!id || id === '(default)') throw new Error('cannot rename the default/single-workspace credentials');
+  const entry = config.fireblocks.workspaces[id];
+  if (!entry) throw new Error(`workspace not found: ${id}`);
+  if (!label) throw new Error('label is required');
+
+  entry.label = label;
+
+  if (fs.existsSync(CONFIG_PATH)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+      const persistedList = Array.isArray(raw) ? raw : (raw.workspaces || []);
+      const idx = persistedList.findIndex((w) => w.id === id);
+      if (idx >= 0) {
+        persistedList[idx].label = label;
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify({ workspaces: persistedList }, null, 2));
+      }
+    } catch (e) {
+      console.warn(`[Workspace] 更新持久化配置文件失败:`, e.message);
+    }
+  }
+
+  return { id, label, apiKeyMasked: maskApiKey(entry.apiKey), secretConfigured: true, isDefault: false };
+}
+
+module.exports = { list, add, remove, updateLabel };

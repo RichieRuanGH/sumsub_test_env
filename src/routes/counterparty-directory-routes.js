@@ -13,6 +13,9 @@
  */
 const express = require('express');
 const directoryService = require('../services/counterparty-directory-service');
+const credentialResolver = require('../services/sumsub-credential-resolver');
+const requestContext = require('../services/sumsub-request-context');
+const config = require('../config');
 
 const router = express.Router();
 
@@ -31,14 +34,59 @@ function wrap(fn) {
 // POST /api/counterparties — 新增对手方地址簿条目
 // POST /api/counterparties — creates a counterparty directory entry
 // body: { label?, counterpartyType, counterpartyInfo, walletAddress, currencyCode?, cryptoChain?,
-//         vaspInternalId?, fireblocksWorkspaceId?, companyClientId?, env?, notes?,
+//         vaspInternalId?, fireblocksWorkspaceId?, companyClientId?, topBarCredentialId?, notes?,
 //         ceo?: { firstName, firstNameEn?, lastName, lastNameEn? }  // 选填，仅 company 类型有意义，nameType 固定为 birthName / optional, only meaningful for company type, nameType fixed to birthName }
-router.post('/', wrap(async req => directoryService.createEntry(req.body)));
+//
+// 本表不涉及任何 Sumsub API 调用（纯本地表 CRUD），不需要 tr-routes.js/company-client-routes.js
+// 那套 ensureDynamicCredential 预热；这里复用 sumsub-credential-resolver.js 决定新条目该打上
+// 哪个 env 标签——与手动/页面操作类事件统一以页面顶部凭证选择为准（2026-08-08 用户明确约定），
+// 不再走表单内单独的 env 下拉框（旧字段 env 仍兼容接受，仅当解析不出凭证时作为兜底）。
+// 2026-08-08 补充：仍然用 runWithClientId() 包一层写入调用——不是为了发 Sumsub 请求，而是让
+// directoryService.createEntry() 内部能读到 requestContext.getCurrentClientId()，把这条新条目
+// 打上租户标签，供 findEntryByWallet()/findVerifiedProfile() 做租户隔离匹配（见
+// counterparty-directory-service.js 与 docker/init_counterparty_directory_client_id.sql）。
+// This table never calls any Sumsub API (pure local-table CRUD), so it doesn't need the
+// ensureDynamicCredential pre-warming used in tr-routes.js/company-client-routes.js — this reuses
+// sumsub-credential-resolver.js to decide which env tag a new entry gets, consistent with the rule
+// that manual/page-operated events are governed by the page's top-bar credential selection
+// (user-confirmed, 2026-08-08), no longer a separate in-form env dropdown (the legacy env field is
+// still accepted as a fallback when no credential resolves).
+// Added 2026-08-08: still wraps the write call in runWithClientId() — not to make a Sumsub
+// request, but so directoryService.createEntry() can read requestContext.getCurrentClientId()
+// internally and tag the new entry with its tenant, for findEntryByWallet()/findVerifiedProfile()
+// to use for tenant-isolated matching (see counterparty-directory-service.js and
+// docker/init_counterparty_directory_client_id.sql).
+router.post('/', wrap(async req => {
+  const cred = await credentialResolver.resolveOutboundCredential({ topBarCredentialId: req.body.topBarCredentialId });
+  const env = cred ? cred.env : (req.body.env || config.sumsub.defaultEnv);
+  const create = () => directoryService.createEntry({ ...req.body, env });
+  return cred ? requestContext.runWithClientId(cred.clientId, create) : create();
+}));
 
-// GET /api/counterparties — 列表（供各手动表单下拉框加载）
-// GET /api/counterparties — list (loaded by the various manual forms' dropdowns)
-// query: workspaceId? companyClientId? type? env? q? limit?
-router.get('/', wrap(async req => directoryService.listEntries(req.query)));
+// GET /api/counterparties — 列表。不传 page 时行为不变（供各手动表单下拉框一次性加载全量候选项，
+// 供各手动表单下拉框加载）；传 page 时走分页，响应体额外带 total/page/pageSize
+// （供"📋 已录入的对手方"列表页使用，每页 20 条）。data 字段两种情况下都是当页/全量条目数组，
+// 已有的下拉框调用方不用改代码。
+// GET /api/counterparties — list. Without page, behavior is unchanged (loads the full candidate
+// list in one shot for the manual forms' dropdowns); with page, runs paginated, with the response
+// additionally carrying total/page/pageSize (used by the "Entered Counterparties" list page, 20 per
+// page). The data field is the array of current-page/full items in both cases — existing dropdown
+// callers don't need any code changes.
+// query: workspaceId? companyClientId? type? env? q? limit? 或/or page?+pageSize?
+router.get('/', async (req, res) => {
+  try {
+    const result = await directoryService.listEntries(req.query);
+    if (Array.isArray(result)) {
+      res.json({ success: true, data: result });
+    } else {
+      res.json({ success: true, data: result.items, total: result.total, page: result.page, pageSize: result.pageSize });
+    }
+  } catch (e) {
+    const err = e?.response?.data || e.message;
+    console.error('[Counterparty Directory Route]', err);
+    res.status(500).json({ success: false, error: err });
+  }
+});
 
 // GET /api/counterparties/:id — 详情
 router.get('/:id', wrap(async req => directoryService.getEntry(req.params.id)));

@@ -15,6 +15,9 @@ const express = require('express');
 const companyClientService  = require('../services/company-client-service');
 const automationEventPersist = require('../services/automation-event-persistence-service');
 const trService = require('../services/travel-rule-service');
+const credentialResolver = require('../services/sumsub-credential-resolver');
+const sumsubClient = require('../services/sumsub-client');
+const requestContext = require('../services/sumsub-request-context');
 
 const router = express.Router();
 
@@ -28,6 +31,25 @@ function wrap(fn) {
       res.status(500).json({ success: false, error: err });
     }
   };
+}
+
+// 与 tr-routes.js 同款凭证解析封装（2026-08-08 用户明确约定：手动/页面操作事件一律以页面顶部
+// 凭证选择为准），本文件独立复制一份而不是跨路由文件引用——与项目里其它小型 HTTP 层工具函数
+// 的既有做法一致（保持各路由文件互不依赖，业务层的 sumsub-credential-resolver.js 才是共享的
+// 那一层）。topBarCredentialId 可能来自 POST body，也可能来自 GET 的 query（如 /lookup/:id）。
+// Same credential-resolution wrapper as tr-routes.js (user-confirmed rule, 2026-08-08: manual/
+// page-operated events are always governed by the page's top-bar credential selection) —
+// duplicated in this file rather than cross-imported from the routes layer, consistent with this
+// project's existing convention for small HTTP-layer helpers (keeping route files independent of
+// each other; the shared layer is sumsub-credential-resolver.js). topBarCredentialId may come from
+// a POST body or a GET's query (e.g. /lookup/:id).
+async function withResolvedCredential(req, fallbackEnv, fn) {
+  const topBarCredentialId = req.body?.topBarCredentialId || req.query?.topBarCredentialId;
+  const cred = await credentialResolver.resolveOutboundCredential({ topBarCredentialId });
+  if (!cred) return fn(fallbackEnv);
+
+  await sumsubClient.ensureDynamicCredential(cred.clientId, cred.env);
+  return requestContext.runWithClientId(cred.clientId, () => fn(cred.env));
 }
 
 // GET /api/company-clients/automation-events — 自动化事件监控列表（放在 /:id 之前，避免被误路由匹配为 id）
@@ -48,14 +70,49 @@ router.post('/websdk-link', wrap(async req => {
   const { userId, levelName, ttlInSecs, env } = req.body;
   if (!userId)    throw new Error('userId is required');
   if (!levelName) throw new Error('levelName is required');
-  return trService.generateSdkPermalink({ userId, levelName, ttlInSecs }, env);
+  return withResolvedCredential(req, env, (resolvedEnv) => trService.generateSdkPermalink({ userId, levelName, ttlInSecs }, resolvedEnv));
 }));
+
+// GET /api/company-clients/lookup/:applicantId — 按 applicantId 查询 Sumsub applicant 详情，
+// 供"导入已有客户"功能预览确认（不写入任何数据）；放在 /:id 之前，避免路由歧义（虽然
+// /lookup/:applicantId 是两段路径、/:id 是一段，Express 本身不会匹配混淆，仍按本文件一贯的
+// 惯例统一放在前面）
+// GET /api/company-clients/lookup/:applicantId — looks up a Sumsub applicant's detail by
+// applicantId, for the "import existing client" feature to preview/confirm (writes nothing);
+// placed before /:id to avoid route ambiguity (though /lookup/:applicantId being a two-segment
+// path vs. /:id's one segment means Express wouldn't actually confuse them — kept up front per
+// this file's usual convention regardless)
+// query: env?
+router.get('/lookup/:applicantId', wrap(async req =>
+  withResolvedCredential(req, req.query.env, (resolvedEnv) => companyClientService.lookupApplicant(req.params.applicantId, resolvedEnv))
+));
+
+// POST /api/company-clients/import — 导入一个已存在的 Sumsub applicant 为本公司客户，跳过
+// "调用 Sumsub 创建 applicant"这一步（区别于下面 POST /，见 importClient() 头部注释）
+// POST /api/company-clients/import — imports an already-existing Sumsub applicant as a company
+// client, skipping the "call Sumsub to create the applicant" step (as opposed to POST / below —
+// see the header comment on importClient())
+// body: { applicantId, fireblocksWorkspaceId, notifyEmail?, env? }
+router.post('/import', wrap(async req =>
+  withResolvedCredential(req, req.body.env, (resolvedEnv) => companyClientService.importClient({ ...req.body, env: resolvedEnv }))
+));
 
 // POST /api/company-clients — 创建本公司客户 + 调 Sumsub 创建企业 applicant（步骤1/2）
 // POST /api/company-clients — creates a company client + calls Sumsub to create the company applicant (steps 1/2)
-// body: { externalUserId, fireblocksWorkspaceId, notifyEmail?, env?, levelName?,
-//         nameType?, fullName, fullNameEn?, addressCountry, ceo:{firstName,firstNameEn?,lastName,lastNameEn?,nameType?}, residenceCountry }
-router.post('/', wrap(async req => companyClientService.createClient(req.body)));
+// body: { externalUserId, fireblocksWorkspaceId, levelName, companyName, country, registrationNumber?, notifyEmail?, env? }
+// 字段对应 Sumsub 官方 "Create an applicant" KYB 接口：POST /resources/applicants?levelName=<levelName>,
+// body { externalUserId, type: 'company', fixedInfo: { companyInfo: { companyName, registrationNumber?, country } } }
+// （见 https://docs.sumsub.com/reference/autokyb-api-examples#request-example）。levelName 同时也是
+// 后续 POST /api/company-clients/websdk-link 生成链接时必须一致使用的值，因此在此处一并要求必填。
+// Fields correspond to Sumsub's official "Create an applicant" KYB endpoint:
+// POST /resources/applicants?levelName=<levelName>, body { externalUserId, type: 'company',
+// fixedInfo: { companyInfo: { companyName, registrationNumber?, country } } } (see
+// https://docs.sumsub.com/reference/autokyb-api-examples#request-example). levelName is also the
+// exact value that must be reused when later generating a link via POST
+// /api/company-clients/websdk-link, hence required here too.
+router.post('/', wrap(async req =>
+  withResolvedCredential(req, req.body.env, (resolvedEnv) => companyClientService.createClient({ ...req.body, env: resolvedEnv }))
+));
 
 // GET /api/company-clients — 客户列表（管理面板 + 监控页下拉框用）
 // GET /api/company-clients — client list (used by the management panel + monitoring page dropdown)
@@ -69,16 +126,45 @@ router.get('/:id', wrap(async req => companyClientService.getClient(req.params.i
 // POST /api/company-clients/:id/refresh-kyb — 手动刷新 KYB 状态（直接查 Sumsub，不等 webhook）
 // POST /api/company-clients/:id/refresh-kyb — manually refreshes KYB status (queries Sumsub directly, doesn't wait for the webhook)
 // body: { env? }
-router.post('/:id/refresh-kyb', wrap(async req => companyClientService.refreshKybStatus(req.params.id, req.body?.env)));
+router.post('/:id/refresh-kyb', wrap(async req =>
+  withResolvedCredential(req, req.body?.env, (resolvedEnv) => companyClientService.refreshKybStatus(req.params.id, resolvedEnv))
+));
 
 // PATCH /api/company-clients/:id — 修改 notifyEmail / status / fireblocksWorkspaceId
 // PATCH /api/company-clients/:id — updates notifyEmail / status / fireblocksWorkspaceId
 router.patch('/:id', wrap(async req => companyClientService.updateClient(req.params.id, req.body)));
 
+// DELETE /api/company-clients/:id — 硬删除，级联清理 Vault 绑定/自动化事件历史，解除地址簿关联
+// （地址簿条目本身保留，见 deleteClient() 头部注释）；用户已确认接受这个删除语义（2026-08-07）
+// DELETE /api/company-clients/:id — hard delete, cascading cleanup of Vault bindings/automation
+// event history, unlinking (not deleting) directory entries — see the header comment on
+// deleteClient() for the exact semantics; user confirmed accepting this delete behavior (2026-08-07)
+router.delete('/:id', wrap(async req => {
+  const deleted = await companyClientService.deleteClient(req.params.id);
+  if (!deleted) throw new Error(`company client not found: ${req.params.id}`);
+  return { deleted: true };
+}));
+
 // POST /api/company-clients/:id/vaults — 绑定 Vault/地址 + 触发 Sumsub payments 关联（步骤3"手动添加 payment"）
 // POST /api/company-clients/:id/vaults — binds a Vault/address + triggers the Sumsub payments link (step 3 "manually add payment")
 // body: { vaultAccountId?, address?, assetId?, currencyCode?, cryptoChain?, externalId?, env? }
-router.post('/:id/vaults', wrap(async req => companyClientService.addVaultBinding(req.params.id, req.body)));
+router.post('/:id/vaults', wrap(async req =>
+  withResolvedCredential(req, req.body.env, (resolvedEnv) => companyClientService.addVaultBinding(req.params.id, { ...req.body, env: resolvedEnv }))
+));
+
+// POST /api/company-clients/:id/vaults/bind-from-cache — 从 Vault 地址缓存批量选择绑定（步骤3的
+// 第二种方式：不必逐条手填 vaultAccountId/地址/币种/链，直接从该客户 Workspace 已同步的缓存地址
+// 里勾选一批一次性绑定，见 company-client-service.js 的 bindVaultAddressesFromCache()）
+// POST /api/company-clients/:id/vaults/bind-from-cache — bulk-bind by selecting from the Vault
+// address cache (a second way to do step 3: instead of manually filling in
+// vaultAccountId/address/currency/chain one at a time, check off a batch of already-synced cached
+// addresses for this client's Workspace and bind them all at once — see
+// bindVaultAddressesFromCache() in company-client-service.js)
+// body: { vaultAddressIds: number[], env? }
+router.post('/:id/vaults/bind-from-cache', wrap(async req => {
+  const { vaultAddressIds, env } = req.body;
+  return withResolvedCredential(req, env, (resolvedEnv) => companyClientService.bindVaultAddressesFromCache(req.params.id, vaultAddressIds, resolvedEnv));
+}));
 
 // GET /api/company-clients/:id/vaults — 绑定列表
 // GET /api/company-clients/:id/vaults — binding list

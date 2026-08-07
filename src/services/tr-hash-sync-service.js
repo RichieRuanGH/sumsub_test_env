@@ -19,13 +19,17 @@ const syncStore  = require('./tr-hash-sync-store');
 const trService  = require('./travel-rule-service');
 const fbTxnPersist = require('./fb-transaction-persistence-service');
 const automationEventPersist = require('./automation-event-persistence-service');
-const { findPendingByApplicantId } = require('./pending-store-utils');
+const { resolvePendingEntry } = require('./pending-store-utils');
+const sumsubClient = require('./sumsub-client');
+const requestContext = require('./sumsub-request-context');
 
 async function syncIfReady(entry) {
   if (!entry.kytTxnId || !entry.txnHash) return;
 
   try {
-    await trService.updateTravelRuleHash(entry.kytTxnId, entry.txnHash, entry.env);
+    if (entry.clientId) await sumsubClient.ensureDynamicCredential(entry.clientId, entry.env);
+    await requestContext.runWithClientId(entry.clientId, () =>
+      trService.updateTravelRuleHash(entry.kytTxnId, entry.txnHash, entry.env));
   } catch (e) {
     console.warn(`[TR Hash Sync] 回传失败 (fbTxnId=${entry.fbTxnId}, kytTxnId=${entry.kytTxnId}):`, e?.response?.data || e.message);
   } finally {
@@ -40,21 +44,41 @@ async function syncIfReady(entry) {
  * When called from Branch 1 (direct submission), kytTxnId is already known; when called from Branch 2 (WebSDK), null is passed,
  * 等 applicantKytTxnCreated Webhook 到达后再补上。
  * to be filled in later once the applicantKytTxnCreated webhook arrives.
+ *
+ * clientId 不是调用方显式传入的，而是从当前请求的 requestContext 里读取——注册这条待同步记录时
+ * 必然正处于最初触发这次出金的那个请求（webhook/手动提交）的调用链里，届时 sumsub-client.js 早已
+ * 用同一个 clientId 解析过凭证；等 applicantKytTxnCreated/交易完成 webhook 在另一个请求里到达时，
+ * 再用这里存的 clientId 重新绑定，回传哈希用的是同一租户的凭证。
+ * clientId isn't passed explicitly by callers — it's read from the current request's
+ * requestContext: registering this pending-sync entry necessarily happens within the call chain of
+ * whatever request (webhook/manual submission) originally triggered this outbound transfer, and
+ * sumsub-client.js already resolved credentials using that same clientId at that point; when the
+ * applicantKytTxnCreated/transaction-completed webhook later arrives in a different request, the
+ * clientId stored here is used to re-bind context so the hash sync-back uses the same tenant's credential.
  */
 function registerPendingSync({ fbTxnId, applicantId, env, kytTxnId = null }) {
   if (!fbTxnId) return;
-  syncStore.set(fbTxnId, { fbTxnId, applicantId, env, kytTxnId, txnHash: null });
+  const clientId = requestContext.getCurrentClientId();
+  syncStore.set(fbTxnId, { fbTxnId, applicantId, env, clientId, kytTxnId, txnHash: null });
 }
 
 /** Sumsub Webhook: applicantKytTxnCreated（分支2 场景下用来补全 kytTxnId） */
 /** Sumsub webhook: applicantKytTxnCreated (used to fill in kytTxnId in the Branch 2 scenario) */
-async function handleApplicantKytTxnCreatedWebhook(payload) {
+async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
   const applicantId = payload.applicantId;
   const kytTxnId     = payload.kytTxnId;
   if (!applicantId || !kytTxnId) return;
 
-  const entry = findPendingByApplicantId(syncStore, applicantId);
-  if (!entry) return; // 非本系统待同步的出金交易，忽略 / not an outgoing transaction pending sync in this system, ignore
+  // 同一 applicantId 下可能有 ≥2 条并发待定记录（同一用户短时间内两笔出金都走分支2，或两笔入金
+  // 都走 WebSDK 降级）——resolvePendingEntry 在这种情况下会用交易详情里回显的外部 txnId 精确匹配，
+  // 而不是不做区分地拿第一条，避免绑错交易（见 pending-store-utils.js 头部注释）
+  // The same applicantId can have 2+ concurrent pending entries (the same user with two outbound
+  // transfers both hitting Branch 2, or two deposits both falling back to WebSDK) —
+  // resolvePendingEntry disambiguates via the transaction detail's echoed external txnId in that
+  // case, instead of blindly taking the first one, avoiding a mis-bound transaction (see the header
+  // comment in pending-store-utils.js)
+  const entry = await resolvePendingEntry(syncStore, applicantId, kytTxnId, trService.getKytTransaction, envName, 'TR Hash Sync');
+  if (!entry) return; // 非本系统待同步的出金交易，或多条候选无法消歧，忽略 / not an outgoing transaction pending sync in this system, or ambiguous candidates that couldn't be resolved, ignore
 
   entry.kytTxnId = kytTxnId;
   console.log(`[TR Hash Sync] 已补全 kytTxnId (fbTxnId=${entry.fbTxnId}, kytTxnId=${kytTxnId})`);

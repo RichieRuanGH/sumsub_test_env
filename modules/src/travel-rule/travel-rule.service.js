@@ -207,7 +207,40 @@ class TravelRuleService {
    * 创建入金方向的 Travel Rule 交易("After Deposit" 直接 API 方式)。
    * Creates an inbound-direction Travel Rule transaction (the "After Deposit" direct API approach).
    *
+   * 2026-08-08 修复：此前端点/请求体与官方文档不符（用的是 v2.2 就已被判定为错误、v2.3 出金分支1
+   * 已废弃替换掉的裸端点 `POST /resources/kyt/txns` + 扁平请求体），在真实沙盒账号上稳定返回
+   * 404——不是账号权限/规则包问题（这一点此前误判过，用户指出"规则包已装且以前成功过"后重新核实）。
+   * 已按官方文档 https://docs.sumsub.com/docs/after-deposit-create-incoming-data-exchange 的
+   * Step 4 请求示例改为 applicant 维度端点 + 正确请求体结构，与出金分支1 submitTravelRuleAutomated()
+   * 现在保持同一套模式（该端点本来就是出金/入金共用的同一个 Submit Transaction 接口，只是
+   * info.direction 不同）。
+   * Fixed 2026-08-08: the endpoint/body previously didn't match the official docs (using the bare
+   * `POST /resources/kyt/txns` + flat body — the same shape already judged wrong and deprecated for
+   * outbound Branch 1 back in v2.3), which reliably 404s on the real sandbox account — not an
+   * account-permission/rule-pack issue (a prior misdiagnosis, corrected after the user pointed out
+   * "the rule pack is installed and this used to work"). Now matches the official docs' Step 4
+   * request example at
+   * https://docs.sumsub.com/docs/after-deposit-create-incoming-data-exchange, using the
+   * applicant-scoped endpoint + correct body shape, aligning with outbound Branch 1's
+   * submitTravelRuleAutomated() (this is in fact the same Submit Transaction endpoint shared by
+   * outbound/inbound, differing only in info.direction).
+   *
+   * @param {object} applicant - 已解析/创建好的 Sumsub applicant 对象（含 .id, .type, .info），
+   *   由调用方通过 applicantService.getOrCreateApplicant(txnInfo.userId, {env}) 取得——本方法不再
+   *   自行创建 applicant，只负责提交交易，与 submitTravelRuleAutomated(applicant, ...) 的分工方式一致
+   *   Already resolved/created Sumsub applicant object (with .id, .type, .info), obtained by the
+   *   caller via applicantService.getOrCreateApplicant(txnInfo.userId, {env}) — this method no
+   *   longer creates the applicant itself, only submits the transaction, matching the same division
+   *   of labor as submitTravelRuleAutomated(applicant, ...)
    * @param {object} txnInfo
+   * @param {string} txnInfo.txHash - 链上交易哈希，映射为 info.paymentTxnId。官方文档明确这是
+   *   After Deposit 场景的必填字段（否则 Sumsub 无法关联链上交易记录），缺失时本方法直接抛出，
+   *   调用方（fireblocks-transaction-service.js）据此降级为 WebSDK 方式（不需要已知哈希）
+   *   The on-chain transaction hash, mapped to info.paymentTxnId. The official docs state this is
+   *   required for the After Deposit scenario (otherwise Sumsub can't correlate the on-chain
+   *   record); when missing, this method throws directly, and the caller
+   *   (fireblocks-transaction-service.js) falls back to the WebSDK approach (which doesn't require
+   *   a known hash) based on that
    * @param {object} [txnInfo.counterpartyDirectoryEntry] - 若发送方地址命中交易对手地址簿
    *   （travel_rule_counterparty_directory），调用方把命中的原始行传进来，本方法据此把完整对手方
    *   身份（姓名/公司名 + VASP internalId）一并提交，而不只是钱包地址——让入金 TR 记录尽量完整，
@@ -219,12 +252,31 @@ class TravelRuleService {
    *   possible without needing the other side to also go through a Sumsub flow. When there's no
    *   match, behavior is unchanged (counterparty carries only paymentMethod).
    */
-  async createInboundTravelRule(txnInfo, envName) {
-    const applicant = {
+  async createInboundTravelRule(applicant, txnInfo, envName) {
+    if (!txnInfo.txHash) {
+      throw new Error('txnInfo.txHash (on-chain tx hash -> info.paymentTxnId) is required for the After Deposit direct API — Sumsub cannot correlate the on-chain record without it');
+    }
+
+    const applicantBody = {
+      type: applicant.type,
       externalUserId: txnInfo.userId,
+      // 官方示例个人类型带 firstName/lastName，企业带 fullName——但这两个字段官方"必填字段"表里
+      // 并未列出（只列了 externalUserId + paymentMethod.accountId），本方法收集不到这些身份细节时
+      // 直接省略，不用占位值伪造；若 applicant 记录上已有这些信息（如此前走过 KYC）则一并带上，
+      // 让提交尽量完整。
+      // The official sample includes firstName/lastName for individual type, fullName for company
+      // — but neither is listed in the official "required fields" table (only externalUserId +
+      // paymentMethod.accountId are). This method omits them outright when unavailable rather than
+      // faking a placeholder; when the applicant record already has this info on file (e.g. from a
+      // prior KYC pass), it's included to make the submission as complete as possible.
+      ...(applicant.type === 'company'
+        ? (applicant.info?.fullName || txnInfo.userName ? { fullName: applicant.info?.fullName || txnInfo.userName } : {})
+        : {
+            ...(applicant.info?.firstName ? { firstName: applicant.info.firstName } : {}),
+            ...(applicant.info?.lastName  ? { lastName: applicant.info.lastName }   : {}),
+          }),
       paymentMethod: { type: 'crypto', accountId: txnInfo.toWallet },
     };
-    if (txnInfo.userName) applicant.fullName = txnInfo.userName;
 
     const counterparty = {
       ...(txnInfo.counterpartyDirectoryEntry
@@ -234,35 +286,73 @@ class TravelRuleService {
     };
 
     const body = {
+      // 顶层 txnId：我方内部交易 ID(fbTxnId)，与出金分支1 submitTravelRuleAutomated() 的用法一致。
+      // 同一 applicantId 下可能有多笔入金并发走本方法（同一用户短时间内两笔入金），这是后续
+      // applicantKytTxnCreated webhook 消歧、准确关联回正确的 Fireblocks 交易的唯一可靠字段，
+      // 见 tr-hash-sync-service.js / freeze-coordinator-service.js 的消歧逻辑。
+      // Top-level txnId: our own internal transaction ID (fbTxnId), same convention as outbound
+      // Branch 1's submitTravelRuleAutomated(). Multiple inbound deposits may go through this method
+      // concurrently under the same applicantId (the same user with two deposits in flight at once)
+      // — this is the only reliable field for the later applicantKytTxnCreated webhook to
+      // disambiguate and correctly bind back to the right Fireblocks transaction, see the
+      // disambiguation logic in tr-hash-sync-service.js / freeze-coordinator-service.js.
+      txnId: txnInfo.txnId,
       type: 'travelRule',
+      applicant: applicantBody,
+      counterparty,
       info: {
         direction: 'in',
-        // info.paymentTxnId 是官方文档定义的真实链上交易哈希字段（见
-        // https://docs.sumsub.com/reference/submit-transaction-for-existing-applicant）——不是我方
-        // 内部交易 ID(那个用顶层 txnId，本接口的 body 里没有顶层 txnId 字段)。只有能从 Fireblocks
-        // webhook 的 data.txHash 里拿到真实哈希时才带这个字段；拿不到就整个不提交（不能拿
-        // fbTxnId 之类的占位值冒充链上哈希），由调用方（fireblocks-transaction-service.js）登记
-        // 待补全条目，等后续 transaction.status.updated(COMPLETED) 带来真实哈希后，通过
-        // updateTravelRuleHash() 走 PATCH /resources/kyt/txns/{kytTxnId}/data/info 补齐。
-        // info.paymentTxnId is the officially documented real on-chain transaction hash field (see
-        // https://docs.sumsub.com/reference/submit-transaction-for-existing-applicant) — not our
-        // own internal transaction ID (that uses the top-level txnId, which this endpoint's body
-        // doesn't have). Only included when the real hash is already available from the
-        // Fireblocks webhook's data.txHash; when unavailable, omitted entirely (never impersonate
-        // the on-chain hash with a placeholder like fbTxnId), with the caller
-        // (fireblocks-transaction-service.js) registering a pending-backfill entry so that once
-        // transaction.status.updated (COMPLETED) later delivers the real hash,
-        // updateTravelRuleHash() fills it in via PATCH /resources/kyt/txns/{kytTxnId}/data/info.
-        ...(txnInfo.txHash ? { paymentTxnId: txnInfo.txHash } : {}),
         amount: txnInfo.amount,
         currencyCode: txnInfo.currencyCode,
-        ...(txnInfo.cryptoChain ? { cryptoChain: txnInfo.cryptoChain } : {}),
+        // 官方文档明确 Travel Rule 必填字段，此前的实现遗漏了这个字段
+        // Explicitly required by the official docs for Travel Rule; the previous implementation omitted it
+        currencyType: 'crypto',
+        // info.paymentTxnId 是官方文档定义的真实链上交易哈希字段（见
+        // https://docs.sumsub.com/docs/after-deposit-create-incoming-data-exchange）——不是我方
+        // 内部交易 ID(那个用顶层 txnId 表示)，且是 After Deposit 场景的必填字段（构造函数入口已校验非空）。
+        // info.paymentTxnId is the officially documented real on-chain transaction hash field (see
+        // https://docs.sumsub.com/docs/after-deposit-create-incoming-data-exchange) — not our own
+        // internal transaction ID (that's the top-level txnId), and is required for the After
+        // Deposit scenario (validated non-empty at the top of this method).
+        paymentTxnId: txnInfo.txHash,
+        // 此前 cryptoChain 直接平铺在 info 下，官方文档要求嵌套在 cryptoParams 里（与出金分支1
+        // submitTravelRuleAutomated() 的写法一致）——这也是导致此前请求体不符合官方格式的原因之一。
+        // cryptoChain was previously flattened directly under info; the official docs require it
+        // nested under cryptoParams (matching how outbound Branch 1's submitTravelRuleAutomated()
+        // already does it) — this was one of the reasons the previous body didn't match the
+        // official format.
+        cryptoParams: {
+          cryptoChain: txnInfo.cryptoChain || txnInfo.currencyCode,
+          ...(txnInfo.contractAddress ? { contractAddress: txnInfo.contractAddress } : {}),
+        },
       },
-      applicant,
-      counterparty,
+      // 此前完全缺失，官方示例里是顶层字段（与出金分支1 submitTravelRuleAutomated() 一致）
+      // Previously missing entirely; a top-level field per the official example (matching outbound
+      // Branch 1's submitTravelRuleAutomated())
+      txnDate: TravelRuleService.formatTxnDate(),
     };
 
-    const result = await resolveSumsub(this.sumsub, envName).post('/resources/kyt/txns', body);
+    // applicant 维度端点，与出金分支1 完全同一个 Submit Transaction 接口（POST
+    // /resources/applicants/{applicantId}/kyt/txns/-/data），此前用的是已废弃的裸端点
+    // `/resources/kyt/txns`（无 applicantId），是导致 404 的直接原因。
+    // 注意：官方文档 curl 示例里的请求头写的是 Content-Type: application/x-ndjson，但真实沙盒
+    // 账号实测传这个值会返回 415 Unsupported Media Type——改回默认的 application/json（不传
+    // contentType 选项）才真正提交成功（已用真实交易验证，返回 200 + onHold 状态）。保留这条记录
+    // 是因为如果以后遇到同样的 415，不要想当然按文档抄 ndjson，这条路已经验证走不通。
+    // The applicant-scoped endpoint, the exact same Submit Transaction API as outbound Branch 1
+    // (POST /resources/applicants/{applicantId}/kyt/txns/-/data) — the previous code used the
+    // deprecated bare endpoint `/resources/kyt/txns` (no applicantId), which was the direct cause
+    // of the 404.
+    // Note: the official docs' curl example specifies Content-Type: application/x-ndjson, but a
+    // live sandbox test confirmed that value returns 415 Unsupported Media Type — reverting to the
+    // default application/json (omitting the contentType option) is what actually succeeds (verified
+    // with a real transaction, returned 200 + onHold status). Keeping this note so that if the same
+    // 415 shows up again in the future, nobody blindly copies ndjson from the docs again — that path
+    // has already been tried and confirmed not to work.
+    const result = await resolveSumsub(this.sumsub, envName).post(
+      `/resources/applicants/${encodeURIComponent(applicant.id)}/kyt/txns/-/data`,
+      body
+    );
     console.log(`[TravelRuleModule] 入金 TR 创建成功: id=${result.id || result.txnId}, status=${result.status}`);
     return result;
   }
@@ -311,6 +401,21 @@ class TravelRuleService {
       levelName: txnInfo.levelName || this.trLevelName,
       txnInfo: {
         direction: 'in',
+        // 与出金分支2 initWebSDKToken() 一致，带上我方内部 txnId（fbTxnId），使 Sumsub 把它记在
+        // 生成的 KYT 记录的 data.txnId 上。这是后续 applicantKytTxnCreated webhook 到达、需要在
+        // 同一 applicantId 下多笔并发入金间消歧时唯一可靠的关联字段——此前入金 WebSDK 路径未提交
+        // 该字段，导致同一用户短时间内两笔入金都走 WebSDK 时，只能靠 applicantId 兜底猜测，猜错了
+        // 就会把审核通过事件解绑到错误的一笔上（见 tr-hash-sync-service.js/freeze-coordinator-service.js
+        // 的消歧逻辑）。
+        // Consistent with outbound Branch 2's initWebSDKToken() — carries our own internal txnId
+        // (fbTxnId) so Sumsub records it on the created KYT record's data.txnId. This is the only
+        // reliable correlation field once the applicantKytTxnCreated webhook later arrives and needs
+        // to disambiguate between multiple concurrent inbound deposits under the same applicantId —
+        // previously the inbound WebSDK path never submitted this field, so when the same user had
+        // two deposits in flight at once, resolution fell back to guessing by applicantId alone, and
+        // a wrong guess would unfreeze/bind the wrong transaction (see the disambiguation logic in
+        // tr-hash-sync-service.js / freeze-coordinator-service.js).
+        txnId: txnInfo.txnId,
         // 同 createInboundTravelRule()：只有真实链上哈希已知才带这个字段，未知就整个不提交，事后补 patch
         // Same as createInboundTravelRule(): only included when the real on-chain hash is known, omitted entirely otherwise, patched in later
         ...(txnInfo.txHash ? { paymentTxnId: txnInfo.txHash } : {}),

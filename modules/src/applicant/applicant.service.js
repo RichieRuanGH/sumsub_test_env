@@ -46,15 +46,28 @@ class ApplicantService {
   /**
    * 创建 applicant(不检查是否已存在,调用方需自行去重,见 getOrCreateApplicant)
    * Creates an applicant (does not check for existence first; caller should dedupe, see getOrCreateApplicant)
+   *
+   * info vs fixedInfo：两者是 Sumsub "Create an applicant" 接口(POST /resources/applicants?levelName=)
+   * 并列的两个可选 body 字段,官方文档对企业(KYB)类型给出的示例用的是 fixedInfo.companyInfo.*
+   * （companyName/registrationNumber/country），个人(KYC)类型常见示例用的是顶层 info.*
+   * （firstName/lastName 等）——调用方按 applicant 类型传其中一个或两个都传，本方法原样透传，
+   * 不做二选一的假设。
+   * info vs fixedInfo: these are two parallel, independent optional body fields on Sumsub's "Create
+   * an applicant" endpoint (POST /resources/applicants?levelName=). The official doc's example for
+   * company (KYB) type uses fixedInfo.companyInfo.* (companyName/registrationNumber/country), while
+   * the common individual (KYC) type example uses top-level info.* (firstName/lastName, etc.) —
+   * callers pass whichever applies to their applicant type, either or both; this method passes them
+   * through as-is with no either/or assumption.
    */
   async createApplicant(externalUserId, options = {}, envName) {
-    const { type = 'individual', info = {}, levelName } = options;
+    const { type = 'individual', info = {}, fixedInfo = {}, levelName } = options;
     const defaultLevel = type === 'company' ? this.kycLevelCompany : this.kycLevelIndividual;
     const resolvedLevel = levelName || defaultLevel;
 
     const body = { externalUserId };
     if (type !== 'individual') body.type = type;
     if (Object.keys(info).length > 0) body.info = info;
+    if (Object.keys(fixedInfo).length > 0) body.fixedInfo = fixedInfo;
 
     const service = resolveSumsub(this.sumsub, envName);
     const created = await service.post(
@@ -70,14 +83,14 @@ class ApplicantService {
    * Finds or creates an applicant. Returns { created: bool, applicant, levelName, type }
    */
   async getOrCreateApplicant(externalUserId, options = {}, envName) {
-    const { type = 'individual', info = {}, levelName } = options;
+    const { type = 'individual', info = {}, fixedInfo = {}, levelName } = options;
     const existing = await this.findApplicant(externalUserId, envName);
     if (existing) {
       console.log(`[ApplicantModule] 已存在: ${existing.id} (userId=${externalUserId}),跳过创建`);
       return { created: false, applicant: existing, type, levelName };
     }
     const resolvedLevel = levelName || (type === 'company' ? this.kycLevelCompany : this.kycLevelIndividual);
-    const applicant = await this.createApplicant(externalUserId, { type, info, levelName: resolvedLevel }, envName);
+    const applicant = await this.createApplicant(externalUserId, { type, info, fixedInfo, levelName: resolvedLevel }, envName);
     return { created: true, applicant, type, levelName: resolvedLevel };
   }
 

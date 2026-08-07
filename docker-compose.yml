@@ -27,6 +27,7 @@ services:
       - INTEGRAL_API_URL=${INTEGRAL_API_URL}
       - INTEGRAL_USERNAME=${INTEGRAL_USERNAME}
       - INTEGRAL_PASSWORD=${INTEGRAL_PASSWORD}
+      - CREDENTIAL_ENCRYPTION_KEY=${CREDENTIAL_ENCRYPTION_KEY}
       - LOG_LEVEL=debug
     volumes:
       - ./src:/app/src
@@ -65,6 +66,14 @@ services:
       - ./docker/init_counterparty_ceo.sql:/docker-entrypoint-initdb.d/07_init_counterparty_ceo.sql
       - ./docker/init_tr_status_events.sql:/docker-entrypoint-initdb.d/08_init_tr_status_events.sql
       - ./docker/init_fireblocks_whitelist.sql:/docker-entrypoint-initdb.d/09_init_fireblocks_whitelist.sql
+      - ./docker/init_sumsub_credentials.sql:/docker-entrypoint-initdb.d/10_init_sumsub_credentials.sql
+      - ./docker/init_counterparty_directory_source.sql:/docker-entrypoint-initdb.d/11_init_counterparty_directory_source.sql
+      - ./docker/init_mail_settings.sql:/docker-entrypoint-initdb.d/12_init_mail_settings.sql
+      - ./docker/init_company_notify_email_widen.sql:/docker-entrypoint-initdb.d/13_init_company_notify_email_widen.sql
+      - ./docker/init_company_client_workspace_nullable.sql:/docker-entrypoint-initdb.d/14_init_company_client_workspace_nullable.sql
+      - ./docker/init_travel_rule_status.sql:/docker-entrypoint-initdb.d/15_init_travel_rule_status.sql
+      - ./docker/init_fireblocks_whitelist_network.sql:/docker-entrypoint-initdb.d/16_init_fireblocks_whitelist_network.sql
+      - ./docker/init_counterparty_directory_whitelist_source.sql:/docker-entrypoint-initdb.d/17_init_counterparty_directory_whitelist_source.sql
     networks:
       - sumsub-network
     restart: unless-stopped

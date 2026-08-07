@@ -87,6 +87,7 @@ async function updateFreezeState(txnId, updates = {}) {
   if (updates.trOnHoldAt !== undefined)   push('on_hold_at', updates.trOnHoldAt || null);
   if (updates.complianceFlag !== undefined) push('compliance_flag', !!updates.complianceFlag);
   if (updates.trTxnId !== undefined)      push('tr_txn_id', updates.trTxnId || null);
+  if (updates.travelRuleStatus !== undefined) push('travel_rule_status', updates.travelRuleStatus || null);
   if (!fields.length) return;
   fields.push('updated_at = NOW()');
 
@@ -128,7 +129,7 @@ async function list({ direction, frozen, env, workspaceId, q, limit = 50, offset
       `SELECT txn_id, workspace_id, direction, action, amount, currency_code, crypto_chain,
               from_wallet, to_wallet, user_id, user_email, applicant_id, tr_txn_id, tr_status,
               frozen, frozen_at, unfrozen_at, tr_rejected_at, on_hold_at, compliance_flag,
-              email_sent, email_to, env, source, created_at, updated_at
+              travel_rule_status, email_sent, email_to, env, source, created_at, updated_at
        FROM travel_rule_fireblocks_transactions
        ${where}
        ORDER BY created_at DESC

@@ -184,14 +184,33 @@ CREATE TABLE IF NOT EXISTS fireblocks_vault_addresses (
   id                SERIAL PRIMARY KEY,
   address           VARCHAR(255) NOT NULL,
   asset_id          VARCHAR(64),
+  -- 该 asset_id 底层运行的网络/链（Fireblocks GET /v1/supported_assets 返回的 nativeAsset 字段，
+  -- 见 fireblocks-client.js 的 getSupportedAssets()）——不从 asset_id 字符串猜测拆分，只信任这个
+  -- 权威接口的数据；接口调用失败或该资产查不到时留空，不阻断地址本身的同步。
+  -- The network/chain this asset_id actually runs on (the nativeAsset field returned by Fireblocks
+  -- GET /v1/supported_assets, see getSupportedAssets() in fireblocks-client.js) — never guessed by
+  -- parsing the asset_id string, only this authoritative endpoint's data is trusted; left null if
+  -- the call fails or the asset isn't found, without blocking the address sync itself.
+  network           VARCHAR(64),
   vault_account_id  VARCHAR(64),
   vault_account_name VARCHAR(255),
   workspace_id      VARCHAR(128),
+  -- 这条缓存地址当前绑定给了哪个本公司客户（travel_rule_company_clients.external_user_id）——
+  -- 不设外键约束，纯字符串关联，与项目里其它 external_user_id 字段的处理方式一致；
+  -- 由 company-client-service.js 的 bindVaultAddressesFromCache() 在通过"从缓存选择绑定"
+  -- 方式绑定 Payment 时写入，可反复覆盖（只表示"当前归属"，不是历史记录）。
+  -- Which company client (travel_rule_company_clients.external_user_id) this cached address is
+  -- currently bound to — no FK constraint, a plain string association, consistent with how other
+  -- external_user_id fields are handled elsewhere in this project; written by
+  -- bindVaultAddressesFromCache() in company-client-service.js when bound via the "bind from
+  -- cache" flow, and can be overwritten repeatedly (reflects "current owner" only, not history).
+  bound_external_user_id VARCHAR(255),
   synced_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_fb_vault_addr_address   ON fireblocks_vault_addresses(address);
 CREATE INDEX IF NOT EXISTS idx_fb_vault_addr_workspace ON fireblocks_vault_addresses(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_fb_vault_addr_bound_user ON fireblocks_vault_addresses(bound_external_user_id);
 -- 用表达式唯一索引代替普通 UNIQUE(address, asset_id, workspace_id)：workspace_id 为 NULL
 -- （默认单 Workspace 部署、未显式传 workspaceId 时）的场景下，Postgres 认为两个 NULL
 -- 不相等，普通 UNIQUE 约束形同虚设——ON CONFLICT 永远不会命中，每次同步都会插入新的

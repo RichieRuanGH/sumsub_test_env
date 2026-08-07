@@ -45,7 +45,8 @@ async function findApplicant(externalUserId, envName) {
  * Returns { created: bool, applicant }
  *
  * options.type:      'individual'（默认）| 'company'
- * options.info:       applicant 基础信息
+ * options.info:       applicant 基础信息（个人类型常用，如 firstName/lastName）
+ * options.fixedInfo:  applicant 基础信息（企业 KYB 类型官方示例用这个，如 companyInfo.companyName/country）
  * options.levelName: 显式覆盖创建时使用的 level（不传则按 type 自动选择 KYC/KYB level）
  * options.env:        'sandbox' | 'production'（默认 config.sumsub.defaultEnv）
  */
@@ -65,6 +66,7 @@ async function getOrCreateApplicant(externalUserId, options = {}) {
         externalUserId,
         type,
         info: options.info || {},
+        fixedInfo: options.fixedInfo || {},
         levelName,
         env: sumsubClient.resolveEnv(env).key,
         createdConfirmed: false,

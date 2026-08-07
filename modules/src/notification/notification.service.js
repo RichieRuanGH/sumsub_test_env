@@ -3,8 +3,16 @@
  * Travel Rule 邮件通知服务(nodemailer 封装)。
  * Travel Rule email notification service (nodemailer wrapper).
  *
- * 两个历史上独立演化的邮件发送方法共享同一个 mailer 单例,但各自的模板/文案保持独立。
- * Two independently-evolved send methods share one mailer instance, but keep separate templates.
+ * 四个历史上独立演化的邮件发送方法共享同一个 mailer 单例,但各自的模板/文案保持独立。
+ * 邮件正文统一使用英文（面向真实客户，不假设收件人母语）。收件人称呼：调用方应只在能确认
+ * 这是一个已登记的本公司客户时才传 toName（用其登记的公司名）；其余场景不传 toName，
+ * 模板统一显示 "Customer"，不使用任何未经验证的姓名来源（如 Fireblocks 交易备注、内部 userId）。
+ * Four independently-evolved send methods share one mailer instance, but keep separate templates.
+ * Email bodies are in English throughout (written for real customers, no assumption about the
+ * recipient's native language). Recipient greeting: callers should only pass toName when they can
+ * confirm the recipient is a registered company client (using its registered company name); every
+ * other scenario omits toName and the template uniformly shows "Customer" — never an unverified
+ * name source (e.g. a Fireblocks transaction memo, an internal userId).
  */
 const nodemailer = require('nodemailer');
 
@@ -13,11 +21,12 @@ class NotificationService {
    * @param {object} config
    * @param {string} config.host
    * @param {number} config.port
+   * @param {boolean} [config.secure]
    * @param {string} config.user
    * @param {string} config.pass
    * @param {string} [config.fromName]
    * @param {string} [config.fromAddress]
-   * @param {string} config.appBaseUrl   - 用于拼接 WebSDK 确认链接
+   * @param {string} config.appBaseUrl   - 保留用于极端兜底（Sumsub 未返回 link 时的内部页面拼接，见 travel-rule-service.js 的 resolveSdkUrl）
    * @param {number} [config.sdkTtlSecs] - 用于邮件文案里的"链接将在 N 小时后过期"
    */
   constructor(config = {}) {
@@ -30,6 +39,7 @@ class NotificationService {
       this._mailer = nodemailer.createTransport({
         host: this.config.host,
         port: this.config.port,
+        secure: !!this.config.secure,
         auth: { user: this.config.user, pass: this.config.pass },
       });
     }
@@ -40,17 +50,46 @@ class NotificationService {
     return !!(this.config.user && this.config.pass);
   }
 
+  /**
+   * 把 toEmail 拼成 nodemailer 的 `to` 头。toEmail 可能是单个地址，也可能是英文分号 ; 分隔的
+   * 多个地址（本公司客户可配置多个合规提醒收件人，见 company-client-service.js 的
+   * validateNotifyEmail()）——统一在这里拆分、重新用逗号+空格拼接（SMTP/RFC 5322 的标准分隔符，
+   * 分号只是本项目 UI 层面选用的录入分隔符，两者不是一回事）。toName 给出时，同一个显示名套用
+   * 到每个地址上（`"Name" <a@x.com>, "Name" <b@x.com>`）；未给出则只是逗号分隔的裸地址列表。
+   *
+   * Assembles toEmail into nodemailer's `to` header. toEmail may be a single address, or multiple
+   * addresses separated by a semicolon ; (a company client can configure multiple compliance
+   * notification recipients, see validateNotifyEmail() in company-client-service.js) — split and
+   * rejoined here with comma-space (the SMTP/RFC 5322 standard separator; the semicolon is only
+   * this project's UI-layer entry separator, the two are not the same thing). When toName is
+   * given, the same display name is applied to every address
+   * (`"Name" <a@x.com>, "Name" <b@x.com>`); when omitted, it's just a comma-separated list of bare
+   * addresses.
+   */
+  formatRecipients(toEmail, toName) {
+    const emails = String(toEmail || '').split(';').map(e => e.trim()).filter(Boolean);
+    if (!emails.length) return toEmail;
+    return toName ? emails.map(e => `"${toName}" <${e}>`).join(', ') : emails.join(', ');
+  }
+
+  /** toName 未提供（非已登记的本公司客户）时统一显示 "Customer"，绝不使用未经验证的姓名来源 */
+  /** When toName is omitted (not a registered company client), uniformly displays "Customer" — never an unverified name source */
+  greetingName(toName) {
+    return toName || 'Customer';
+  }
+
   buildSDKEmailHtml({ toName, sdkUrl, amount, currencyCode, direction, fromWallet, toWallet, txnId }) {
     const isOut = direction !== 'in';
-    const dirLabel = isOut ? '出金' : '入金';
+    const dirLabel = isOut ? 'Outbound' : 'Inbound';
     const dirColor = isOut ? '#f59e0b' : '#10b981';
     const headerBg = isOut
       ? 'linear-gradient(135deg,#1a1a2e,#16213e)'
       : 'linear-gradient(135deg,#10b981,#059669)';
     const ttlHours = Math.round((this.config.sdkTtlSecs || 3600) / 3600);
+    const name = this.greetingName(toName);
 
     return `<!DOCTYPE html>
-<html lang="zh">
+<html lang="en">
 <head><meta charset="UTF-8"/></head>
 <body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
 <table width="100%" cellpadding="0" cellspacing="0">
@@ -58,36 +97,36 @@ class NotificationService {
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
   <tr><td style="background:${headerBg};padding:28px 32px">
-    <h1 style="margin:0;color:#fff;font-size:1.15rem">⛓️ Travel Rule ${dirLabel}确认</h1>
-    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">请在链接过期前完成信息确认</p>
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">⛓️ Travel Rule ${dirLabel} Confirmation</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">Please complete confirmation before the link expires</p>
   </td></tr>
   <tr><td style="padding:32px">
-    <p style="color:#374151;font-size:15px;margin:0 0 12px">您好${toName ? `,${toName}` : ''},</p>
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Hi ${name},</p>
     <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
-      我们检测到您有一笔 <strong>${dirLabel}</strong> 交易,根据 Travel Rule 合规要求,需要您完成信息确认。
+      We've detected an <strong>${dirLabel.toLowerCase()}</strong> transaction on your account. Per Travel Rule compliance requirements, we need you to complete an information confirmation.
     </p>
     <table width="100%" cellpadding="0" cellspacing="0"
       style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%">交易金额</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%">Amount</td>
         <td style="padding:10px 16px;font-size:14px;color:#1a1a2e;font-weight:700">${amount} ${currencyCode}</td>
       </tr>
       <tr>
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">方向</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Direction</td>
         <td style="padding:10px 16px;font-size:14px;color:${dirColor};font-weight:600;border-top:1px solid #e5e7eb">
           ${isOut ? '🔼' : '🔽'} ${dirLabel}
         </td>
       </tr>
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">发送钱包</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Sending Wallet</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${fromWallet || '-'}</td>
       </tr>
       <tr>
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">接收钱包</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Receiving Wallet</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${toWallet || '-'}</td>
       </tr>
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">交易 ID</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Transaction ID</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb">${txnId || '-'}</td>
       </tr>
     </table>
@@ -96,16 +135,16 @@ class NotificationService {
         <a href="${sdkUrl}"
           style="display:inline-block;background:#4f6ef7;color:#fff;padding:14px 36px;
                  border-radius:10px;text-decoration:none;font-weight:700;font-size:15px">
-          点击完成 Travel Rule 确认 →
+          Complete Travel Rule Confirmation →
         </a>
       </td></tr>
     </table>
     <p style="color:#9ca3af;font-size:12px;text-align:center;margin:0">
-      此链接将在 <strong>${ttlHours} 小时</strong>后过期 · 如有疑问请联系客服
+      This link expires in <strong>${ttlHours} hour(s)</strong> · Contact support if you have any questions
     </p>
   </td></tr>
   <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
-    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">此邮件由系统自动发送,请勿直接回复</p>
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
   </td></tr>
 </table>
 </td></tr>
@@ -114,37 +153,44 @@ class NotificationService {
 </html>`;
   }
 
-  async sendOutboundManualEmail({ toEmail, toName, sdkToken, amount, currencyCode, direction = 'out', fromWallet, toWallet, txnId }) {
+  /**
+   * sdkUrl 应直接是 Sumsub /resources/tr/sdk/init 响应里的 link 字段（已经带这次调用提交的
+   * txnInfo 上下文，官方文档 + 真实沙盒响应均已确认），由调用方通过
+   * travel-rule-service.js 的 resolveSdkUrl() 解析后传入 —— 不在本方法内部拼接。
+   * sdkUrl should be exactly the link field from the Sumsub /resources/tr/sdk/init response
+   * (already carrying the txnInfo context submitted in that same call, confirmed by the official
+   * docs and a real sandbox response) — resolved by the caller via
+   * travel-rule-service.js's resolveSdkUrl() and passed in, not assembled inside this method.
+   */
+  async sendOutboundManualEmail({ toEmail, toName, sdkUrl, amount, currencyCode, direction = 'out', fromWallet, toWallet, txnId }) {
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
     }
-    const dirLabel = direction === 'in' ? '入金' : '出金';
-    const sdkUrl = `${this.config.appBaseUrl}/travel-rule.html`
-      + `?token=${encodeURIComponent(sdkToken)}&direction=${direction}`;
-    const greeting = toName ? `您好,${toName},` : '您好,';
+    const dirLabel = direction === 'in' ? 'Inbound' : 'Outbound';
+    const name = this.greetingName(toName);
     const ttlHours = Math.round((this.config.sdkTtlSecs || 3600) / 3600);
 
     const html = this.buildSDKEmailHtml({ toName, sdkUrl, amount, currencyCode, direction, fromWallet, toWallet, txnId });
     const text = [
-      greeting,
+      `Hi ${name},`,
       '',
-      `请点击以下链接完成 Travel Rule ${dirLabel}信息确认:`,
+      `Please click the link below to complete your ${dirLabel.toLowerCase()} Travel Rule confirmation:`,
       sdkUrl,
       '',
-      `交易金额:${amount} ${currencyCode}`,
-      `方向:${dirLabel}`,
-      `发送钱包:${fromWallet || '-'}`,
-      `接收钱包:${toWallet || '-'}`,
-      `交易 ID:${txnId || '-'}`,
+      `Amount: ${amount} ${currencyCode}`,
+      `Direction: ${dirLabel}`,
+      `Sending wallet: ${fromWallet || '-'}`,
+      `Receiving wallet: ${toWallet || '-'}`,
+      `Transaction ID: ${txnId || '-'}`,
       '',
-      `链接将在 ${ttlHours} 小时后过期。`,
+      `This link expires in ${ttlHours} hour(s).`,
     ].join('\n');
 
     const info = await this.getMailer().sendMail({
       from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
-      to: toName ? `"${toName}" <${toEmail}>` : toEmail,
-      subject: '【Travel Rule】请完成出金交易信息确认',
+      to: this.formatRecipients(toEmail, toName),
+      subject: `[Travel Rule] Please Confirm Your Outbound Transaction`,
       html,
       text,
     });
@@ -167,6 +213,7 @@ class NotificationService {
       : 'linear-gradient(135deg,#10b981,#059669)';
     const btnColor = isOut ? '#4f6ef7' : '#10b981';
     const ttlHours = Math.round((this.config.sdkTtlSecs || 3600) / 3600);
+    const name = this.greetingName(toName);
 
     const actionSection = sdkUrl
       ? `<table width="100%" cellpadding="0" cellspacing="0">
@@ -174,16 +221,16 @@ class NotificationService {
             <a href="${sdkUrl}"
               style="display:inline-block;background:${btnColor};color:#fff;padding:14px 36px;
                      border-radius:10px;text-decoration:none;font-weight:700;font-size:15px">
-              ${buttonText || '点击完成 Travel Rule 确认 →'}
+              ${buttonText || 'Complete Travel Rule Confirmation →'}
             </a>
           </td></tr>
         </table>`
       : `<p style="text-align:center;color:#6b7280;font-size:13px;padding:12px 0;border:1px dashed #e5e7eb;border-radius:8px">
-          此邮件为入金交易通知,如需完成 Travel Rule 确认,请联系客服或等待进一步指示。
+          This is an inbound transaction notice. If a Travel Rule confirmation is required, please contact support or await further instructions.
         </p>`;
 
     return `<!DOCTYPE html>
-<html lang="zh">
+<html lang="en">
 <head><meta charset="UTF-8"/></head>
 <body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
 <table width="100%" cellpadding="0" cellspacing="0">
@@ -191,46 +238,46 @@ class NotificationService {
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
   <tr><td style="background:${headerBg};padding:28px 32px">
-    <h1 style="margin:0;color:#fff;font-size:1.15rem">${headerTitle || `⛓️ Travel Rule ${dirLabel}${sdkUrl ? '确认' : '通知'}`}</h1>
-    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${headerSubtitle || (sdkUrl ? '请在链接过期前完成信息确认' : '系统自动发送的交易通知')}</p>
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">${headerTitle || `⛓️ Travel Rule ${dirLabel} ${sdkUrl ? 'Confirmation' : 'Notice'}`}</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${headerSubtitle || (sdkUrl ? 'Please complete confirmation before the link expires' : 'An automated transaction notice')}</p>
   </td></tr>
   <tr><td style="padding:32px">
-    <p style="color:#374151;font-size:15px;margin:0 0 12px">您好${toName ? `,${toName}` : ''},</p>
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Hi ${name},</p>
     <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
-      ${introText || `我们检测到您有一笔 <strong>${dirLabel}</strong> 交易,根据 Travel Rule 合规要求,${sdkUrl ? '需要您完成信息确认。' : '系统已记录此交易信息。'}`}
+      ${introText || `We've detected an <strong>${dirLabel.toLowerCase()}</strong> transaction on your account. Per Travel Rule compliance requirements, ${sdkUrl ? 'we need you to complete an information confirmation.' : 'this transaction has been recorded in our system.'}`}
     </p>
     <table width="100%" cellpadding="0" cellspacing="0"
       style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%">交易金额</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%">Amount</td>
         <td style="padding:10px 16px;font-size:14px;color:#1a1a2e;font-weight:700">${amount} ${currencyCode}</td>
       </tr>
       <tr>
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">方向</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Direction</td>
         <td style="padding:10px 16px;font-size:14px;color:${color};font-weight:600;border-top:1px solid #e5e7eb">
           ${isOut ? '🔼' : '🔽'} ${dirLabel}
         </td>
       </tr>
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">发送钱包</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Sending Wallet</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${fromWallet || '-'}</td>
       </tr>
       <tr>
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">接收钱包</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Receiving Wallet</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${toWallet || '-'}</td>
       </tr>
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">交易 ID</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Transaction ID</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb">${txnId || '-'}</td>
       </tr>
     </table>
     ${actionSection}
     ${sdkUrl ? `<p style="color:#9ca3af;font-size:12px;text-align:center;margin:8px 0 0">
-      此链接将在 <strong>${ttlHours} 小时</strong>后过期 · 如有疑问请联系客服
+      This link expires in <strong>${ttlHours} hour(s)</strong> · Contact support if you have any questions
     </p>` : ''}
   </td></tr>
   <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
-    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">此邮件由系统自动发送,请勿直接回复</p>
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
   </td></tr>
 </table>
 </td></tr>
@@ -239,17 +286,24 @@ class NotificationService {
 </html>`;
   }
 
-  async sendTransactionEmail({ toEmail, toName, sdkToken, txnInfo }) {
+  /**
+   * sdkUrl（可选）应直接是 Sumsub /resources/tr/sdk/init 响应里的 link 字段，由调用方通过
+   * travel-rule-service.js 的 resolveSdkUrl() 解析后传入；缺省（如直接API提交成功、无需SDK的
+   * 场景）则发送不含操作按钮的纯通知邮件。
+   * sdkUrl (optional) should be exactly the link field from the Sumsub /resources/tr/sdk/init
+   * response, resolved by the caller via resolveSdkUrl() in travel-rule-service.js; when omitted
+   * (e.g. the direct-API submission succeeded and no SDK step is needed), a plain notice email
+   * with no action button is sent instead.
+   */
+  async sendTransactionEmail({ toEmail, toName, sdkUrl, txnInfo }) {
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
     }
 
     const isOut = txnInfo.direction !== 'in';
-    const dirLabel = isOut ? '出金' : '入金';
-    const sdkUrl = sdkToken
-      ? `${this.config.appBaseUrl}/travel-rule.html?token=${encodeURIComponent(sdkToken)}&direction=${isOut ? 'out' : 'in'}`
-      : null;
+    const dirLabel = isOut ? 'Outbound' : 'Inbound';
+    const name = this.greetingName(toName);
 
     const html = this.buildTransactionEmailHtml({
       dirLabel, isOut, sdkUrl, toName,
@@ -261,22 +315,22 @@ class NotificationService {
     });
 
     const text = [
-      `您好${toName ? `,${toName}` : ''},`,
+      `Hi ${name},`,
       '',
       sdkUrl
-        ? `请点击以下链接完成 Travel Rule ${dirLabel}信息确认:\n${sdkUrl}`
-        : `我们检测到您有一笔${dirLabel}交易,系统已记录此交易信息。`,
+        ? `Please click the link below to complete your ${dirLabel.toLowerCase()} Travel Rule confirmation:\n${sdkUrl}`
+        : `We've detected an ${dirLabel.toLowerCase()} transaction on your account. This transaction has been recorded in our system.`,
       '',
-      `金额:${txnInfo.amount} ${txnInfo.currencyCode}  |  方向:${dirLabel}`,
-      `发送钱包:${txnInfo.fromWallet || '-'}`,
-      `接收钱包:${txnInfo.toWallet || '-'}`,
-      txnInfo.txnId ? `交易 ID:${txnInfo.txnId}` : '',
+      `Amount: ${txnInfo.amount} ${txnInfo.currencyCode}  |  Direction: ${dirLabel}`,
+      `Sending wallet: ${txnInfo.fromWallet || '-'}`,
+      `Receiving wallet: ${txnInfo.toWallet || '-'}`,
+      txnInfo.txnId ? `Transaction ID: ${txnInfo.txnId}` : '',
     ].filter(Boolean).join('\n');
 
     const info = await this.getMailer().sendMail({
       from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
-      to: toName ? `"${toName}" <${toEmail}>` : toEmail,
-      subject: `【Travel Rule】${dirLabel}交易${sdkUrl ? '确认' : '通知'}`,
+      to: this.formatRecipients(toEmail, toName),
+      subject: `[Travel Rule] ${dirLabel} Transaction ${sdkUrl ? 'Confirmation' : 'Notice'}`,
       html,
       text,
     });
@@ -289,16 +343,17 @@ class NotificationService {
    * Unhosted Wallet 钱包所有权验证邮件（出金交易受益人钱包被 Sumsub VASP Attribution 判定为
    * unhosted 时触发，见 unhosted-wallet-service.js）。复用 buildTransactionEmailHtml 的表格/按钮结构，
    * 只替换标题/文案/按钮文案 —— 不新建一套模板。sdkUrl 是 Sumsub 直接签发的外部 WebSDK 链接
-   * （非本项目 travel-rule.html?token= 的内部链接），与 sendTransactionEmail 的 sdkUrl 构造方式不同，
-   * 因此单独一个方法，而非往 sendTransactionEmail 里加分支。
+   * （generateWebSDKLink 的 url 字段），与 sendTransactionEmail 的 sdkUrl 来源不同（一个来自
+   * websdkLink 接口的 url，一个来自 tr/sdk/init 接口的 link），因此单独一个方法，而非往
+   * sendTransactionEmail 里加分支。
    *
    * Unhosted Wallet ownership-verification email (triggered when Sumsub's VASP Attribution judges
    * an outbound transaction's beneficiary wallet as unhosted, see unhosted-wallet-service.js).
    * Reuses buildTransactionEmailHtml's table/button structure, only swapping the
-   * title/copy/button text — no separate template is built. sdkUrl here is an external WebSDK
-   * link issued directly by Sumsub (not this project's internal travel-rule.html?token= link),
-   * constructed differently from sendTransactionEmail's sdkUrl — hence a separate method rather
-   * than a branch inside sendTransactionEmail.
+   * title/copy/button text — no separate template is built. sdkUrl here is the external WebSDK
+   * link issued directly by Sumsub (the websdkLink endpoint's url field) — a different source from
+   * sendTransactionEmail's sdkUrl (that one comes from the tr/sdk/init endpoint's link field) —
+   * hence a separate method rather than a branch inside sendTransactionEmail.
    */
   async sendWalletVerificationEmail({ toEmail, toName, sdkUrl, txnInfo = {} }) {
     if (!this.isConfigured()) {
@@ -306,7 +361,8 @@ class NotificationService {
       return null;
     }
     const isOut = true;
-    const dirLabel = '出金';
+    const dirLabel = 'Outbound';
+    const name = this.greetingName(toName);
 
     const html = this.buildTransactionEmailHtml({
       dirLabel, isOut, sdkUrl, toName,
@@ -315,27 +371,27 @@ class NotificationService {
       fromWallet: txnInfo.fromWallet,
       toWallet: txnInfo.toWallet,
       txnId: txnInfo.txnId,
-      headerTitle: '🔐 Unhosted Wallet 钱包所有权验证',
-      headerSubtitle: '请在链接过期前完成验证，否则交易将无法继续处理',
-      introText: `我们检测到您的一笔 <strong>${dirLabel}</strong> 交易的收款钱包未能自动识别归属机构（Unhosted Wallet），根据 Travel Rule 合规要求，需要您完成钱包所有权验证后交易才能继续处理。`,
-      buttonText: '点击完成钱包所有权验证 →',
+      headerTitle: '🔐 Unhosted Wallet Ownership Verification',
+      headerSubtitle: 'Please complete verification before the link expires — the transaction cannot proceed otherwise',
+      introText: `We've detected that the receiving wallet on one of your <strong>${dirLabel.toLowerCase()}</strong> transactions could not be automatically attributed to a VASP (Unhosted Wallet). Per Travel Rule compliance requirements, wallet ownership verification is required before this transaction can proceed.`,
+      buttonText: 'Complete Wallet Ownership Verification →',
     });
 
     const text = [
-      `您好${toName ? `,${toName}` : ''},`,
+      `Hi ${name},`,
       '',
-      `我们检测到您的一笔${dirLabel}交易的收款钱包未能自动识别归属机构（Unhosted Wallet），需要您完成钱包所有权验证后交易才能继续处理：`,
+      `We've detected that the receiving wallet on one of your ${dirLabel.toLowerCase()} transactions could not be automatically attributed to a VASP (Unhosted Wallet). Please complete ownership verification before this transaction can proceed:`,
       sdkUrl,
       '',
-      `金额:${txnInfo.amount} ${txnInfo.currencyCode}`,
-      `接收钱包:${txnInfo.toWallet || '-'}`,
-      txnInfo.txnId ? `交易 ID:${txnInfo.txnId}` : '',
+      `Amount: ${txnInfo.amount} ${txnInfo.currencyCode}`,
+      `Receiving wallet: ${txnInfo.toWallet || '-'}`,
+      txnInfo.txnId ? `Transaction ID: ${txnInfo.txnId}` : '',
     ].filter(Boolean).join('\n');
 
     const info = await this.getMailer().sendMail({
       from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
-      to: toName ? `"${toName}" <${toEmail}>` : toEmail,
-      subject: '【Travel Rule】请完成 Unhosted Wallet 钱包所有权验证',
+      to: this.formatRecipients(toEmail, toName),
+      subject: '[Travel Rule] Please Complete Unhosted Wallet Ownership Verification',
       html,
       text,
     });
@@ -356,11 +412,12 @@ class NotificationService {
       return null;
     }
     const isApproved = outcome === 'approved';
-    const outcomeLabel = isApproved ? '✅ 已通过' : outcome === 'rejected' ? '❌ 已拒绝' : outcome;
+    const outcomeLabel = isApproved ? '✅ Approved' : outcome === 'rejected' ? '❌ Rejected' : outcome;
     const color = isApproved ? '#10b981' : '#ef4444';
+    const name = this.greetingName(clientName);
 
     const html = `<!DOCTYPE html>
-<html lang="zh">
+<html lang="en">
 <head><meta charset="UTF-8"/></head>
 <body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
 <table width="100%" cellpadding="0" cellspacing="0">
@@ -368,39 +425,39 @@ class NotificationService {
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
   <tr><td style="background:linear-gradient(135deg,#1a1a2e,#16213e);padding:28px 32px">
-    <h1 style="margin:0;color:#fff;font-size:1.15rem">⛓️ Travel Rule 出金自动化通知</h1>
-    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${clientName || ''}</p>
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">⛓️ Travel Rule Outbound Automation Notice</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${name}</p>
   </td></tr>
   <tr><td style="padding:32px">
     <p style="color:#374151;font-size:15px;margin:0 0 20px">
-      交易审核结果：<strong style="color:${color}">${outcomeLabel}</strong>
+      Transaction review outcome: <strong style="color:${color}">${outcomeLabel}</strong>
     </p>
     <table width="100%" cellpadding="0" cellspacing="0"
       style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb">
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%">交易金额</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%">Amount</td>
         <td style="padding:10px 16px;font-size:14px;color:#1a1a2e;font-weight:700">${txnInfo.amount ?? '-'} ${txnInfo.currencyCode || ''}</td>
       </tr>
       <tr>
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">发送钱包</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Sending Wallet</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${txnInfo.fromWallet || '-'}</td>
       </tr>
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">接收钱包</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Receiving Wallet</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${txnInfo.toWallet || '-'}</td>
       </tr>
       <tr>
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Fireblocks 交易 ID</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Fireblocks Transaction ID</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb">${txnInfo.txnId || '-'}</td>
       </tr>
       <tr style="background:#f8fafc">
-        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Sumsub TR 记录 ID</td>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Sumsub TR Record ID</td>
         <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb">${trTxnId || '-'}</td>
       </tr>
     </table>
   </td></tr>
   <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
-    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">此邮件由系统自动发送,请勿直接回复</p>
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
   </td></tr>
 </table>
 </td></tr>
@@ -409,20 +466,20 @@ class NotificationService {
 </html>`;
 
     const text = [
-      `${clientName || ''}`,
-      `交易审核结果：${outcomeLabel}`,
+      `${name}`,
+      `Transaction review outcome: ${outcomeLabel}`,
       '',
-      `金额:${txnInfo.amount ?? '-'} ${txnInfo.currencyCode || ''}`,
-      `发送钱包:${txnInfo.fromWallet || '-'}`,
-      `接收钱包:${txnInfo.toWallet || '-'}`,
-      `Fireblocks 交易 ID:${txnInfo.txnId || '-'}`,
-      `Sumsub TR 记录 ID:${trTxnId || '-'}`,
+      `Amount: ${txnInfo.amount ?? '-'} ${txnInfo.currencyCode || ''}`,
+      `Sending wallet: ${txnInfo.fromWallet || '-'}`,
+      `Receiving wallet: ${txnInfo.toWallet || '-'}`,
+      `Fireblocks transaction ID: ${txnInfo.txnId || '-'}`,
+      `Sumsub TR record ID: ${trTxnId || '-'}`,
     ].join('\n');
 
     const info = await this.getMailer().sendMail({
       from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
-      to: toEmail,
-      subject: `【Travel Rule】出金自动化交易${outcomeLabel}`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Outbound Automation Transaction ${outcomeLabel}`,
       html,
       text,
     });

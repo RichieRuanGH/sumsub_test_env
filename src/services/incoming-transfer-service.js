@@ -37,11 +37,31 @@ function isSelfInitiated(kytTxnId, applicantId) {
   return false;
 }
 
-/** 从 GET /resources/kyt/txns/{id}/one 的响应中提取双方钱包地址（字段名参照 findInboundTxn 的查询参数推断，见文件头注释） */
-/** Extracts both parties' wallet addresses from the GET .../one response (field names inferred from findInboundTxn's query params, see file header) */
+/**
+ * 从 GET /resources/kyt/txns/{id}/one 的响应中提取双方钱包地址。
+ * Extracts both parties' wallet addresses from the GET .../one response.
+ *
+ * 字段路径修正：本函数此前只读了不带 data. 前缀的扁平路径（按 findInboundTxn 查询参数推断，
+ * 未经真实响应验证）。unhosted-wallet-service.js 的 handleOnHold() 同样调用
+ * trService.getKytTransaction()（即这个 /one 端点），但读的是 record.data.applicant.../
+ * record.data.counterparty...（嵌套在 data 下）——两处对同一端点的响应形状假设互相矛盾，其中一处
+ * 必然一直返回 undefined。以 unhosted-wallet-service.js 的嵌套形状为准（同一个 /one 端点，没有
+ * 理由在这两处返回不同形状），两种路径都尝试，嵌套优先，避免因为响应形状判断错误导致这里一直解析
+ * 不出钱包地址（此前会命中下面第 76-77 行的警告并跳过归属权自动确认，需人工复核每一笔）。
+ * Field-path fix: this function previously only read the flat, non-data.-prefixed path (inferred by
+ * analogy to findInboundTxn's query params, never verified against a real response).
+ * unhosted-wallet-service.js's handleOnHold() also calls trService.getKytTransaction() (the same
+ * /one endpoint) but reads record.data.applicant.../record.data.counterparty... (nested under data)
+ * — two spots assuming contradictory response shapes for the same endpoint, one of them must have
+ * always returned undefined. Deferring to unhosted-wallet-service.js's nested shape (no reason the
+ * same /one endpoint would return a different shape in two call sites); both paths are tried here,
+ * nested first, so a wrong shape assumption doesn't silently keep failing to resolve a wallet address
+ * (previously this would hit the warning below and skip automatic ownership confirmation, forcing
+ * manual review on every single request).
+ */
 function extractWallets(txn) {
-  const destinationWallet = txn?.applicant?.paymentMethod?.accountId || txn?.applicantWalletAddress || null;
-  const originWallet      = txn?.counterparty?.paymentMethod?.accountId || txn?.counterpartyWalletAddress || null;
+  const destinationWallet = txn?.data?.applicant?.paymentMethod?.accountId || txn?.applicant?.paymentMethod?.accountId || txn?.applicantWalletAddress || null;
+  const originWallet      = txn?.data?.counterparty?.paymentMethod?.accountId || txn?.counterparty?.paymentMethod?.accountId || txn?.counterpartyWalletAddress || null;
   return { destinationWallet, originWallet };
 }
 
@@ -70,7 +90,7 @@ async function handleApplicantKytTxnCreated(payload, envName) {
     return;
   }
 
-  const needMasking = !!txn?.needMasking;
+  const needMasking = !!(txn?.data?.needMasking ?? txn?.needMasking);
   const { destinationWallet, originWallet } = extractWallets(txn);
   if (!destinationWallet) {
     console.warn(`[Incoming Transfer] 未能从交易详情解析出我方钱包地址 (kytTxnId=${kytTxnId})，请核对 GET .../one 响应字段`);
@@ -105,7 +125,7 @@ async function handleApplicantKytTxnCreated(payload, envName) {
     ownershipStatus,
     trStatus: 'created',
     applicantId,
-    counterpartyInfo: txn?.counterparty || null,
+    counterpartyInfo: txn?.data?.counterparty || txn?.counterparty || null,
     env: envName,
   });
 
@@ -129,12 +149,12 @@ async function handleDataChanged(payload, envName) {
     const { destinationWallet, originWallet } = extractWallets(txn);
     await incomingReqPersist.upsert({
       kytTxnId,
-      needMasking: !!txn?.needMasking,
+      needMasking: !!(txn?.data?.needMasking ?? txn?.needMasking),
       destinationWallet,
       originWallet,
       ownershipStatus: undefined, // 不覆盖已有归属权状态 / don't overwrite the existing ownership status — handled below
       trStatus: undefined,
-      counterpartyInfo: txn?.counterparty || null,
+      counterpartyInfo: txn?.data?.counterparty || txn?.counterparty || null,
     });
     console.log(`[Incoming Transfer] 交易数据已变更，快照已更新 (kytTxnId=${kytTxnId})`);
   } catch (e) {

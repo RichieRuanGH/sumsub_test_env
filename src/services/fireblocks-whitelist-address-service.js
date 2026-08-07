@@ -31,10 +31,55 @@
  */
 const dbClient = require('./db-client');
 const fbClient = require('./fireblocks-client');
+const config = require('../config');
+const counterpartyDirectoryService = require('./counterparty-directory-service');
+const sumsubCredentialService = require('./sumsub-credential-service');
+const companyClientPersist = require('./company-client-persistence-service');
+const requestContext = require('./sumsub-request-context');
 
-/** 枚举给定类型(External/Internal)的所有白名单钱包 + 资产地址，upsert 进 fireblocks_whitelisted_addresses */
-/** Enumerates all whitelisted wallets of the given type (External/Internal) + asset addresses, upserting into fireblocks_whitelisted_addresses */
-async function syncWallets(workspaceId, walletType, listFn) {
+/**
+ * 拉取 Fireblocks 支持的全部资产元数据，构建 assetId → 网络/链(nativeAsset) 的查找表——
+ * 与 fireblocks-vault-address-service.js 的 buildAssetNetworkMap() 逻辑完全一致，这里独立
+ * 复制一份而不是跨 service 引用，保持两个缓存服务各自独立、互不依赖（项目里同类小工具函数
+ * 一贯的做法，如 company-client-service.js 的 validateNotifyEmail 也是各处独立实现）。
+ * best-effort：接口调用失败只 console.warn 并返回空表，不阻断地址本身的同步。
+ *
+ * Fetches the full list of Fireblocks-supported assets and builds an assetId -> network/chain
+ * (nativeAsset) lookup table — identical logic to buildAssetNetworkMap() in
+ * fireblocks-vault-address-service.js, duplicated here rather than cross-referenced so the two
+ * cache services stay independent of each other (the same convention used elsewhere in this
+ * project for small helpers, e.g. validateNotifyEmail in company-client-service.js is also
+ * independently implemented per call site). Best-effort: on failure, only console.warn and return
+ * an empty table, without blocking the address sync itself.
+ */
+async function buildAssetNetworkMap(workspaceId) {
+  try {
+    const assets = await fbClient.getSupportedAssets(workspaceId);
+    return new Map(assets.map(a => [a.id, a.nativeAsset || null]));
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] 获取资产网络元数据失败 (workspace=${workspaceId || 'default'})，本次同步的 network 字段将留空:`, e?.response?.data || e.message);
+    return new Map();
+  }
+}
+
+/**
+ * 枚举给定类型(External/Internal)的所有白名单钱包 + 资产地址，upsert 进
+ * fireblocks_whitelisted_addresses，并同步把每一条写入交易对手地址簿
+ * (travel_rule_counterparty_directory, source='whitelist')，供"📇 交易对手地址簿"页面直接
+ * 复用——运营只需要之后手动editors关联本公司客户即可，不用重复录入身份/钱包信息
+ * (用户已确认此联动，2026-08-08，见 counterparty-directory-service.js 的 upsertFromWhitelist() 注释)。
+ * 写入地址簿失败只 best-effort 忽略，不影响白名单缓存本身同步成功这个结果。
+ *
+ * Enumerates all whitelisted wallets of the given type (External/Internal) + asset addresses,
+ * upserting into fireblocks_whitelisted_addresses, and also writes each one into the counterparty
+ * directory (travel_rule_counterparty_directory, source='whitelist') for the "Counterparty
+ * Directory" page to reuse directly — staff only need to manually edit in the linked company
+ * client afterward, no need to re-enter identity/wallet info (confirmed with the user, 2026-08-08,
+ * see the comment on upsertFromWhitelist() in counterparty-directory-service.js). A directory-write
+ * failure is best-effort ignored and doesn't affect the fact that the whitelist cache itself synced
+ * successfully.
+ */
+async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env) {
   const wallets = await listFn(workspaceId);
   let synced = 0;
   const errors = [];
@@ -42,21 +87,37 @@ async function syncWallets(workspaceId, walletType, listFn) {
   for (const wallet of wallets || []) {
     for (const asset of wallet.assets || []) {
       if (!asset.address) continue;
+      const network = assetNetworkMap.get(asset.id) || null;
       try {
         await dbClient.query(
           `INSERT INTO fireblocks_whitelisted_addresses
-             (workspace_id, wallet_type, wallet_id, wallet_name, asset_id, address, tag, synced_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+             (workspace_id, wallet_type, wallet_id, wallet_name, asset_id, address, tag, network, synced_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
            ON CONFLICT (COALESCE(workspace_id, ''), wallet_type, wallet_id, asset_id) DO UPDATE SET
              wallet_name = EXCLUDED.wallet_name,
              address     = EXCLUDED.address,
              tag         = EXCLUDED.tag,
+             network     = EXCLUDED.network,
              synced_at   = NOW()`,
-          [workspaceId || null, walletType, String(wallet.id), wallet.name || null, asset.id, asset.address, asset.tag || null]
+          [workspaceId || null, walletType, String(wallet.id), wallet.name || null, asset.id, asset.address, asset.tag || null, network]
         );
         synced++;
       } catch (e) {
         errors.push(`${walletType}=${wallet.id} asset=${asset.id}: ${e.message}`);
+        continue;
+      }
+
+      try {
+        await counterpartyDirectoryService.upsertFromWhitelist({
+          walletAddress: asset.address,
+          walletName: wallet.name || `${walletType}:${wallet.id}`,
+          currencyCode: asset.id,
+          cryptoChain: network,
+          fireblocksWorkspaceId: workspaceId || null,
+          env,
+        });
+      } catch (e) {
+        console.warn(`[FB Whitelist Addr] 写入地址簿失败 (${walletType}=${wallet.id} asset=${asset.id}):`, e.message);
       }
     }
   }
@@ -69,15 +130,238 @@ async function syncAddresses(workspaceId) {
   if (!dbClient.isConfigured()) return { success: false, error: '数据库未配置' };
   if (!fbClient.isConfigured(workspaceId)) return { success: false, error: 'Fireblocks API 未配置' };
 
-  const [ext, intl] = await Promise.all([
-    syncWallets(workspaceId, 'EXTERNAL_WALLET', fbClient.listExternalWallets),
-    syncWallets(workspaceId, 'INTERNAL_WALLET', fbClient.listInternalWallets),
+  // 地址簿条目的 env 取该 workspace 绑定的 Sumsub 凭证的 env（与真实 webhook 自动化路径的凭证
+  // 解析方式一致，见 fireblocks-routes.js 真实 webhook 处理器）；未绑定则退回系统默认 env——
+  // Fireblocks workspace 本身不是 sandbox/production 概念，这个字段纯粹是为了让写入的地址簿
+  // 条目和其它数据保持在同一个 env 分类下，不影响缓存本身的同步逻辑。
+  // The directory entries' env is taken from this workspace's bound Sumsub credential's env (same
+  // resolution as the real webhook automation path, see the real webhook handler in
+  // fireblocks-routes.js); falls back to the system default env when unbound — a Fireblocks
+  // workspace itself isn't inherently a sandbox/production concept, this field purely keeps the
+  // written directory entries filed under the same env classification as other data; it doesn't
+  // affect the cache sync logic itself.
+  let env = config.sumsub.defaultEnv;
+  let clientId = null;
+  try {
+    const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
+    if (boundCred) { env = boundCred.env; clientId = boundCred.clientId; }
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] 解析 workspace 绑定凭证失败，地址簿条目将使用默认 env:`, e.message);
+  }
+
+  const assetNetworkMap = await buildAssetNetworkMap(workspaceId);
+  // 用 runWithClientId 包一层（clientId 命中时）——不是为了发 Sumsub 请求，而是让
+  // syncWallets() 内部调用的 counterpartyDirectoryService.upsertFromWhitelist() 能读到
+  // requestContext.getCurrentClientId()，把同步写入的地址簿条目打上租户标签，供
+  // findEntryByWallet() 做租户隔离匹配（见 counterparty-directory-service.js 2026-08-08 的改动）。
+  // Wraps in runWithClientId (when a clientId resolves) — not to make a Sumsub request, but so the
+  // counterpartyDirectoryService.upsertFromWhitelist() call inside syncWallets() can read
+  // requestContext.getCurrentClientId() and tag the synced directory entries with their tenant, for
+  // findEntryByWallet() to use in tenant-isolated matching (see the 2026-08-08 change in
+  // counterparty-directory-service.js).
+  const runSync = () => Promise.all([
+    syncWallets(workspaceId, 'EXTERNAL_WALLET', fbClient.listExternalWallets, assetNetworkMap, env),
+    syncWallets(workspaceId, 'INTERNAL_WALLET', fbClient.listInternalWallets, assetNetworkMap, env),
   ]);
+  const [ext, intl] = clientId ? await requestContext.runWithClientId(clientId, runSync) : await runSync();
   const synced = ext.synced + intl.synced;
   const errors = [...ext.errors, ...intl.errors];
 
   console.log(`[FB Whitelist Addr] workspace=${workspaceId || 'default'} 同步完成: ${synced} 个地址${errors.length ? `，${errors.length} 个失败` : ''}`);
   return { success: true, synced, walletCount: ext.walletCount + intl.walletCount, errors };
+}
+
+/**
+ * 处理 `internal_wallet.asset.added` / `external_wallet.asset.added` webhook：白名单钱包新挂载
+ * 了一个资产。与 vault_account.asset.added（见 fireblocks-vault-address-service.js 的
+ * upsertFromAssetAddedEvent()）不同，这两个事件本身就带 address/tag，不需要再调用 Fireblocks
+ * 地址查询接口；链信息同样通过 fbClient.getAssetDetails()（GET /v1/assets/{assetId}）查
+ * blockchainId/onchain.name/symbol/assetClass，best-effort——查询失败只影响链信息留空，不阻断
+ * 地址本身的缓存写入（webhook payload 已经提供了 address，不存在"查不到地址"的失败模式）。
+ *
+ * 写入 fireblocks_whitelisted_addresses 后，同步调用既有 counterpartyDirectoryService.upsertFromWhitelist()
+ * 写入/更新交易对手地址簿（source='whitelist'）——与 syncWallets() 批量同步路径完全一致的联动，
+ * 只是这里是 webhook 驱动的单条增量更新。返回值带上 upsertFromWhitelist() 回传的地址簿行
+ * （now returns the row，见该函数改动），供 handleWalletAssetAddedWebhook() 判断绑定状态用，
+ * 不需要再多查一次。
+ *
+ * Handles the `internal_wallet.asset.added` / `external_wallet.asset.added` webhooks: a
+ * whitelisted wallet just had a new asset attached. Unlike vault_account.asset.added (see
+ * upsertFromAssetAddedEvent() in fireblocks-vault-address-service.js), these events already carry
+ * address/tag, so no Fireblocks address-lookup call is needed; chain info is still looked up via
+ * fbClient.getAssetDetails() (GET /v1/assets/{assetId}) for blockchainId/onchain.name/symbol/
+ * assetClass, best-effort — a lookup failure only leaves the chain info blank, without blocking the
+ * address itself from being cached (the webhook payload already supplies the address, so there's no
+ * "address not found" failure mode here).
+ *
+ * After writing to fireblocks_whitelisted_addresses, also calls the existing
+ * counterpartyDirectoryService.upsertFromWhitelist() to write/update the counterparty directory
+ * (source='whitelist') — the exact same linkage as the bulk syncWallets() path, just driven by a
+ * single webhook increment instead. The return value carries the directory row returned by
+ * upsertFromWhitelist() (now returns the row, see that function's change) so
+ * handleWalletAssetAddedWebhook() can check the binding state without a second query.
+ */
+async function upsertFromWalletAssetAddedEvent({ workspaceId, walletType, walletId, walletName, assetId, address, tag, env }) {
+  if (!dbClient.isConfigured() || !walletType || !walletId || !assetId || !address) return null;
+
+  let blockchainId = null;
+  let assetClass   = null;
+  let network       = null;
+  try {
+    const details = await fbClient.getAssetDetails(assetId, workspaceId);
+    blockchainId = details?.blockchainId || null;
+    assetClass   = details?.assetClass || null;
+    network       = details?.onchain?.name || details?.onchain?.symbol || null;
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 获取资产详情失败 asset=${assetId}，链信息留空:`, e?.response?.data || e.message);
+  }
+
+  try {
+    await dbClient.query(
+      `INSERT INTO fireblocks_whitelisted_addresses
+         (workspace_id, wallet_type, wallet_id, wallet_name, asset_id, address, tag, network, blockchain_id, asset_class, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+       ON CONFLICT (COALESCE(workspace_id, ''), wallet_type, wallet_id, asset_id) DO UPDATE SET
+         wallet_name   = EXCLUDED.wallet_name,
+         address       = EXCLUDED.address,
+         tag           = EXCLUDED.tag,
+         network       = EXCLUDED.network,
+         blockchain_id = EXCLUDED.blockchain_id,
+         asset_class   = EXCLUDED.asset_class,
+         synced_at     = NOW()`,
+      [workspaceId || null, walletType, String(walletId), walletName || null, assetId, address, tag || null, network, blockchainId, assetClass]
+    );
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 缓存写入失败 wallet=${walletId} asset=${assetId}:`, e.message);
+    return null;
+  }
+
+  let directoryEntry = null;
+  try {
+    directoryEntry = await counterpartyDirectoryService.upsertFromWhitelist({
+      walletAddress: address,
+      walletName: walletName || `${walletType}:${walletId}`,
+      currencyCode: assetId,
+      cryptoChain: network,
+      fireblocksWorkspaceId: workspaceId || null,
+      env,
+    });
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 写入地址簿失败 (wallet=${walletId} asset=${assetId}):`, e.message);
+  }
+
+  console.log(`[FB Whitelist Addr] ${walletType}.asset.added 已缓存: wallet=${walletId} asset=${assetId} → ${address} (chain=${network || blockchainId || '未知'})`);
+  return {
+    address, tag: tag || null, network, blockchainId, assetClass,
+    walletType, walletId: String(walletId), walletName: walletName || null,
+    workspaceId: workspaceId || null, directoryEntry,
+  };
+}
+
+/**
+ * 编排 `internal_wallet.asset.added` / `external_wallet.asset.added` webhook 的完整处理流程
+ * （用户需求的四步）：
+ *   1. upsertFromWalletAssetAddedEvent() 解析链信息 + 写入白名单缓存 + 联动写入交易对手地址簿
+ *   2. 检查这个钱包地址在"已录入对手"（travel_rule_counterparty_directory，跨全部 source，
+ *      manual 优先）里是否已经有关联的本公司客户（company_client_id 非空）——不局限于刚
+ *      upsert 的这条 source='whitelist' 行，因为运营可能早就手动录入过同一钱包并已完成关联
+ *      （见 counterpartyDirectoryService.findEntryByWallet() 的 manual 优先排序）
+ *   3. 已关联：到此为止，不重复处理
+ *   4. 未关联：查这个 workspace 绑定的未禁用本公司客户数（companyClientPersist.listClientsByWorkspace）——
+ *      恰好 1 个 → 直接执行关联（updateEntry 写 company_client_id），与 vault_account.asset.added
+ *      的自动绑定不同，这里不涉及 Sumsub Payment 关联（交易对手地址簿本身不对接 Sumsub API），
+ *      纯本地表更新；0 个或 ≥2 个 → 跳过，留给运营在"📋 已录入的对手方"列表手动关联
+ *      （用户明确要求：绑定不止一个客户时不自动关联）
+ *
+ * env 参数自行解析（与 syncAddresses() 同一套逻辑：按 workspace 绑定的 Sumsub 凭证取 env，
+ * 未绑定则用系统默认 env），不要求调用方（fireblocks-routes.js）传入——这条链路全程不调用
+ * 任何 Sumsub API，不需要 requestContext.runWithClientId 包裹，env 只是用来给写入的本地记录
+ * 打上 sandbox/production 分类标签。
+ *
+ * Orchestrates the full `internal_wallet.asset.added` / `external_wallet.asset.added` webhook
+ * handling flow (the requested four steps):
+ *   1. upsertFromWalletAssetAddedEvent() resolves chain info + writes the whitelist cache + writes
+ *      through to the counterparty directory
+ *   2. Checks whether this wallet address already has a linked company client
+ *      (company_client_id set) anywhere in the "entered counterparties" directory
+ *      (travel_rule_counterparty_directory, across all sources, manual-first) — not limited to the
+ *      just-upserted source='whitelist' row, since staff may have already manually entered this
+ *      same wallet and linked it (see the manual-first ordering in
+ *      counterpartyDirectoryService.findEntryByWallet())
+ *   3. Already linked: stop here, don't reprocess
+ *   4. Not linked: checks how many non-disabled company clients this workspace is bound to
+ *      (companyClientPersist.listClientsByWorkspace) — exactly 1 -> perform the link directly
+ *      (updateEntry writes company_client_id); unlike vault_account.asset.added's auto-bind, this
+ *      involves no Sumsub Payment call (the counterparty directory itself doesn't talk to the
+ *      Sumsub API), a pure local-table update; 0 or >=2 -> skipped, left for staff to manually link
+ *      in the "Entered Counterparties" list (per explicit user requirement: don't auto-link when
+ *      more than one client is bound)
+ *
+ * The env is resolved internally (same logic as syncAddresses(): looked up from the workspace's
+ * bound Sumsub credential, falling back to the system default when unbound) rather than requiring
+ * the caller (fireblocks-routes.js) to pass it in — this entire flow never calls any Sumsub API, so
+ * it needs no requestContext.runWithClientId wrapping; env here purely tags the written local
+ * records with a sandbox/production classification.
+ */
+async function handleWalletAssetAddedWebhook(eventType, data, workspaceId) {
+  const walletType = eventType === 'internal_wallet.asset.added' ? 'INTERNAL_WALLET' : 'EXTERNAL_WALLET';
+  const { walletId, walletName, assetId, address, tag, activationTime } = data || {};
+  if (!walletId || !assetId || !address) {
+    return { action: 'skipped', reason: 'missing_walletId_assetId_or_address' };
+  }
+
+  let env = config.sumsub.defaultEnv;
+  let credClientId = null;
+  try {
+    const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
+    if (boundCred) { env = boundCred.env; credClientId = boundCred.clientId; }
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] 解析 workspace 绑定凭证失败，本次事件将使用默认 env:`, e.message);
+  }
+
+  // 同上：runWithClientId 包一层不是为了发 Sumsub 请求，而是让下面写入/查询地址簿的两处调用
+  // （upsertFromWalletAssetAddedEvent() → upsertFromWhitelist()、findEntryByWallet()）能读到当前
+  // 租户 clientId，写入时打标签、查询时按租户过滤——两者必须在同一个 runWithClientId 范围内，
+  // 否则写入打了租户标签、但查询时读不到同一个 clientId，租户隔离就形同虚设。
+  // Same as above: the runWithClientId wrapping isn't for a Sumsub request, it's so the two
+  // directory calls below (upsertFromWalletAssetAddedEvent() -> upsertFromWhitelist(),
+  // findEntryByWallet()) can both read the current tenant's clientId — write-time tagging and
+  // read-time filtering both need to happen inside the same runWithClientId scope, otherwise the
+  // write gets tagged but the read can't see the same clientId, defeating the tenant isolation.
+  const run = async () => {
+    const cached = await upsertFromWalletAssetAddedEvent({
+      workspaceId, walletType, walletId, walletName, assetId, address, tag, activationTime, env,
+    });
+    if (!cached) {
+      return { action: 'skipped', reason: 'cache_write_failed', walletType, walletId, assetId };
+    }
+
+    const directoryEntry = await counterpartyDirectoryService.findEntryByWallet(address, env);
+    if (directoryEntry?.company_client_id) {
+      return { action: 'already_bound', clientId: directoryEntry.company_client_id, cached };
+    }
+
+    const candidates = await companyClientPersist.listClientsByWorkspace(workspaceId);
+    if (candidates.length !== 1) {
+      return {
+        action: 'skipped',
+        reason: candidates.length === 0 ? 'no_client_for_workspace' : 'multiple_clients_for_workspace',
+        candidateClientIds: candidates.map(c => c.id),
+        cached,
+      };
+    }
+
+    const targetEntryId = directoryEntry?.id || cached.directoryEntry?.id;
+    if (!targetEntryId) {
+      return { action: 'skipped', reason: 'no_directory_entry', cached };
+    }
+
+    const client  = candidates[0];
+    const updated = await counterpartyDirectoryService.updateEntry(targetEntryId, { companyClientId: client.id });
+    return { action: 'auto_bound', clientId: client.id, directoryEntryId: targetEntryId, updated, cached };
+  };
+
+  return credClientId ? requestContext.runWithClientId(credClientId, run) : run();
 }
 
 /**
@@ -111,24 +395,70 @@ async function resolveWallet({ workspaceId, walletType, walletId, assetId }) {
   }
 }
 
-/** 列出已缓存的白名单地址，供前端展示（可选按 workspace 过滤） */
-/** Lists cached whitelist addresses for frontend display (optionally filtered by workspace) */
-async function list(workspaceId) {
-  if (!dbClient.isConfigured()) return [];
+/**
+ * 列出已缓存的白名单地址，供前端展示，支持分页（与 fireblocks-vault-address-service.js 的
+ * list() 分页模式一致，默认每页 10 条——与 Vault 地址缓存的默认 20 条不同，是本次按需求
+ * 单独指定的页大小）。workspaceId 传 '__default__' 时按 workspace_id IS NULL 过滤（默认单
+ * Workspace 凭证），传具体 ID 按该 workspace 过滤，不传则不过滤（返回全部 workspace 的数据，
+ * 供内部无需分页的场景复用）。
+ *
+ * Lists cached whitelist addresses for frontend display, with pagination support (matching the
+ * same pagination pattern as list() in fireblocks-vault-address-service.js, defaulting to 10 per
+ * page — different from the Vault address cache's default of 20, a page size specifically called
+ * for by this feature's requirements). workspaceId of '__default__' filters by workspace_id IS NULL
+ * (the default single-workspace credentials); a specific ID filters by that workspace; omitted
+ * means no filter (returns data across all workspaces, reused by internal non-paginated scenarios).
+ */
+async function list({ workspaceId, page = 1, pageSize = 10 } = {}) {
+  const safePage     = Math.max(parseInt(page) || 1, 1);
+  const safePageSize = Math.min(Math.max(parseInt(pageSize) || 10, 1), 500);
+  if (!dbClient.isConfigured()) return { items: [], total: 0, page: safePage, pageSize: safePageSize };
   try {
-    const params = [];
+    const whereParams = [];
     let where = '';
-    if (workspaceId) { params.push(workspaceId); where = 'WHERE workspace_id = $1'; }
-    const result = await dbClient.query(
-      `SELECT workspace_id, wallet_type, wallet_id, wallet_name, asset_id, address, tag, synced_at
-       FROM fireblocks_whitelisted_addresses ${where} ORDER BY synced_at DESC LIMIT 500`,
-      params
+    if (workspaceId === '__default__') {
+      where = 'WHERE workspace_id IS NULL';
+    } else if (workspaceId) {
+      whereParams.push(workspaceId);
+      where = 'WHERE workspace_id = $1';
+    }
+
+    const countResult = await dbClient.query(
+      `SELECT COUNT(*) FROM fireblocks_whitelisted_addresses ${where}`, whereParams
     );
-    return result.rows;
+    const total = parseInt(countResult.rows[0].count, 10);
+
+    const listParams = [...whereParams, safePageSize, (safePage - 1) * safePageSize];
+    const result = await dbClient.query(
+      `SELECT id, workspace_id, wallet_type, wallet_id, wallet_name, asset_id, address, tag, network, synced_at
+       FROM fireblocks_whitelisted_addresses ${where}
+       ORDER BY synced_at DESC LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+      listParams
+    );
+    return { items: result.rows, total, page: safePage, pageSize: safePageSize };
   } catch (e) {
     console.warn('[FB Whitelist Addr] 查询列表失败:', e.message);
-    return [];
+    return { items: [], total: 0, page: safePage, pageSize: safePageSize };
   }
 }
 
-module.exports = { syncAddresses, resolveWallet, list };
+/** 删除某个 workspace 名下缓存的全部白名单地址——语义与 fireblocks-vault-address-service.js 的
+ *  deleteByWorkspace() 完全对称，同样由 workspace 删除路由调用，best-effort 不阻断删除本身 */
+/** Deletes all cached whitelist addresses under a workspace — semantics exactly mirror
+ *  deleteByWorkspace() in fireblocks-vault-address-service.js, likewise called by the
+ *  workspace-deletion route, best-effort and never blocks the deletion itself */
+async function deleteByWorkspace(workspaceId) {
+  if (!dbClient.isConfigured() || !workspaceId) return 0;
+  try {
+    const result = await dbClient.query(`DELETE FROM fireblocks_whitelisted_addresses WHERE workspace_id = $1`, [workspaceId]);
+    return result.rowCount || 0;
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] deleteByWorkspace 失败 (workspaceId=${workspaceId}):`, e.message);
+    return 0;
+  }
+}
+
+module.exports = {
+  syncAddresses, resolveWallet, list, deleteByWorkspace,
+  upsertFromWalletAssetAddedEvent, handleWalletAssetAddedWebhook,
+};

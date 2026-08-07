@@ -17,6 +17,7 @@
 const applicantService     = require('./applicant-service');
 const walletService         = require('./wallet-address-service');
 const companyClientPersist  = require('./company-client-persistence-service');
+const vaultAddressService   = require('./fireblocks-vault-address-service');
 
 /**
  * 校验各支付方式类型的必填字段（依 https://docs.sumsub.com/reference/add-payment-method 的
@@ -77,30 +78,73 @@ function buildSumsubPaymentData(paymentType, { address, currencyCode, cryptoChai
   }
 }
 
-/** 按用户约定的 KYB 字段结构拼装 Sumsub info 对象（type/nameType/fullName/fullNameEn/address/ceo/residenceCountry） */
-/** Assembles the Sumsub info object per the agreed KYB field structure (type/nameType/fullName/fullNameEn/address/ceo/residenceCountry) */
+/**
+ * 按 Sumsub 官方 KYB "Create an applicant" 接口的 fixedInfo.companyInfo 字段结构拼装。
+ * 官方必填字段只有 companyName + country（连同顶层 type: 'company' 和 URL 上的 levelName 一起，
+ * 见 https://docs.sumsub.com/reference/autokyb-api-examples#request-example）；registrationNumber
+ * 官方示例里出现过，但不在必填列表里，作为可选补充信息。此前版本用的是 fullName/address.country/
+ * ceo/residenceCountry 这套字段、且提交在顶层 info 下——既没有 fixedInfo.companyInfo 这层嵌套，
+ * 也没有 companyName/registrationNumber 这两个字段，与官方接口实际要求的形状不符，已改正。
+ * Assembles per Sumsub's official KYB "Create an applicant" endpoint's fixedInfo.companyInfo field
+ * structure. The only officially required fields are companyName + country (alongside the top-level
+ * type: 'company' and the URL's levelName, see
+ * https://docs.sumsub.com/reference/autokyb-api-examples#request-example); registrationNumber
+ * appears in the official example but isn't in the required list, so it's kept as optional extra
+ * info. The previous version used fullName/address.country/ceo/residenceCountry submitted under a
+ * top-level info key — neither the fixedInfo.companyInfo nesting nor the companyName/
+ * registrationNumber field names matched what the actual endpoint requires; this has been corrected.
+ */
+// 返回的是 fixedInfo.companyInfo 这一层本身（不含外层 fixedInfo/companyInfo 包装）——DB 的
+// company_info JSONB 列直接存这个扁平对象，调用 Sumsub 时由 createClient() 在外面套上
+// { companyInfo: ... } 再作为 fixedInfo 传入，两处用途各自加自己需要的包装，避免 DB 里存一层
+// 无意义的嵌套（company_info.companyInfo.companyName）。
+// Returns the fixedInfo.companyInfo layer itself (no outer fixedInfo/companyInfo wrapper) — the DB's
+// company_info JSONB column stores this flat object directly; when calling Sumsub, createClient()
+// wraps it in { companyInfo: ... } to pass as fixedInfo. Each consumer adds its own wrapper as
+// needed, avoiding a pointless extra nesting level in the DB (company_info.companyInfo.companyName).
 function buildCompanyInfo(input) {
-  const { nameType, fullName, fullNameEn, addressCountry, ceo, residenceCountry } = input;
-  if (!fullName)        throw new Error('fullName is required');
-  if (!addressCountry)  throw new Error('address.country (addressCountry) is required');
-  if (!ceo?.firstName || !ceo?.lastName) throw new Error('ceo.firstName/lastName is required');
-  if (!residenceCountry) throw new Error('residenceCountry is required');
+  const { companyName, registrationNumber, country } = input;
+  if (!companyName) throw new Error('companyName is required');
+  if (!country)      throw new Error('country is required');
 
   return {
-    nameType: nameType || 'legalName',
-    fullName,
-    fullNameEn: fullNameEn || fullName,
-    address: { country: addressCountry },
-    ceo: {
-      firstName: ceo.firstName,
-      firstNameEn: ceo.firstNameEn || ceo.firstName,
-      lastName: ceo.lastName,
-      lastNameEn: ceo.lastNameEn || ceo.lastName,
-      nameType: ceo.nameType || 'birthName',
-      ...(ceo.dob ? { dob: ceo.dob } : {}),
-    },
-    residenceCountry,
+    companyName,
+    ...(registrationNumber ? { registrationNumber } : {}),
+    country,
   };
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * 校验 + 规整多通知邮箱字段（英文分号 ; 分隔，支持给一个客户配置多个合规提醒收件人）。
+ * 空值直接放行（notify_email 本身是选填字段）；非空则逐个校验格式，任意一个不合法就整体拒绝
+ * （不做"丢弃非法的、保留合法的"这种静默纠错——录入错误应该让操作者当场知道，而不是发现某个
+ * 收件人从未收到过邮件才回头排查）。返回值按 ; 重新拼接、去除多余空白，供落库使用。
+ * 实际发信时按 ; 拆分成多个收件人的逻辑在 modules/src/notification/notification.service.js 的
+ * formatRecipients()，这里只负责创建/更新时的格式校验，两处各自独立解析，不共享代码
+ * （modules/ 下的模块设计上不反向依赖 src/services 的项目专属代码）。
+ *
+ * Validates + normalizes the multi-notification-email field (semicolon-separated, supports
+ * configuring multiple compliance-notification recipients per client). Empty values pass through
+ * untouched (notify_email itself is optional); non-empty values are validated one by one — a
+ * single invalid address rejects the whole input (no silent "drop the invalid ones, keep the valid
+ * ones" — a data-entry mistake should surface immediately to the operator, not get discovered later
+ * when some recipient turns out to have never received anything). Returns the value rejoined with
+ * ';', with extraneous whitespace stripped, ready to persist. The actual send-time splitting into
+ * multiple recipients lives separately in formatRecipients() in
+ * modules/src/notification/notification.service.js — the two parse independently and share no code
+ * (modules/ is designed to never depend back on src/services' project-specific code).
+ */
+function validateNotifyEmail(notifyEmail) {
+  if (!notifyEmail) return notifyEmail;
+  const emails = notifyEmail.split(';').map(e => e.trim()).filter(Boolean);
+  if (!emails.length) return null;
+  const invalid = emails.filter(e => !EMAIL_RE.test(e));
+  if (invalid.length) {
+    throw new Error(`notifyEmail contains invalid address(es): ${invalid.join(', ')}`);
+  }
+  return emails.join(';');
 }
 
 /**
@@ -117,18 +161,150 @@ async function createClient(input) {
   const { externalUserId, fireblocksWorkspaceId, notifyEmail, env, levelName } = input;
   if (!externalUserId)        throw new Error('externalUserId is required');
   if (!fireblocksWorkspaceId) throw new Error('fireblocksWorkspaceId is required');
+  // levelName 现在是必填项：它既是创建 Applicant 时 URL 上的 KYB level，也是后续生成 WebSDK
+  // 链接（POST /resources/sdkIntegrations/levels/-/websdkLink）时必须严格一致的同一个值
+  // （官方文档明确警告两步的 levelName 不一致会失败）。在客户登记时就固定下来存进这条记录，
+  // 后续生成链接直接复用，不必每次人工重复填写、也不会存在两处输入不一致的风险。
+  // levelName is now required: it's both the KYB level used in the Applicant-creation URL and the
+  // exact same value that must later be used when generating a WebSDK link (POST
+  // /resources/sdkIntegrations/levels/-/websdkLink) — the official docs explicitly warn that a
+  // mismatch between the two steps fails. Locking it in at registration time and reusing it from
+  // this record for link generation avoids re-typing it (and the risk of the two entries drifting
+  // apart).
+  if (!levelName)              throw new Error('levelName is required');
 
   const companyInfo = buildCompanyInfo(input);
+  const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
 
   const { applicant } = await applicantService.getOrCreateApplicant(externalUserId, {
-    type: 'company', info: companyInfo, levelName, env,
+    type: 'company', fixedInfo: { companyInfo }, levelName, env,
   });
 
   const clientRow = await companyClientPersist.createClient({
-    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail, env,
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, env,
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   return updated || clientRow;
+}
+
+/**
+ * 从 Sumsub applicant 详情里提取 fixedInfo.companyInfo 形状的公司信息——"导入已有客户"功能专用，
+ * 与 createClient() 走的 buildCompanyInfo()（校验前端手填的扁平输入）互补：这里是从 Sumsub
+ * 已经落库的数据里反向抽取，同一个 applicant 可能把 companyInfo 存在 info.companyInfo（已确认/
+ * 可编辑信息）或 fixedInfo.companyInfo（创建时提交的不可变信息）两处之一，优先取 info（更接近
+ * "当前生效值"），取不到再退回 fixedInfo。
+ *
+ * Extracts fixedInfo.companyInfo-shaped company info from a Sumsub applicant detail — dedicated to
+ * the "import existing client" feature, complementing createClient()'s buildCompanyInfo() (which
+ * validates flat manually-typed frontend input): this one reverse-extracts from data Sumsub already
+ * has on file. The same applicant may have companyInfo stored under either info.companyInfo
+ * (confirmed/editable info) or fixedInfo.companyInfo (immutable info submitted at creation time) —
+ * info is preferred (closer to "the currently effective value"), falling back to fixedInfo when absent.
+ */
+function extractCompanyInfoFromApplicant(applicant) {
+  const info = applicant?.info?.companyInfo || applicant?.fixedInfo?.companyInfo || {};
+  return {
+    companyName: info.companyName || null,
+    registrationNumber: info.registrationNumber || null,
+    country: info.country || null,
+  };
+}
+
+/**
+ * "导入已有客户"第一步：按 applicantId 查询 Sumsub applicant 详情，供前端预览确认（不写入任何数据）。
+ * 附带 alreadyImported 字段——命中说明这个 applicantId 已经导入/创建过，前端应提示不能重复导入
+ * 而不是等提交 import 时才收到一个数据库唯一约束报错。
+ *
+ * Step 1 of "import existing client": looks up a Sumsub applicant's detail by applicantId, for the
+ * frontend to preview and confirm (writes nothing). Includes an alreadyImported field — a hit means
+ * this applicantId has already been imported/created, so the frontend should warn against a
+ * duplicate import rather than only finding out via a database unique-constraint error at submit time.
+ */
+async function lookupApplicant(applicantId, env) {
+  if (!applicantId) throw new Error('applicantId is required');
+  const applicant = await applicantService.getApplicant(applicantId, env);
+  const existing = await companyClientPersist.findClientByApplicantId(applicant.id);
+  return {
+    applicantId: applicant.id,
+    externalUserId: applicant.externalUserId || null,
+    type: applicant.type || null,
+    email: applicant.email || null,
+    levelName: applicant.review?.levelName || null,
+    reviewStatus: applicant.review?.reviewStatus || null,
+    reviewAnswer: applicant.review?.reviewResult?.reviewAnswer || null,
+    companyInfo: extractCompanyInfoFromApplicant(applicant),
+    alreadyImported: existing ? { clientId: existing.id, status: existing.status } : null,
+  };
+}
+
+/**
+ * "导入已有客户"第二步：把一个已经存在的 Sumsub applicant 登记为本公司客户，跳过
+ * createClient() 里"调用 Sumsub 创建 applicant"这一步——适用于该企业身份此前已经通过其它
+ * 渠道/历史数据在 Sumsub 建过 applicant，本次只需要在本系统里补登记 Workspace 归属 + 通知邮箱，
+ * 使其纳入出金自动化（company-outbound-service.js 按 workspace+vault 匹配 travel_rule_company_clients）。
+ *
+ * 复用 createClient() 里除"调 Sumsub 创建"之外的全部逻辑：companyName/country 必填校验
+ * （buildCompanyInfo()）、notifyEmail 格式校验（validateNotifyEmail()）、levelName 必填（导入
+ * 场景下取自 Sumsub 侧已有的 review.levelName，同样不可为空——原因见 createClient() 的注释：
+ * 后续生成 WebSDK 链接必须复用同一个 levelName）。导入前用
+ * companyClientPersist.findClientByApplicantId() 主动查重，给出比原始数据库唯一约束报错更友好
+ * 的提示。
+ *
+ * 导入成功后 best-effort 顺带调用既有 refreshKybStatus()——该 applicant 大概率早就审核完成，
+ * 直接回填一次当前 KYB 状态，省得运营导入后还要再手动点一次"刷新 KYB"；回填失败不影响导入
+ * 本身已经成功这个结果（新客户记录仍然是 kyb_status='pending' 的默认值，后续可以再手动刷新）。
+ *
+ * Step 2 of "import existing client": registers an already-existing Sumsub applicant as a company
+ * client, skipping the "call Sumsub to create the applicant" step in createClient() — for when this
+ * company identity already has an applicant created via another channel/historical data, and this
+ * import only needs to register the Workspace association + notification email locally so it's
+ * picked up by outbound automation (company-outbound-service.js matches
+ * travel_rule_company_clients by workspace+vault).
+ *
+ * Reuses all of createClient()'s logic except "call Sumsub to create": companyName/country required
+ * (buildCompanyInfo()), notifyEmail format validation (validateNotifyEmail()), levelName required
+ * (in the import case, taken from Sumsub's existing review.levelName, likewise never empty — see
+ * createClient()'s comment: later WebSDK link generation must reuse the exact same levelName).
+ * Before importing, proactively dedupes via companyClientPersist.findClientByApplicantId(), giving a
+ * friendlier message than a raw database unique-constraint error.
+ *
+ * On successful import, best-effort also calls the existing refreshKybStatus() — this applicant has
+ * likely already completed review, so its current KYB status is backfilled right away, sparing staff
+ * a separate manual "Refresh KYB" click after importing; a backfill failure doesn't affect the fact
+ * that the import itself already succeeded (the new client record simply keeps the default
+ * kyb_status='pending' and can be refreshed manually later).
+ */
+async function importClient(input) {
+  const { applicantId, fireblocksWorkspaceId, notifyEmail, env } = input;
+  if (!applicantId)           throw new Error('applicantId is required');
+  if (!fireblocksWorkspaceId) throw new Error('fireblocksWorkspaceId is required');
+
+  const existing = await companyClientPersist.findClientByApplicantId(applicantId);
+  if (existing) {
+    throw new Error(`applicantId ${applicantId} 已经导入过（本地客户 id=${existing.id}），不能重复导入`);
+  }
+
+  const applicant = await applicantService.getApplicant(applicantId, env);
+  const companyInfo = buildCompanyInfo(extractCompanyInfoFromApplicant(applicant));
+  const levelName = applicant.review?.levelName;
+  if (!levelName) throw new Error('无法从该 Sumsub applicant 获取 levelName（review.levelName 为空），无法导入');
+  const externalUserId = applicant.externalUserId;
+  if (!externalUserId) throw new Error('该 Sumsub applicant 没有 externalUserId，无法导入');
+
+  const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+
+  const clientRow = await companyClientPersist.createClient({
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, env,
+  });
+  const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
+  const finalClient = updated || clientRow;
+
+  try {
+    return await refreshKybStatus(finalClient.id, env);
+  } catch (e) {
+    console.warn(`[Company Client] 导入后回填 KYB 状态失败 (clientId=${finalClient.id}):`, e?.response?.data || e.message);
+    return finalClient;
+  }
 }
 
 async function listClients(filters) {
@@ -140,7 +316,21 @@ async function getClient(clientId) {
 }
 
 async function updateClient(clientId, patch) {
-  return companyClientPersist.updateClient(clientId, patch);
+  const validatedPatch = patch?.notifyEmail !== undefined
+    ? { ...patch, notifyEmail: validateNotifyEmail(patch.notifyEmail) }
+    : patch;
+  return companyClientPersist.updateClient(clientId, validatedPatch);
+}
+
+/**
+ * 硬删除，级联清理关联表——具体语义见 company-client-persistence-service.js 的 deleteClient()
+ * 头部注释（用户已确认接受，2026-08-07）。本方法不做额外业务逻辑，纯转发。
+ * Hard delete, cascading cleanup of related tables — see the header comment on deleteClient() in
+ * company-client-persistence-service.js for the exact semantics (confirmed accepted by the user,
+ * 2026-08-07). No extra business logic here, a pure passthrough.
+ */
+async function deleteClient(clientId) {
+  return companyClientPersist.deleteClient(clientId);
 }
 
 /**
@@ -187,6 +377,77 @@ async function listVaultBindings(clientId) {
 }
 
 /**
+ * 从 Vault 地址缓存（fireblocks_vault_addresses）批量选择地址绑定给客户，作为 addVaultBinding()
+ * 手动逐条填写方式之外的第二种绑定路径："选择客户 → 自动定位其 Workspace → 从该 Workspace 已
+ * 同步的地址缓存里勾选一批 → 一次性提交"。
+ *
+ * 每个选中的缓存行按 cryptoWallet 类型逐条复用 addVaultBinding() 的完整既有逻辑（本地登记表
+ * upsert + 有 accountIdentifier 时调用 Sumsub POST /resources/applicants/{id}/payments 关联到该
+ * 客户的 applicantId）——不重新实现一遍绑定/Sumsub 调用，只是换了一种"参数从哪来"的方式。
+ * currencyCode/cryptoChain 缓存表里没有分别存（Fireblocks 的 asset_id 本身就是形如 "USDT_ERC20"
+ * 的复合资产标识，无法可靠拆成两个独立字段），统一用 asset_id 同时填充这两个参数——与项目里
+ * 其它"原生代币场景下 cryptoChain 与 currencyCode 相同"的既有兜底约定一致。
+ *
+ * 每一条无论成功失败都继续处理下一条（不因单条失败中断整批），失败原因记在对应结果项里，
+ * 由调用方（前端）按行展示。成功的每一条都会调用 vaultAddressService.setOwner() 把这份缓存地址
+ * 标记为归属该客户的 externalUserId，供后续在缓存列表/选择器里识别"这条地址已经绑定给谁"。
+ *
+ * Bulk-selects addresses from the Vault address cache (fireblocks_vault_addresses) to bind to a
+ * client — a second binding path alongside addVaultBinding()'s manual one-at-a-time form: "pick a
+ * client -> auto-locate its Workspace -> check off a batch of addresses already synced for that
+ * Workspace -> submit them all at once."
+ *
+ * Each selected cache row reuses addVaultBinding()'s complete existing logic as a cryptoWallet-type
+ * binding (local registry upsert + calling Sumsub POST /resources/applicants/{id}/payments to link
+ * it to that client's applicantId when an accountIdentifier is present) — the binding/Sumsub-call
+ * logic itself isn't reimplemented, only where the parameters come from changes. The cache table
+ * doesn't store currencyCode/cryptoChain separately (Fireblocks' asset_id is itself a compound
+ * asset identifier like "USDT_ERC20" that can't be reliably split into two independent fields), so
+ * asset_id is used to fill both parameters — consistent with this project's existing fallback
+ * convention elsewhere ("cryptoChain equals currencyCode for native-token scenarios").
+ *
+ * Every entry is processed regardless of whether earlier ones failed (one failure doesn't abort the
+ * batch); the failure reason is recorded on that result item, for the caller (frontend) to display
+ * per row. Every successful entry also calls vaultAddressService.setOwner() to mark that cached
+ * address as owned by the client's externalUserId, so later cache listings/pickers can show which
+ * client an address is already bound to.
+ *
+ * @param {number} clientId
+ * @param {number[]} vaultAddressIds - fireblocks_vault_addresses.id 列表 / list of fireblocks_vault_addresses.id
+ * @param {string} [env]
+ * @returns {Promise<Array<{vaultAddressId, success, address?, binding?, sumsubPayment?, error?}>>}
+ */
+async function bindVaultAddressesFromCache(clientId, vaultAddressIds, env) {
+  if (!Array.isArray(vaultAddressIds) || !vaultAddressIds.length) {
+    throw new Error('vaultAddressIds is required');
+  }
+  const client = await companyClientPersist.getClient(clientId);
+  if (!client) throw new Error(`company client not found: ${clientId}`);
+
+  const results = [];
+  for (const vaultAddressId of vaultAddressIds) {
+    try {
+      const cached = await vaultAddressService.getById(vaultAddressId);
+      if (!cached) { results.push({ vaultAddressId, success: false, error: 'cached address not found' }); continue; }
+
+      const { binding, sumsubPayment } = await addVaultBinding(clientId, {
+        paymentType: 'cryptoWallet',
+        vaultAccountId: cached.vault_account_id,
+        address: cached.address,
+        currencyCode: cached.asset_id,
+        cryptoChain: cached.asset_id,
+        env: env || client.env,
+      });
+      await vaultAddressService.setOwner(vaultAddressId, client.external_user_id);
+      results.push({ vaultAddressId, success: true, address: cached.address, binding, sumsubPayment });
+    } catch (e) {
+      results.push({ vaultAddressId, success: false, error: e?.response?.data || e.message });
+    }
+  }
+  return results;
+}
+
+/**
  * 删除一条 Vault/Payment 绑定：目前只删本地登记表。
  * Sumsub 官方 API 文档只公开了 Add Payment Method（POST /resources/applicants/{id}/payments），
  * 没有查到对应的删除/移除端点（也没有把创建时返回的 Sumsub payment id 落库），所以这里不会、也
@@ -201,6 +462,88 @@ async function listVaultBindings(clientId) {
  */
 async function deleteVaultBinding(clientId, vaultBindingId) {
   return companyClientPersist.deleteVaultBinding(clientId, vaultBindingId);
+}
+
+/**
+ * Fireblocks Webhook: `vault_account.asset.added` —— Vault 账户新挂载了一个资产
+ * （data.accountId/accountName/assetId），按用户需求的流程自动处理：
+ *   1. 解析地址 + 链信息（GET /v1/assets/{assetId} 拿 blockchainId 等），upsert 进 Vault 地址缓存
+ *      （fireblocks-vault-address-service.js 的 upsertFromAssetAddedEvent()）
+ *   2. 检查该 vault/资产是否已经有 Vault/Payment 绑定记录（companyClientPersist.findClientByVaultOrAddress）
+ *   3. 已绑定：到此为止，不重复处理
+ *   4. 未绑定：检查这个 workspace 是否只绑定了唯一一个本公司客户
+ *      （companyClientPersist.listClientsByWorkspace）——只有唯一一个才能确定这笔新资产该归属谁；
+ *      绑定了不止一个（或一个都没有）时无法自动判断归属，跳过，留给运营人工在"🔗 Vault/Payment 绑定"
+ *      面板手动处理
+ *   5. 唯一命中：复用既有 addVaultBinding()（cryptoWallet 类型）完整逻辑——本地登记表 upsert +
+ *      调用 Sumsub POST /resources/applicants/{id}/payments 关联到该客户的 applicantId，
+ *      与手动"添加 payment"、"从缓存批量绑定"两条既有路径共享同一段绑定+关联逻辑
+ *
+ * 每一步都不允许因为下一步失败而回滚上一步——地址缓存写入成功即成功，不因为后续自动绑定判断
+ * 失败/跳过而撤销；由调用方（fireblocks-routes.js）负责捕获异常，不让单次 webhook 处理异常打断
+ * 后续 webhook。
+ *
+ * Fireblocks webhook: `vault_account.asset.added` — a Vault account just had a new asset attached
+ * (data.accountId/accountName/assetId). Handled per the requested flow:
+ *   1. Resolve the address + chain info (GET /v1/assets/{assetId} for blockchainId etc.), upsert
+ *      into the Vault address cache (upsertFromAssetAddedEvent() in fireblocks-vault-address-service.js)
+ *   2. Check whether this vault/asset already has a Vault/Payment binding
+ *      (companyClientPersist.findClientByVaultOrAddress)
+ *   3. Already bound: stop here, don't reprocess
+ *   4. Not bound: check whether this workspace is bound to exactly one company client
+ *      (companyClientPersist.listClientsByWorkspace) — only exactly one lets us determine who this
+ *      new asset belongs to; bound to more than one (or none) means ownership can't be
+ *      auto-determined, so it's skipped and left for an operator to handle manually in the
+ *      "Vault/Payment Binding" panel
+ *   5. Exactly one match: reuses the existing addVaultBinding() (cryptoWallet type) end to end —
+ *      local registry upsert + calling Sumsub POST /resources/applicants/{id}/payments to link it
+ *      to that client's applicantId — sharing the same bind+link logic as the existing manual
+ *      "add payment" and "bulk bind from cache" paths
+ *
+ * No step rolls back an earlier one on failure — the address cache write stands on its own even if
+ * the auto-bind decision below it fails/is skipped; the caller (fireblocks-routes.js) is
+ * responsible for catching exceptions so a single webhook's failure doesn't interrupt subsequent ones.
+ */
+async function handleVaultAssetAddedWebhook(data, workspaceId, env) {
+  const vaultAccountId   = data?.accountId;
+  const vaultAccountName = data?.accountName;
+  const assetId           = data?.assetId;
+  if (!vaultAccountId || !assetId) {
+    return { action: 'skipped', reason: 'missing_accountId_or_assetId' };
+  }
+
+  const cached = await vaultAddressService.upsertFromAssetAddedEvent({
+    workspaceId, vaultAccountId, vaultAccountName, assetId,
+  });
+  if (!cached) {
+    return { action: 'skipped', reason: 'address_not_resolved', vaultAccountId, assetId };
+  }
+
+  const existing = await companyClientPersist.findClientByVaultOrAddress(workspaceId, String(vaultAccountId), cached.address);
+  if (existing) {
+    return { action: 'already_bound', clientId: existing.id, cached };
+  }
+
+  const candidates = await companyClientPersist.listClientsByWorkspace(workspaceId);
+  if (candidates.length !== 1) {
+    return {
+      action: 'skipped',
+      reason: candidates.length === 0 ? 'no_client_for_workspace' : 'multiple_clients_for_workspace',
+      candidateClientIds: candidates.map(c => c.id),
+      cached,
+    };
+  }
+
+  const client = candidates[0];
+  const { binding, sumsubPayment } = await addVaultBinding(client.id, {
+    paymentType   : 'cryptoWallet',
+    vaultAccountId: String(vaultAccountId),
+    address        : cached.address,
+    currencyCode   : assetId,
+    cryptoChain    : cached.network || assetId,
+    env            : env || client.env,
+  });
+  return { action: 'auto_bound', clientId: client.id, binding, sumsubPayment, cached };
 }
 
 /** Sumsub Webhook: applicantReviewed —— 命中本场景登记的客户才更新 kyb_status，未命中忽略 */
@@ -247,12 +590,17 @@ async function refreshKybStatus(clientId, env) {
 
 module.exports = {
   createClient,
+  lookupApplicant,
+  importClient,
   listClients,
   getClient,
   refreshKybStatus,
   updateClient,
+  deleteClient,
   addVaultBinding,
+  bindVaultAddressesFromCache,
   listVaultBindings,
   deleteVaultBinding,
   handleApplicantReviewedWebhook,
+  handleVaultAssetAddedWebhook,
 };

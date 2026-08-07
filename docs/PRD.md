@@ -186,8 +186,9 @@ Sumsub 完成合规核查，推送 Webhook：
    - `paymentTxnId` 可用时，仅凭它作为最可靠的唯一标识查询（叠加固定的 `data.type=travelRule` / `data.info.direction=in` 条件），不再叠加钱包或金额条件
    - `paymentTxnId` 不可用时，必须同时具备发送方钱包（`data.counterparty.paymentMethod.accountId`）、受益人钱包（`data.applicant.paymentMethod.accountId`）和交易金额；金额使用范围查询（`data.info.amount__gte` / `__lte`），容差 **±1**，不做精确匹配。三者缺一律直接判定为「未找到」（宁可后续重复创建，也不能误判匹配到不相关的交易）
 2. **提交**：
-   - 优先尝试直接 API：`POST /resources/kyt/txns`（`type=travelRule`, `direction=in`），需 Sumsub Dashboard → Rules Library 中启用 Travel Rule 规则包
-   - 若返回 404（规则包未启用），降级为 WebSDK 方式：检查/创建 Applicant 后调用 `POST /resources/tr/sdk/init`（`direction=in`）生成确认链接
+   - 优先尝试直接 API：`POST /resources/applicants/{applicantId}/kyt/txns/-/data`（`type=travelRule`, `direction=in`，与出金分支1同一个 Submit Transaction 接口，需先解析/创建 Applicant 拿到 applicantId）；`info.paymentTxnId`（链上哈希）为必填字段，缺失直接跳过此路径
+   - **2026-08-08 修正**：此前文档误记为裸端点 `POST /resources/kyt/txns` + "需 Dashboard 启用规则包才能用"，实测该说法有误——真正原因是端点/请求体格式本身与官方文档（[After Deposit: Create Incoming Data Exchange](https://docs.sumsub.com/docs/after-deposit-create-incoming-data-exchange)）不符（裸端点是 v2.2 就已判定错误、v2.3 出金分支1已废弃替换的旧格式），已修复为上述正确格式，用真实沙盒账号验证成功创建记录，不需要联系 Sumsub 开通任何权限
+   - 若直接 API 因其它原因失败（如缺少链上哈希、KYB 未过等），降级为 WebSDK 方式：检查/创建 Applicant 后调用 `POST /resources/tr/sdk/init`（`direction=in`）生成确认链接
 3. **冻结**：仅当 TR 记录成功创建（直接提交或 WebSDK 均视为成功，`existing` 场景不冻结）时，调用 Fireblocks `POST /v1/transactions/{txId}/freeze` 冻结该笔入金交易
 4. **通知**：向受益人邮箱发送通知邮件（WebSDK 方式附带确认链接）
 

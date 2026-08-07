@@ -1,0 +1,13 @@
+-- 记录 Sumsub 入金 Travel Rule 交易的 travelRuleInfo.status 子状态（completed /
+-- counterpartyMismatchedData / counterpartyVaspNotFound / counterpartyVaspNotReachable /
+-- awaitingCounterparty / counterpartyVaspGeneralDecline 等），供运营在事件面板/交易记录查询里
+-- 直接看到"资金能不能入账、下一步该做什么"，而不必自己去 Sumsub Dashboard 查。
+-- 见 src/services/freeze-coordinator-service.js 的 recordTravelRuleOutcome()。
+--
+-- Records the sub-status of an inbound Sumsub Travel Rule transaction's travelRuleInfo.status
+-- (completed / counterpartyMismatchedData / counterpartyVaspNotFound /
+-- counterpartyVaspNotReachable / awaitingCounterparty / counterpartyVaspGeneralDecline, etc.), so
+-- staff can see directly in the event panel / transaction query "can the funds be credited, what's
+-- the next step" without going to the Sumsub Dashboard themselves. See recordTravelRuleOutcome() in
+-- src/services/freeze-coordinator-service.js.
+ALTER TABLE travel_rule_fireblocks_transactions ADD COLUMN IF NOT EXISTS travel_rule_status VARCHAR(50);

@@ -329,7 +329,9 @@ trService.updateTravelRuleHash(kytTxnId, txnHash, env)
 
 > **v2.3 变更说明**：原分支1（`findExistingCase` + `submitTravelRuleDirect`，按“钱包在 KYT 里是否已有记录”判断、提交扁平请求体）已完全删除并替换为上面的 `submitTravelRuleAutomated`——新逻辑改为按“是否已持久化受益人身份+VASP 档案”判断（见 3.16 节 `counterparty-profile-service.js`），提交端点、请求体结构也随之改为 Sumsub 官方文档描述的全自动方案（`applicant`/`counterparty` 嵌套对象 + `institutionInfo.internalId`）。分支2（WebSDK 收集）本身的逻辑未受影响。
 >
-> **v2.4 新增**：`travel-rule.html` 的「入金 Inbound」标签页新增「🔍 入金检查」卡片，供对方未主动提供 `beneficiaryTxnId` 时人工核对 + 手动发起 After Deposit 流程——Step A 调用 `GET /api/tr/txns/query-inbound`（`queryInboundTxns()`）查询是否已有记录，Step B 确认没有后调用 `POST /api/tr/txns/inbound`（`createInboundTravelRule()`）手动创建。**已知限制**：`POST /resources/kyt/txns` 在本沙盒账号上返回 `404`（Dashboard 未启用该规则包），与 F-03 自动化流程遇到的同一限制一致，生产上线前需与 Sumsub 客户成功团队确认账号侧配置（详见第 9 节 Checklist）。
+> **v2.4 新增**：`travel-rule.html` 的「入金 Inbound」标签页新增「🔍 入金检查」卡片，供对方未主动提供 `beneficiaryTxnId` 时人工核对 + 手动发起 After Deposit 流程——Step A 调用 `GET /api/tr/txns/query-inbound`（`queryInboundTxns()`）查询是否已有记录，Step B 确认没有后调用 `POST /api/tr/txns/inbound`（`createInboundTravelRule()`）手动创建。
+>
+> **2026-08-08 修复**：此前这里记的"已知限制：`POST /resources/kyt/txns` 在本沙盒账号上返回 404（Dashboard 未启用规则包）"是误诊——真正原因是 `createInboundTravelRule()` 用的端点/请求体格式本身与官方文档不符（裸端点 `POST /resources/kyt/txns`，是 v2.2 就已判定错误、v2.3 出金分支1已废弃替换的旧格式），不是账号权限问题。已按官方文档 [After Deposit: Create Incoming Data Exchange](https://docs.sumsub.com/docs/after-deposit-create-incoming-data-exchange) 改为 `POST /resources/applicants/{applicantId}/kyt/txns/-/data`（与出金分支1同一接口，需先解析/创建 Applicant；`info.paymentTxnId` 链上哈希为必填字段），用真实沙盒账号验证成功创建记录，无需联系 Sumsub 开通任何权限。
 
 ### 3.4.1 Sumsub `POST /resources/applicants/{applicantId}/kyt/txns/-/data` 已知坑点
 

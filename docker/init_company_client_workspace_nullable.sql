@@ -1,0 +1,15 @@
+-- travel_rule_company_clients.fireblocks_workspace_id 原本是 NOT NULL（客户创建时必填）。
+-- 新增"删除 Fireblocks workspace 时级联解绑名下客户"的能力后（见
+-- company-client-persistence-service.js 的 unbindWorkspace()），客户会合法地进入"暂时没有绑定
+-- 任何 workspace、等待运营重新绑定"这个状态，必须允许该列为 NULL 才能表达它——放宽约束。
+-- 创建客户时该字段仍然必填（company-client-service.js 的 createClient() 校验不变），只有
+-- "workspace 被删除后被动解绑"这一条路径会把它设成 NULL。
+--
+-- travel_rule_company_clients.fireblocks_workspace_id was originally NOT NULL (required at client
+-- creation time). Now that deleting a Fireblocks workspace cascades to unbind its clients (see
+-- unbindWorkspace() in company-client-persistence-service.js), a client can legitimately end up in
+-- a "currently has no workspace bound, awaiting an operator to rebind it" state, which requires
+-- this column to allow NULL — relaxing the constraint. Client creation still requires it
+-- (createClient()'s validation in company-client-service.js is unchanged) — only the "passively
+-- unbound after its workspace was deleted" path ever sets it to NULL.
+ALTER TABLE travel_rule_company_clients ALTER COLUMN fireblocks_workspace_id DROP NOT NULL;

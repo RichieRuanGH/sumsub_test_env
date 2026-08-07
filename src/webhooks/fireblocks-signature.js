@@ -51,7 +51,28 @@ function parseWebhookPayload(rawBody) {
                       || eventType === 'TRANSACTION_STATUS_UPDATED';
   const isCompleted     = isStatusUpdate && data.status === 'COMPLETED';
 
-  return { payload, eventType, isCreate, isCompleted, data, resourceId, workspaceId };
+  // Vault 账户新增资产事件（如首次收到某币种时 Fireblocks 自动挂载该资产）。
+  // payload.data 形如 { accountId, accountName, assetId }，不含链/网络信息，需另调
+  // GET /v1/assets/{assetId} 补充（见 fireblocks-client.js 的 getAssetDetails()）。
+  // Vault-account new-asset event (e.g. Fireblocks auto-attaches an asset the first time a given
+  // currency is received). payload.data looks like { accountId, accountName, assetId } — no
+  // chain/network info, filled in separately via GET /v1/assets/{assetId}
+  // (see getAssetDetails() in fireblocks-client.js).
+  const isVaultAssetAdded = eventType === 'vault_account.asset.added';
+
+  // 白名单钱包（External/Internal）新增资产事件——两者共用同一个 WalletAssetWebhook 结构
+  // { assetId, walletId, walletName, address, tag, activationTime }，区别只在 eventType。与
+  // vault_account.asset.added 不同的是，这个事件本身就带 address/tag，不需要再额外调用
+  // Fireblocks 地址查询接口；仍然只带 assetId、不含链信息，同样需要 GET /v1/assets/{assetId} 补充。
+  // Whitelisted-wallet (External/Internal) new-asset events — both share the same
+  // WalletAssetWebhook shape { assetId, walletId, walletName, address, tag, activationTime },
+  // differing only in eventType. Unlike vault_account.asset.added, this event already carries
+  // address/tag, so no extra Fireblocks address-lookup call is needed; it still only carries
+  // assetId with no chain info, so GET /v1/assets/{assetId} is still needed to fill that in.
+  const isWalletAssetAdded = eventType === 'internal_wallet.asset.added'
+                          || eventType === 'external_wallet.asset.added';
+
+  return { payload, eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId };
 }
 
 module.exports = {

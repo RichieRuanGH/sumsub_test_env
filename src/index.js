@@ -31,12 +31,14 @@ const walletRouter        = require('./routes/wallet-routes');
 const companyClientRouter = require('./routes/company-client-routes');
 const counterpartyDirectoryRouter = require('./routes/counterparty-directory-routes');
 const balanceOpsRouter     = require('./routes/balance-ops-routes');
+const mailSettingsRouter   = require('./routes/mail-settings-routes');
 app.use('/api/fireblocks', fireblocksRouter);
 app.use('/api/tr', trRouter);
 app.use('/api/wallet', walletRouter);
 app.use('/api/company-clients', companyClientRouter);
 app.use('/api/counterparties', counterpartyDirectoryRouter);
 app.use('/api/balance-ops', balanceOpsRouter);
+app.use('/api/mail-settings', mailSettingsRouter);
 
 // ── 健康检查 ──────────────────────────────────────────────
 // Health check
@@ -146,7 +148,16 @@ async function rehydrateFreezeStore() {
     const entry = {
       fbTxnId: row.fb_txn_id, direction: row.direction, frozenAt: row.frozen_at,
       frozen: true, workspaceId: row.workspace_id || null,
+      applicantId: row.applicant_id || null, kytTxnId: row.kyt_txn_id || null,
     };
+    // 'fb:' key 保证每条记录重启后仍可被 freeze-store.js 的 findPendingByApplicantId() 稳定枚举到，
+    // 不会因为同一 applicantId 下另一条记录的 'app:' 兜底 key 被覆盖而彻底丢失
+    // （见 freeze-store.js 头部注释、freeze-coordinator-service.js 的 kytTxnId 消歧绑定逻辑）
+    // The 'fb:' key guarantees every record stays reliably enumerable via freeze-store.js's
+    // findPendingByApplicantId() after a restart, even if another record under the same
+    // applicantId has clobbered the shared 'app:' fallback key (see the header comment in
+    // freeze-store.js and the kytTxnId disambiguation-binding logic in freeze-coordinator-service.js)
+    freezeStore.set(`fb:${row.fb_txn_id}`, entry);
     if (row.kyt_txn_id)   freezeStore.set(row.kyt_txn_id, entry);
     if (row.applicant_id) freezeStore.set(`app:${row.applicant_id}`, entry);
   }

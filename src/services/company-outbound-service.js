@@ -19,7 +19,6 @@
  */
 const companyClientPersist   = require('./company-client-persistence-service');
 const automationEventPersist = require('./automation-event-persistence-service');
-const counterpartyProfileService = require('./counterparty-profile-service');
 const counterpartyDirectoryService = require('./counterparty-directory-service');
 const trService        = require('./travel-rule-service');
 const trHashSync        = require('./tr-hash-sync-service');
@@ -34,11 +33,14 @@ function toApplicant(client) {
   return {
     id: client.sumsub_applicant_id,
     type: 'company',
-    // fullName 是 Sumsub travelRule 提交要求的官方字段名（submitTravelRuleAutomated() 据此读取），
-    // 不是自定义的 companyName
-    // fullName is the official field name Sumsub's travelRule submission expects (read by
-    // submitTravelRuleAutomated()), not a custom companyName
-    info: { fullName: client.company_info?.fullName },
+    // submitTravelRuleAutomated() 读取的是 applicant.info.fullName（Sumsub Travel Rule 数据交换
+    // 接口的官方字段名，与创建 Applicant 时 KYB fixedInfo.companyInfo.companyName 是两个不同接口
+    // 各自的字段命名——这里用登记时存的公司名字符串填充，两处含义一致，只是字段名不同）。
+    // submitTravelRuleAutomated() reads applicant.info.fullName (the official field name for
+    // Sumsub's Travel Rule data-exchange endpoint — a different endpoint from Applicant creation,
+    // whose KYB payload uses fixedInfo.companyInfo.companyName; the two field names differ but both
+    // refer to the same underlying company name string recorded at registration time).
+    info: { fullName: client.company_info?.companyName },
   };
 }
 
@@ -55,69 +57,90 @@ async function tryHandle(txnInfo, envName) {
   );
   if (!client) return { handled: false };
 
-  console.log(`[Company Outbound] 命中已登记公司客户 (clientId=${client.id}, applicantId=${client.sumsub_applicant_id}, workspaceId=${txnInfo.workspaceId})`);
+  console.log(`[Company Outbound] 命中已登记公司客户 (clientId=${client.id}, applicantId=${client.sumsub_applicant_id}, workspaceId=${txnInfo.workspaceId}, kybStatus=${client.kyb_status})`);
 
-  if (client.kyb_status !== 'approved') {
-    console.warn(`[Company Outbound] 客户 KYB 尚未通过审核 (clientId=${client.id}, kybStatus=${client.kyb_status})，跳过自动提交`);
+  // KYB 审核结果不再作为出金自动化的前置阻塞条件——只要 Sumsub 侧已经有这个客户的 applicantId
+  // （客户创建成功那一刻就写入，见 company-client-persistence-service.js 的
+  // markApplicantCreated，不依赖 KYB 审核结果），就可以提交 Travel Rule / 绑定 Payment；
+  // kyb_status 只在「本公司客户管理」列表上展示审核进度，不再影响本模块的自动化流程（用户已确认此调整）。
+  // KYB review outcome is no longer a precondition gate for outbound automation — as long as
+  // Sumsub already has this client's applicantId (written the moment the client is created, see
+  // markApplicantCreated in company-client-persistence-service.js, independent of the KYB review
+  // outcome), Travel Rule submission / Payment binding can proceed; kyb_status now only surfaces
+  // review progress on the "Company Client Management" list, no longer gating this module's
+  // automation flow (adjustment confirmed by the user).
+  if (!client.sumsub_applicant_id) {
+    console.warn(`[Company Outbound] 客户尚未创建 Sumsub applicant (clientId=${client.id})，跳过自动提交`);
     await automationEventPersist.recordEvent({
       scenario: SCENARIO, fbTxnId: txnInfo.txnId, companyClientId: client.id,
-      sumsubApplicantId: client.sumsub_applicant_id, fromWallet: txnInfo.fromWallet, toWallet: txnInfo.toWallet,
-      amount: txnInfo.amount, currencyCode: txnInfo.currencyCode, matchStatus: 'matched_kyb_pending',
+      sumsubApplicantId: null, fromWallet: txnInfo.fromWallet, toWallet: txnInfo.toWallet,
+      amount: txnInfo.amount, currencyCode: txnInfo.currencyCode, matchStatus: 'matched_no_applicant',
     });
-    return { handled: true, action: 'blocked_kyb_pending', applicantId: client.sumsub_applicant_id, txnInfo };
+    return { handled: true, action: 'blocked_no_applicant', applicantId: null, txnInfo };
   }
 
   const applicant = toApplicant(client);
 
-  let counterpartyProfile;
+  // ── 受益人身份匹配：优先查该 applicant 专属的 Sumsub 验证过的自动捕获档案，未命中则回退
+  // 查交易对手地址簿的人工条目(经用户确认，接受其数据未经 Sumsub 验证的风险，以换取更高的
+  // 自动化覆盖率)。两者现已合并存储在 travel_rule_counterparty_directory 一张表里，用 source
+  // 字段区分('sumsub_verified' | 'manual')，此处按 source 分两步查询即对应这两种可信度不同的
+  // 数据来源。findEntryByWallet(..., {manualOnly:true}) 严格只查 source='manual'——不能让"另一个
+  // applicant 那次自动捕获、与本次交易无关"的 sumsub_verified 记录混进兜底结果，只有人工主动
+  // 确认过的 manual 数据才适合作为未验证兜底。
+  // txnInfo.toWallet 此时已经是 extractTxnInfo() 按 source/destination.type 分派到正确的表
+  // (Vault→fireblocks_vault_addresses 或实时 API，Whitelist→fireblocks_whitelisted_addresses 或
+  // 实时 API)解析出的真实链上地址，两步查询都按这个已解析地址(而非原始 Fireblocks vault/whitelist
+  // id)去匹配。匹配来源(matchStatus)分别记为 Sumsub 验证过的 'matched_auto_submitted' 与人工兜底的
+  // 'matched_directory_fallback'，在监控面板上分开展示，保留数据可信来源的可追溯性。
+  //
+  // Beneficiary identity match: first look up this applicant's own Sumsub-verified auto-captured
+  // profile; on a miss, fall back to a manual entry in the counterparty directory (per user
+  // confirmation, accepting the risk that its data was never verified by Sumsub, in exchange for
+  // higher automation coverage). The two are now merged into a single
+  // travel_rule_counterparty_directory table, distinguished by the source column
+  // ('sumsub_verified' | 'manual') — the two-step lookup here corresponds to querying those two
+  // trust tiers in order. findEntryByWallet(..., {manualOnly:true}) strictly restricts to
+  // source='manual' — a sumsub_verified record auto-captured for a different, unrelated applicant
+  // must never leak into this fallback result; only actively-confirmed manual data is appropriate
+  // as an unverified fallback. By this point txnInfo.toWallet is already the real on-chain address
+  // resolved by extractTxnInfo() dispatching by source/destination.type to the correct table
+  // (Vault → fireblocks_vault_addresses or the live API, Whitelist →
+  // fireblocks_whitelisted_addresses or the live API) — both lookups match against this
+  // already-resolved address, not the raw Fireblocks vault/whitelist id. Match source (matchStatus)
+  // is recorded as Sumsub-verified 'matched_auto_submitted' or manual-fallback
+  // 'matched_directory_fallback' respectively, shown separately on the monitoring panel, preserving
+  // traceability of the data's trust source.
+  let matchedEntry;
   try {
-    counterpartyProfile = await counterpartyProfileService.findProfile({
+    matchedEntry = await counterpartyDirectoryService.findVerifiedProfile({
       applicantId: client.sumsub_applicant_id,
       counterpartyWallet: txnInfo.toWallet,
       env: envName,
     });
   } catch (e) {
     console.warn(`[Company Outbound] 查询受益人档案失败 (clientId=${client.id}):`, e.message);
-    counterpartyProfile = null;
+    matchedEntry = null;
   }
 
-  // ── 自动捕获档案未命中：回退查询交易对手地址簿(经用户确认，接受其数据未经 Sumsub 验证的
-  // 风险，以换取更高的自动化覆盖率)。txnInfo.toWallet 此时已经是 extractTxnInfo() 按
-  // source/destination.type 分派到正确的表(Vault→fireblocks_vault_addresses 或
-  // 实时 API,White list→fireblocks_whitelisted_addresses 或实时 API)解析出的真实链上地址，
-  // 地址簿按这个已解析地址(而非原始 Fireblocks vault/whitelist id)去匹配。
-  // 与自动捕获档案的关键区别：地址簿数据是人工录入、从未经 Sumsub 验证过的，因此匹配来源
-  // (matchStatus)记为 'matched_directory_fallback'，与 Sumsub 验证过的 'matched_auto_submitted'
-  // 在监控面板上分开展示，保留数据可信来源的可追溯性。
-  //
-  // No auto-captured profile match: falls back to the counterparty directory (per user
-  // confirmation, accepting the risk that its data was never verified by Sumsub, in exchange for
-  // higher automation coverage). By this point txnInfo.toWallet is already the real on-chain
-  // address resolved by extractTxnInfo() dispatching by source/destination.type to the correct
-  // table (Vault → fireblocks_vault_addresses or the live API, Whitelist →
-  // fireblocks_whitelisted_addresses or the live API) — the directory is matched against this
-  // already-resolved address, not the raw Fireblocks vault/whitelist id. Key difference from the
-  // auto-captured profile: directory data is manually entered and never verified by Sumsub, so the
-  // match source (matchStatus) is recorded as 'matched_directory_fallback', shown separately from
-  // Sumsub-verified 'matched_auto_submitted' on the monitoring panel, preserving traceability of
-  // the data's trust source.
-  let matchedViaDirectory = false;
-  if (!counterpartyProfile) {
+  const matchedViaDirectory = !matchedEntry;
+  if (!matchedEntry) {
     try {
-      const directoryEntry = await counterpartyDirectoryService.findEntryByWallet(txnInfo.toWallet, envName);
-      if (directoryEntry) {
-        counterpartyProfile = {
-          counterparty_type: directoryEntry.counterparty_type,
-          counterparty_info: directoryEntry.counterparty_info,
-          counterparty_vasp_internal_id: directoryEntry.vasp_internal_id,
-        };
-        matchedViaDirectory = true;
-        console.log(`[Company Outbound] 自动捕获档案未命中，回退地址簿命中 (clientId=${client.id}, directoryEntryId=${directoryEntry.id})`);
+      matchedEntry = await counterpartyDirectoryService.findEntryByWallet(txnInfo.toWallet, envName, { manualOnly: true });
+      if (matchedEntry) {
+        console.log(`[Company Outbound] 自动捕获档案未命中，回退地址簿命中 (clientId=${client.id}, directoryEntryId=${matchedEntry.id})`);
       }
     } catch (e) {
       console.warn(`[Company Outbound] 查询地址簿失败 (clientId=${client.id}):`, e.message);
+      matchedEntry = null;
     }
   }
+
+  const counterpartyProfile = matchedEntry ? {
+    counterparty_type: matchedEntry.counterparty_type,
+    counterparty_info: matchedEntry.counterparty_info,
+    counterparty_vasp_internal_id: matchedEntry.vasp_internal_id,
+  } : null;
 
   if (counterpartyProfile) {
     const matchStatus = matchedViaDirectory ? 'matched_directory_fallback' : 'matched_auto_submitted';
@@ -151,10 +174,10 @@ async function tryHandle(txnInfo, envName) {
   // ── 未命中受益人档案：复用现有分支2 WebSDK 兜底逻辑 ──
   // ── No counterparty profile match: fall back to the existing Branch 2 WebSDK logic ──
   console.log(`[Company Outbound] 无受益人档案，回退 WebSDK 补全 (clientId=${client.id})`);
-  let sdkToken = null;
+  let sdkUrl = null;
   try {
     const tokenData = await trService.initWebSDKToken(client.external_user_id, txnInfo, envName);
-    sdkToken = tokenData.token;
+    sdkUrl = trService.resolveSdkUrl(tokenData, 'out');
   } catch (e) {
     console.error(`[Company Outbound] WebSDK token 生成失败 (clientId=${client.id}):`, e?.response?.data || e.message);
     await automationEventPersist.recordEvent({
@@ -179,7 +202,7 @@ async function tryHandle(txnInfo, envName) {
 
   let emailSent = false;
   if (client.notify_email) {
-    await notify.sendTransactionEmail({ toEmail: client.notify_email, toName: client.company_info?.fullName, sdkToken, txnInfo });
+    await notify.sendTransactionEmail({ toEmail: client.notify_email, toName: client.company_info?.companyName, sdkUrl, txnInfo });
     emailSent = true;
   } else {
     console.warn(`[Company Outbound] 客户未配置 notify_email，跳过发送 (clientId=${client.id})`);
@@ -224,7 +247,7 @@ async function handleKytOutcome(payload) {
   try {
     await notify.sendAutomationOutcomeEmail({
       toEmail: client.notify_email,
-      clientName: client.company_info?.fullName,
+      clientName: client.company_info?.companyName,
       trTxnId: kytTxnId,
       outcome,
       txnInfo: {

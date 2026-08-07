@@ -54,14 +54,19 @@ async function resolveRecipient(kytTxnId) {
     const event = await automationEventPersist.getByTrTxnId(kytTxnId);
     if (event?.company_client_id) {
       const client = await companyClientPersist.getClient(event.company_client_id);
-      if (client?.notify_email) return { email: client.notify_email, name: client.company_info?.fullName };
+      if (client?.notify_email) return { email: client.notify_email, name: client.company_info?.companyName };
     }
   } catch (e) {
     console.warn(`[Unhosted Wallet] 查询公司客户收件人失败 (kytTxnId=${kytTxnId}):`, e.message);
   }
 
+  // 通用分支1/2场景：命中的只是 fbTxn 记录，不是已登记公司客户，没有可信的姓名来源可用——
+  // name 不填，邮件模板统一显示 "Customer"，不使用 fbTxn.user_id（内部标识，不是姓名）
+  // Generic Branch 1/2 scenario: only an fbTxn record is matched, not a registered company client
+  // — no trustworthy name source is available; name is left unset so the email template uniformly
+  // shows "Customer", instead of fbTxn.user_id (an internal identifier, not a name)
   const fbTxn = await fbTxnPersist.findByTrTxnId(kytTxnId);
-  if (fbTxn?.user_email) return { email: fbTxn.user_email, name: fbTxn.user_id };
+  if (fbTxn?.user_email) return { email: fbTxn.user_email, name: undefined };
 
   return null;
 }

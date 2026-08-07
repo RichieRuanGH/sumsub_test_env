@@ -12,10 +12,11 @@
  * enough (matching the simple wrapping style of vasp-directory-service.js / wallet-address-service.js).
  */
 const dbClient = require('./db-client');
+const requestContext = require('./sumsub-request-context');
 
 const COLUMNS = `id, label, counterparty_type, counterparty_info, ceo_info, wallet_address,
   currency_code, crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env,
-  notes, created_at, updated_at`;
+  client_id, notes, source, applicant_id, sender_wallet_address, created_at, updated_at`;
 
 /**
  * 校验并规整可选的 CEO 信息（仅 company 类型的对手方有意义）。未填直接返回 null，
@@ -45,11 +46,22 @@ async function createEntry({
 }) {
   if (!walletAddress) throw new Error('walletAddress is required');
   const ceoInfo = buildCeoInfo(ceo);
+  // 打上当前请求所属的租户 clientId（见 sumsub-request-context.js）——未处于任何
+  // runWithClientId() 包裹中时（单租户部署的常态）为 null，与此前行为完全一致；命中时供
+  // findEntryByWallet()/findVerifiedProfile() 做租户隔离匹配，避免 A 租户手动录入的身份被
+  // B 租户的出/入金自动化误用（2026-08-08 修复，见 docker/init_counterparty_directory_client_id.sql）。
+  // Tags the entry with the current request's tenant clientId (see sumsub-request-context.js) —
+  // null when not inside any runWithClientId() wrapping (the common case for single-tenant
+  // deployments), unchanged from prior behavior; when present, used by
+  // findEntryByWallet()/findVerifiedProfile() for tenant-isolated matching, preventing an identity
+  // manually entered by Tenant A from being mistakenly used by Tenant B's outbound/inbound
+  // automation (fixed 2026-08-08, see docker/init_counterparty_directory_client_id.sql).
+  const clientId = requestContext.getCurrentClientId();
   const result = await dbClient.query(
     `INSERT INTO travel_rule_counterparty_directory
        (label, counterparty_type, counterparty_info, ceo_info, wallet_address, currency_code,
-        crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env, notes)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env, client_id, notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
      RETURNING ${COLUMNS}`,
     [
       label || null,
@@ -63,14 +75,29 @@ async function createEntry({
       fireblocksWorkspaceId || null,
       companyClientId || null,
       env || 'sandbox',
+      clientId || null,
       notes || null,
     ]
   );
   return result.rows[0];
 }
 
-async function listEntries({ workspaceId, companyClientId, type, env, q, limit = 200 } = {}) {
-  if (!dbClient.isConfigured()) return [];
+/**
+ * 未传 page 时：保持原有"一次性返回全量数组（受 limit 上限约束）"的行为不变，供页面里各处
+ * 下拉框（出金 Step1/入金检查的"从地址簿选择"、company_client 选择器等）复用，这些场景需要
+ * 一次拿到完整候选列表，不适合分页。
+ * 传了 page 时：走分页查询，返回 { items, total, page, pageSize }，供"📋 已录入的对手方"
+ * 列表页使用（每页 20 条，与 fireblocks-vault-address-service.js 的 list() 分页模式一致）。
+ *
+ * When page is omitted: preserves the original "return the full array in one shot (capped by
+ * limit)" behavior unchanged, reused by the page's various dropdowns (the "select from directory"
+ * pickers in Outbound Step 1 / Inbound Check, the company_client selector, etc.) — these need the
+ * complete candidate list in one go and aren't a good fit for pagination.
+ * When page is given: runs a paginated query, returning { items, total, page, pageSize }, used by
+ * the "📋 Entered Counterparties" list page (20 per page, matching the same pagination pattern as
+ * list() in fireblocks-vault-address-service.js).
+ */
+async function listEntries({ workspaceId, companyClientId, type, env, q, limit = 200, page, pageSize } = {}) {
   const conditions = [];
   const params = [];
   const push = (val) => { params.push(val); return `$${params.length}`; };
@@ -84,8 +111,31 @@ async function listEntries({ workspaceId, companyClientId, type, env, q, limit =
     conditions.push(`(label ILIKE ${p} OR wallet_address ILIKE ${p} OR counterparty_info::text ILIKE ${p})`);
   }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const safeLimit = Math.min(Math.max(parseInt(limit) || 200, 1), 500);
 
+  if (page) {
+    const safePage     = Math.max(parseInt(page) || 1, 1);
+    const safePageSize = Math.min(Math.max(parseInt(pageSize) || 20, 1), 200);
+    if (!dbClient.isConfigured()) return { items: [], total: 0, page: safePage, pageSize: safePageSize };
+    try {
+      const countResult = await dbClient.query(
+        `SELECT COUNT(*) FROM travel_rule_counterparty_directory ${where}`, params
+      );
+      const total = parseInt(countResult.rows[0].count, 10);
+      const listParams = [...params, safePageSize, (safePage - 1) * safePageSize];
+      const result = await dbClient.query(
+        `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory ${where}
+         ORDER BY updated_at DESC LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+        listParams
+      );
+      return { items: result.rows, total, page: safePage, pageSize: safePageSize };
+    } catch (e) {
+      console.warn('[Counterparty Directory] 分页查询失败:', e.message);
+      return { items: [], total: 0, page: safePage, pageSize: safePageSize };
+    }
+  }
+
+  if (!dbClient.isConfigured()) return [];
+  const safeLimit = Math.min(Math.max(parseInt(limit) || 200, 1), 500);
   try {
     const result = await dbClient.query(
       `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory ${where} ORDER BY updated_at DESC LIMIT ${push(safeLimit)}`,
@@ -137,25 +187,62 @@ async function deleteEntry(id) {
 }
 
 /**
- * 按钱包地址 + env 查找地址簿条目（对应表上的 UNIQUE(wallet_address, env) 约束，最多一条）。
+ * 按钱包地址 + env 查找地址簿条目，最多一条。自 source 字段引入后，同一 (wallet_address, env)
+ * 可能对应多条记录（1条人工 manual + N 条不同 applicant 各自捕获的 sumsub_verified），
+ * 按 source='manual' 优先、其次按更新时间新的优先排序取第一条——manual 条目是运营主动维护、
+ * 代表这个钱包的"канonical"身份，优先级理应高于某一次自动捕获的、绑定特定 applicant 的记录。
+ * 传 { manualOnly: true } 时只查 source='manual'（出金全自动流程按 applicantId 精确匹配
+ * sumsub_verified 未命中后的兜底场景专用，见 findVerifiedProfile 的调用方——这一步绝不能把
+ * "另一个 applicant 那次自动捕获、未经验证与本次交易关系"的记录当成兜底数据使用，只有人工
+ * 主动确认过的 manual 数据才适合作为未验证兜底）。
  * 供入金自动化流程调用：来账的发送方地址命中地址簿时，直接复用已登记的对手方身份
  * （姓名/公司名 + VASP internalId），不要求该条目关联本公司客户（company_client_id 可为空）。
  * 数据库不可用/查询失败时返回 null（等价于"未命中"），绝不抛出——避免打断 Fireblocks webhook 处理链路。
  *
- * Looks up a directory entry by wallet address + env (matches the table's UNIQUE(wallet_address,
- * env) constraint, at most one row). Called by the inbound automation flow: when an incoming
- * deposit's sender address matches an entry in the directory, its already-registered counterparty
- * identity (name/company name + VASP internalId) is reused directly — the entry does NOT need to be
- * linked to a registered company client (company_client_id may be null). Returns null when the
- * database is unavailable/the query fails (equivalent to "no match") — never throws, to avoid
- * breaking the Fireblocks webhook processing chain.
+ * Looks up a directory entry by wallet address + env, at most one row. Since the source column was
+ * introduced, the same (wallet_address, env) may now match multiple rows (one manual entry plus N
+ * sumsub_verified entries each captured for a different applicant); ordered with source='manual'
+ * first, then most-recently-updated — a manual entry is actively curated by staff and represents
+ * the "canonical" identity for that wallet, which should outrank any single applicant's
+ * auto-captured record. Pass { manualOnly: true } to restrict to source='manual' only (used
+ * specifically by the outbound fully-automated flow's fallback after an exact applicantId match on
+ * a sumsub_verified profile misses — see the callers of findVerifiedProfile: that fallback must
+ * never treat "another applicant's unrelated auto-captured record for this transaction" as
+ * fallback data; only actively-confirmed manual data is appropriate as an unverified fallback).
+ * Called by the inbound automation flow: when an incoming deposit's sender address matches an entry
+ * in the directory, its already-registered counterparty identity (name/company name + VASP
+ * internalId) is reused directly — the entry does NOT need to be linked to a registered company
+ * client (company_client_id may be null). Returns null when the database is unavailable/the query
+ * fails (equivalent to "no match") — never throws, to avoid breaking the Fireblocks webhook
+ * processing chain.
+ *
+ * 2026-08-08 加入租户隔离：当前请求处于某个 clientId 上下文时（见 sumsub-request-context.js），
+ * 只匹配 client_id 等于当前租户或为 NULL（历史/未打标数据，视为仍可用的兜底）的行，排除属于
+ * 其它租户的行——避免 A 租户手动录入的身份被 B 租户的自动化匹配到。当前请求没有 clientId
+ * 上下文时（单租户部署的常态）该条件退化为恒真，行为与此前完全一致。命中当前租户的行在
+ * ORDER BY 里优先于同名但未打标的行。
+ *
+ * 2026-08-08 added tenant isolation: when the current request is inside a clientId context (see
+ * sumsub-request-context.js), only matches rows whose client_id equals the current tenant or is
+ * NULL (historical/untagged data, still treated as an eligible fallback), excluding rows belonging
+ * to other tenants — preventing an identity manually entered by Tenant A from being matched by
+ * Tenant B's automation. When the current request has no clientId context (the common case for
+ * single-tenant deployments), this condition degrades to always-true, unchanged from prior
+ * behavior. A row matching the current tenant is ranked ahead of an otherwise-identical untagged row.
  */
-async function findEntryByWallet(walletAddress, env) {
+async function findEntryByWallet(walletAddress, env, { manualOnly = false } = {}) {
   if (!dbClient.isConfigured() || !walletAddress) return null;
   try {
+    const clientId = requestContext.getCurrentClientId();
+    const sourceClause = manualOnly ? `AND source = 'manual'` : '';
     const result = await dbClient.query(
-      `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory WHERE wallet_address = $1 AND env = $2 LIMIT 1`,
-      [walletAddress, env || 'sandbox']
+      `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
+        WHERE wallet_address = $1 AND env = $2
+          AND ($3::VARCHAR IS NULL OR client_id = $3 OR client_id IS NULL)
+          ${sourceClause}
+        ORDER BY (client_id = $3) DESC, (source = 'manual') DESC, updated_at DESC
+        LIMIT 1`,
+      [walletAddress, env || 'sandbox', clientId || null]
     );
     return result.rows[0] || null;
   } catch (e) {
@@ -164,4 +251,171 @@ async function findEntryByWallet(walletAddress, env) {
   }
 }
 
-module.exports = { createEntry, listEntries, getEntry, updateEntry, deleteEntry, findEntryByWallet };
+/**
+ * 按 (applicantId, walletAddress, env) 精确查找已被 Sumsub 验证过的自动捕获档案
+ * （source='sumsub_verified'）。取代原 counterparty-profile-service.js 的 findProfile()，
+ * 查询范围和精确匹配语义完全一致（合并进本表前 travel_rule_counterparty_profiles 上的
+ * UNIQUE(applicant_id, counterparty_wallet_address, env) 约束，就是现在这条查询的匹配条件）。
+ *
+ * Exact lookup by (applicantId, walletAddress, env) for a Sumsub-verified auto-captured profile
+ * (source='sumsub_verified'). Replaces the old counterparty-profile-service.js's findProfile() —
+ * same query scope and exact-match semantics (the UNIQUE(applicant_id,
+ * counterparty_wallet_address, env) constraint that used to live on travel_rule_counterparty_profiles
+ * before the merge into this table is exactly what this query matches against).
+ *
+ * 2026-08-08 同样加入租户隔离（语义与 findEntryByWallet() 一致），虽然 applicantId 本身已经是
+ * Sumsub 全局唯一 ID、实践中跨租户碰撞概率极低，这里加上纯粹是为了和地址簿其它匹配路径的隔离
+ * 语义保持统一，不留下唯一一处没有租户隔离的匹配函数。
+ * 2026-08-08 also added tenant isolation (same semantics as findEntryByWallet()); although
+ * applicantId is already a Sumsub-global unique ID with a practically negligible cross-tenant
+ * collision risk, this is added purely for consistency with the directory's other matching paths,
+ * so there's no single matching function left without tenant isolation.
+ */
+async function findVerifiedProfile({ applicantId, counterpartyWallet, env }) {
+  if (!dbClient.isConfigured() || !applicantId || !counterpartyWallet) return null;
+  try {
+    const clientId = requestContext.getCurrentClientId();
+    const result = await dbClient.query(
+      `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
+        WHERE applicant_id = $1 AND wallet_address = $2 AND env = $3 AND source = 'sumsub_verified'
+          AND ($4::VARCHAR IS NULL OR client_id = $4 OR client_id IS NULL)
+        ORDER BY (client_id = $4) DESC
+        LIMIT 1`,
+      [applicantId, counterpartyWallet, env || 'sandbox', clientId || null]
+    );
+    return result.rows[0] || null;
+  } catch (e) {
+    console.warn('[Counterparty Directory] findVerifiedProfile 查询失败:', e.message);
+    return null;
+  }
+}
+
+/**
+ * 写入/更新一条 Sumsub 验证过的自动捕获档案（source='sumsub_verified'，upsert）。取代原
+ * counterparty-profile-service.js 的 saveProfile()，供 counterparty-profile-capture-service.js
+ * 在出金 WebSDK 分支审核通过后调用。数据库不可用/写入失败时静默跳过，不抛出异常影响主流程。
+ *
+ * Writes/updates a Sumsub-verified auto-captured profile (source='sumsub_verified', upsert).
+ * Replaces the old counterparty-profile-service.js's saveProfile(), called by
+ * counterparty-profile-capture-service.js once the outbound WebSDK branch's review is approved.
+ * Degrades silently on DB unavailability/write failure — never throws in a way that breaks the
+ * caller's main flow.
+ */
+async function upsertVerifiedEntry({
+  applicantId, senderWalletAddress, walletAddress, counterpartyType, counterpartyInfo,
+  vaspInternalId, currencyCode, cryptoChain, env,
+}) {
+  if (!dbClient.isConfigured() || !applicantId || !walletAddress) {
+    console.warn('[Counterparty Directory] 数据库未配置或缺少 applicantId/walletAddress，跳过保存验证档案');
+    return;
+  }
+  try {
+    // 调用方 counterparty-profile-capture-service.js 消费阶段已经用登记时存的 clientId 重新
+    // runWithClientId() 包过一层（见该文件 2026-08-06 的跨请求 clientId 处理），这里直接读
+    // 上下文即可，不需要额外传参。
+    // The caller, counterparty-profile-capture-service.js, has already re-wrapped this in
+    // runWithClientId() at consumption time using the clientId it captured at registration time
+    // (see that file's 2026-08-06 cross-request clientId handling) — reading the context directly
+    // here needs no extra parameter.
+    const clientId = requestContext.getCurrentClientId();
+    await dbClient.query(
+      `INSERT INTO travel_rule_counterparty_directory
+         (source, applicant_id, client_id, sender_wallet_address, wallet_address, counterparty_type,
+          counterparty_info, vasp_internal_id, currency_code, crypto_chain, env)
+       VALUES ('sumsub_verified', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, env, source) DO UPDATE SET
+         sender_wallet_address = EXCLUDED.sender_wallet_address,
+         counterparty_type     = EXCLUDED.counterparty_type,
+         counterparty_info     = EXCLUDED.counterparty_info,
+         vasp_internal_id      = EXCLUDED.vasp_internal_id,
+         currency_code         = EXCLUDED.currency_code,
+         crypto_chain          = EXCLUDED.crypto_chain,
+         updated_at             = NOW()`,
+      [
+        applicantId, clientId || null, senderWalletAddress || null, walletAddress,
+        counterpartyType === 'company' ? 'company' : 'individual',
+        JSON.stringify(counterpartyInfo || {}), vaspInternalId || null,
+        currencyCode || null, cryptoChain || null, env || 'sandbox',
+      ]
+    );
+    console.log(`[Counterparty Directory] Sumsub 验证档案已保存 (applicantId=${applicantId}, wallet=${walletAddress})`);
+  } catch (e) {
+    console.warn('[Counterparty Directory] upsertVerifiedEntry 保存失败:', e.message);
+  }
+}
+
+/**
+ * 把一条 Fireblocks 白名单缓存地址（External/Internal Wallet）自动写入地址簿（source='whitelist'），
+ * 由 fireblocks-whitelist-address-service.js 的 syncWallets() 在每次同步白名单时调用。
+ *
+ * 关联本公司客户（company_client_id）不在这里处理——白名单条目本身只知道 Fireblocks 侧的钱包名/ID，
+ * 不知道对应现实中的哪个客户，这个字段留空，由运营在"📋 已录入的对手方"列表里手动编辑关联
+ * （用户已确认，2026-08-08）。counterparty_type 固定按 'company' 处理、counterparty_info 用
+ * Fireblocks 钱包名兜底 fullName——白名单钱包在实践中通常就是对方机构/交易所的名字，比留空更有用；
+ * 之后运营发现类型不对可以在编辑表单里手动改成 individual。
+ *
+ * ON CONFLICT 目标 (COALESCE(applicant_id,''), wallet_address, env, source) 与
+ * uq_tr_cp_directory_dedup 索引一致（applicant_id 恒为 NULL，source 恒为 'whitelist'）——
+ * 重复同步同一个白名单地址时更新而不是插入新行；不会与同一钱包的人工录入条目（source='manual'）
+ * 冲突，两条记录独立共存。
+ *
+ * Auto-writes one Fireblocks whitelist cache address (External/Internal Wallet) into the directory
+ * (source='whitelist'), called by syncWallets() in fireblocks-whitelist-address-service.js on every
+ * whitelist sync.
+ *
+ * The linked company client (company_client_id) is not handled here — a whitelist entry only knows
+ * the Fireblocks-side wallet name/ID, not which real-world client it corresponds to; this field is
+ * left blank for staff to manually edit in the "Entered Counterparties" list (confirmed with the
+ * user, 2026-08-08). counterparty_type is fixed to 'company', with counterparty_info falling back
+ * to the Fireblocks wallet name as fullName — whitelisted wallets are in practice usually named
+ * after the counterparty institution/exchange, more useful than leaving it blank; staff can switch
+ * it to individual later in the edit form if the type turns out wrong.
+ *
+ * The ON CONFLICT target (COALESCE(applicant_id,''), wallet_address, env, source) matches the
+ * uq_tr_cp_directory_dedup index (applicant_id is always NULL, source is always 'whitelist') — a
+ * repeat sync of the same whitelist address updates rather than inserts a new row; it never
+ * conflicts with a manual entry (source='manual') for the same wallet — the two rows coexist
+ * independently.
+ */
+async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cryptoChain, fireblocksWorkspaceId, env }) {
+  if (!dbClient.isConfigured() || !walletAddress) return null;
+  try {
+    // 调用方（fireblocks-whitelist-address-service.js 的 syncAddresses()/
+    // handleWalletAssetAddedWebhook()）需要在解析出 workspace 绑定的凭证后用 runWithClientId()
+    // 包一层，这里才能读到值——两处调用方均已在 2026-08-08 补上这层包裹。
+    // The callers (syncAddresses()/handleWalletAssetAddedWebhook() in
+    // fireblocks-whitelist-address-service.js) need to wrap this in runWithClientId() after
+    // resolving the workspace-bound credential for this to read anything — both call sites were
+    // updated with that wrapping on 2026-08-08.
+    const clientId = requestContext.getCurrentClientId();
+    const result = await dbClient.query(
+      `INSERT INTO travel_rule_counterparty_directory
+         (source, label, wallet_address, counterparty_type, counterparty_info,
+          currency_code, crypto_chain, fireblocks_workspace_id, env, client_id)
+       VALUES ('whitelist', $1, $2, 'company', $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, env, source) DO UPDATE SET
+         label                   = EXCLUDED.label,
+         counterparty_info       = EXCLUDED.counterparty_info,
+         currency_code           = EXCLUDED.currency_code,
+         crypto_chain            = EXCLUDED.crypto_chain,
+         fireblocks_workspace_id = EXCLUDED.fireblocks_workspace_id,
+         updated_at              = NOW()
+       RETURNING ${COLUMNS}`,
+      [
+        walletName || null, walletAddress,
+        JSON.stringify({ fullName: walletName || walletAddress }),
+        currencyCode || null, cryptoChain || null, fireblocksWorkspaceId || null, env || 'sandbox',
+        clientId || null,
+      ]
+    );
+    return result.rows[0] || null;
+  } catch (e) {
+    console.warn(`[Counterparty Directory] upsertFromWhitelist 保存失败 (wallet=${walletAddress}):`, e.message);
+    return null;
+  }
+}
+
+module.exports = {
+  createEntry, listEntries, getEntry, updateEntry, deleteEntry,
+  findEntryByWallet, findVerifiedProfile, upsertVerifiedEntry, upsertFromWhitelist,
+};

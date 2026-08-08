@@ -140,16 +140,31 @@ async function findMatch({ fromWallet, toWallet }) {
   }
 }
 
-/** 查询预检队列列表，供前端「入金预检队列」面板展示 */
-async function list({ ownershipStatus, trStatus, limit = 50 } = {}) {
-  if (!dbClient.isConfigured()) return [];
+/** 组装 list()/count() 共用的 WHERE 条件 */
+/** Builds the WHERE conditions shared by list()/count() */
+function buildIncomingReqFilter({ ownershipStatus, trStatus, workspaceId, env, q }) {
   const conditions = [];
   const params = [];
   const push = (val) => { params.push(val); return `$${params.length}`; };
   if (ownershipStatus) conditions.push(`ownership_status = ${push(ownershipStatus)}`);
   if (trStatus)        conditions.push(`tr_status = ${push(trStatus)}`);
-  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  if (workspaceId)      conditions.push(`workspace_id = ${push(workspaceId)}`);
+  if (env)              conditions.push(`env = ${push(env)}`);
+  if (q) {
+    // 覆盖 kytTxnId / 双方钱包地址 / Sumsub applicantId，充当「客户」模糊搜索
+    // Covers kytTxnId / both wallet addresses / Sumsub applicantId, doubles as a fuzzy "customer" search
+    const p = push(`%${q}%`);
+    conditions.push(`(kyt_txn_id ILIKE ${p} OR destination_wallet ILIKE ${p} OR origin_wallet ILIKE ${p} OR applicant_id ILIKE ${p})`);
+  }
+  return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params, push };
+}
+
+/** 查询预检队列列表，供前端「入金预检队列」面板 + 「TR记录」页展示 */
+async function list({ ownershipStatus, trStatus, workspaceId, env, q, limit = 50, offset = 0 } = {}) {
+  if (!dbClient.isConfigured()) return [];
+  const { where, params, push } = buildIncomingReqFilter({ ownershipStatus, trStatus, workspaceId, env, q });
+  const safeLimit  = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
   try {
     const result = await dbClient.query(
@@ -159,13 +174,27 @@ async function list({ ownershipStatus, trStatus, limit = 50 } = {}) {
        FROM travel_rule_incoming_requests
        ${where}
        ORDER BY created_at DESC
-       LIMIT ${push(safeLimit)}`,
+       LIMIT ${push(safeLimit)} OFFSET ${push(safeOffset)}`,
       params
     );
     return result.rows;
   } catch (e) {
     console.warn('[Incoming Req Persist] 查询列表失败:', e.message);
     return [];
+  }
+}
+
+/** 统计符合同一组筛选条件的总行数，供前端分页展示「共 N 页」 */
+/** Counts rows matching the same filter set, for the frontend's "N pages total" pagination display */
+async function count({ ownershipStatus, trStatus, workspaceId, env, q } = {}) {
+  if (!dbClient.isConfigured()) return 0;
+  const { where, params } = buildIncomingReqFilter({ ownershipStatus, trStatus, workspaceId, env, q });
+  try {
+    const result = await dbClient.query(`SELECT COUNT(*) FROM travel_rule_incoming_requests ${where}`, params);
+    return parseInt(result.rows[0].count, 10);
+  } catch (e) {
+    console.warn('[Incoming Req Persist] 统计总数失败:', e.message);
+    return 0;
   }
 }
 
@@ -183,4 +212,4 @@ async function exists(kytTxnId) {
   }
 }
 
-module.exports = { upsert, updateOwnership, updateOutcome, markMatched, findMatch, list, exists };
+module.exports = { upsert, updateOwnership, updateOutcome, markMatched, findMatch, list, count, exists };

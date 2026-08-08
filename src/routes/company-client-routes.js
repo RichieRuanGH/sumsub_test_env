@@ -54,11 +54,27 @@ async function withResolvedCredential(req, fallbackEnv, fn) {
 
 // GET /api/company-clients/automation-events — 自动化事件监控列表（放在 /:id 之前，避免被误路由匹配为 id）
 // GET /api/company-clients/automation-events — automation event monitoring list (placed before /:id to avoid being mis-matched as an id)
-// query: matchStatus? trOutcome? companyClientId? limit?
-router.get('/automation-events', wrap(async req => {
-  const { matchStatus, trOutcome, companyClientId, limit } = req.query;
-  return automationEventPersist.list({ matchStatus, trOutcome, companyClientId, limit });
-}));
+// query: matchStatus? trOutcome? companyClientId? workspaceId? limit? offset?
+// 不套用 wrap()：既有"本公司客户管理"监控面板要求 data 是裸数组，套 wrap 只能把 total 也塞进
+// data 里破坏这个约定；改为手写 res.json，data 保持数组不变，total 作为同级新增字段。
+// Bypasses wrap(): the existing "Company Client Management" monitoring panel expects data to be a
+// bare array — wrapping would force total into data too and break that contract. Hand-rolled
+// res.json instead, keeping data an unchanged array with total as a new sibling field.
+router.get('/automation-events', async (req, res) => {
+  try {
+    const { matchStatus, trOutcome, companyClientId, workspaceId, limit, offset } = req.query;
+    const filter = { matchStatus, trOutcome, companyClientId, workspaceId };
+    const [data, total] = await Promise.all([
+      automationEventPersist.list({ ...filter, limit, offset }),
+      automationEventPersist.count(filter),
+    ]);
+    res.json({ success: true, data, total });
+  } catch (e) {
+    const err = e?.response?.data || e.message;
+    console.error('[Company Client Route]', err);
+    res.status(500).json({ success: false, error: err });
+  }
+});
 
 // POST /api/company-clients/websdk-link — 生成外部 WebSDK 链接（Permalink，本公司客户管理的附加步骤）
 // POST /api/company-clients/websdk-link — generates an external WebSDK link (Permalink, an extra step after company client management)

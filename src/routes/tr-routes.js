@@ -13,6 +13,7 @@ const config       = require('../config');
 const {
   sumsubGet, sumsubPost, sumsubDelete, sumsubPatch,
 } = require('../services/sumsub-client');
+const { SumsubAuthService } = require('../../modules');
 const applicantService  = require('../services/applicant-service');
 const trService          = require('../services/travel-rule-service');
 const notify              = require('../services/notification-service');
@@ -153,6 +154,49 @@ router.patch('/credentials/:id', wrap(async req => {
 router.delete('/credentials/:id', wrap(async req => {
   return sumsubCredentialService.remove(req.params.id);
 }));
+
+// POST /api/tr/credentials/test-connectivity — 测试凭证设置表单里尚未保存的 appToken/secretKey
+// 是否能通过 Sumsub 鉴权，供"新增凭证"表单的"测试连接"按钮使用。
+// POST /api/tr/credentials/test-connectivity — tests whether the appToken/secretKey currently typed
+// into the credential settings form (not yet saved) can authenticate against Sumsub, used by the
+// "add credential" form's "test connectivity" button.
+// body: { appToken, secretKey, apiUrl? }——直接用请求体里的值现造一个 SumsubAuthService 实例测试，
+// 不经过 sumsubCredentialService/DB，因为这组凭证此刻可能还没保存
+// body: { appToken, secretKey, apiUrl? } — builds a throwaway SumsubAuthService directly from the
+// request body values for the test, bypassing sumsubCredentialService/the DB entirely, since this
+// credential pair may not be saved yet
+//
+// GET /resources/applicants/-;externalUserId=.../one 是项目里已有的最便宜的只读探测端点（见
+// src/index.js 的健康检查用法）；用一个几乎不可能真实存在的 externalUserId 探测，命中 404 代表
+// 签名通过、只是查无此人（预期结果，视为连通成功），命中 401/403 代表凭证本身无效。
+// GET /resources/applicants/-;externalUserId=.../one is already the cheapest read-only probe
+// endpoint used elsewhere in this project (see src/index.js's health-check usage); probing with a
+// near-impossible-to-collide externalUserId means a 404 means the signature passed and it simply
+// found no such applicant (the expected outcome, treated as "connected"), while a 401/403 means the
+// credential itself is invalid.
+// 无论鉴权成功/失败都 200 + { success:true, data:{ ok, ... } }——这是一次测试的正常结果，不是服务端错误
+// Always 200 + { success:true, data:{ ok, ... } } whether auth succeeds or fails — that's a normal
+// test outcome, not a server error
+router.post('/credentials/test-connectivity', async (req, res) => {
+  try {
+    const { appToken, secretKey, apiUrl } = req.body;
+    if (!appToken || !secretKey) {
+      return res.status(400).json({ success: false, error: 'appToken/secretKey is required' });
+    }
+    const svc = new SumsubAuthService({ appToken, secretKey, apiUrl: apiUrl || undefined });
+    const probePath = `/resources/applicants/-;externalUserId=__connectivity_test_${Date.now()}__/one`;
+    try {
+      await svc.get(probePath);
+      res.json({ success: true, data: { ok: true } });
+    } catch (e) {
+      const status = e?.response?.status;
+      if (status === 404) { res.json({ success: true, data: { ok: true } }); return; }
+      res.json({ success: true, data: { ok: false, status, error: e?.response?.data || e.message } });
+    }
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
 
 // POST /api/tr/init/out — 出金 SDK Token（手动测试用）
 // POST /api/tr/init/out — outbound SDK Token (for manual testing)
@@ -339,9 +383,13 @@ router.post('/direct-submit', wrap(async req => {
 // GET /api/tr/direct-submit/history — 查询直接提交历史记录，供前端"历史记录"下拉框回填表单
 // GET /api/tr/direct-submit/history — query direct-submission history, for the frontend "history" dropdown to auto-fill the form
 router.get('/direct-submit/history', wrap(async req => {
-  const { scenario, env, limit } = req.query;
-  const items = await directSubmission.listSubmissions({ scenario, env, limit: limit ? parseInt(limit) : 50 });
-  return { items };
+  const { scenario, env, direction, applicantExternalUserId, success, limit, offset } = req.query;
+  const filter = { scenario, env, direction, applicantExternalUserId, success };
+  const [items, total] = await Promise.all([
+    directSubmission.listSubmissions({ ...filter, limit: limit ? parseInt(limit) : 50, offset }),
+    directSubmission.countSubmissions(filter),
+  ]);
+  return { items, total };
 }));
 
 // POST /api/tr/init/in — 入金 SDK Token（手动测试用）

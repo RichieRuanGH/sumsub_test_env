@@ -280,9 +280,29 @@ function getService(workspaceId) {
   return service(workspaceId);
 }
 
+/**
+ * 测试给定 workspace 的 API Key + 私钥是否能通过 Fireblocks 鉴权，供「Fireblocks Workspace 管理」
+ * 列表每行的"测试连接"按钮使用。只读、轻量（只取 1 条 Vault 账户，不分页遍历），不做任何数据
+ * 同步/写库——纯粹验证这组已保存的凭证当前是否可用（例如私钥是否过期/被吊销）。
+ * 鉴权失败（私钥文件缺失、签名被拒绝等）时直接把原始异常向上抛，由路由层统一转换成
+ * { ok:false, error } 结果，不在这里吞掉细节。
+ *
+ * Tests whether the given workspace's API Key + private key can authenticate against Fireblocks,
+ * used by the "test connectivity" button on each row of the "Fireblocks Workspace Management" list.
+ * Read-only and lightweight (fetches at most 1 Vault account, no pagination loop), performs no data
+ * sync/persistence — purely verifies whether this already-saved credential pair currently works
+ * (e.g. whether the private key has expired/been revoked). On auth failure (missing private key
+ * file, rejected signature, etc.) the raw exception is rethrown as-is; the route layer converts it
+ * into an { ok:false, error } result, so no detail is swallowed here.
+ */
+async function testConnectivity(workspaceId) {
+  const data = await service(workspaceId).get('/v1/vault/accounts_paged?limit=1');
+  return { accountCount: (data?.accounts || []).length };
+}
+
 module.exports = {
   isConfigured, isKnownWorkspace, getVaultAddress, listVaultAccounts, getTransaction,
   freezeTransaction, unfreezeTransaction, createTransaction, getService, getSupportedAssets,
   getExternalWalletAsset, getInternalWalletAsset, listExternalWallets, listInternalWallets,
-  getAssetDetails,
+  getAssetDetails, testConnectivity,
 };

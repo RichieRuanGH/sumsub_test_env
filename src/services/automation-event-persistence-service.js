@@ -140,23 +140,50 @@ async function updateOutcomeByTrTxnId(trTxnId, { trOutcome, emailSent, emailTo }
   }
 }
 
-/** 查询监控事件列表，供新监控面板展示 */
-/** Queries the monitoring event list, for the new monitoring panel */
-async function list({ scenario, matchStatus, trOutcome, companyClientId, limit = 100 } = {}) {
-  if (!dbClient.isConfigured()) return [];
+// 带客户展示信息（公司名/workspace）的列查询专用列表——在原 EVENT_COLUMNS 基础上加前缀 e.，
+// 并 LEFT JOIN travel_rule_company_clients 取 company_info->>'companyName' 和
+// fireblocks_workspace_id，供「TR记录」页展示客户名 + 支持按 workspace 过滤（events 表本身不存
+// workspace_id，只能通过 company_client_id 反查）
+// Column list for the client-display-enriched query — same as EVENT_COLUMNS with an e. prefix, plus
+// a LEFT JOIN to travel_rule_company_clients for company_info->>'companyName' and
+// fireblocks_workspace_id, so the "TR Records" page can show the client name and filter by
+// workspace (the events table itself has no workspace_id column — it can only be resolved via
+// company_client_id)
+const EVENT_COLUMNS_WITH_CLIENT = `e.id, e.scenario, e.fb_txn_id, e.company_client_id, e.sumsub_applicant_id,
+  e.from_wallet, e.to_wallet, e.amount, e.currency_code, e.match_status, e.tr_txn_id, e.tr_outcome,
+  e.email_sent, e.email_to, e.error_message, e.created_at, e.updated_at,
+  cc.company_info->>'companyName' AS company_client_name, cc.fireblocks_workspace_id AS workspace_id`;
+
+/** 组装 list()/count() 共用的 WHERE 条件（company_client_id 别名统一按 e. 前缀，需 JOIN cc 时才有 workspace_id） */
+/** Builds the WHERE conditions shared by list()/count() (company_client_id aliased under e.; workspace_id only exists once cc is joined) */
+function buildEventFilter({ scenario, matchStatus, trOutcome, companyClientId, workspaceId }) {
   const conditions = [];
   const params = [];
   const push = (val) => { params.push(val); return `$${params.length}`; };
-  conditions.push(`scenario = ${push(scenario || 'company_out_company')}`);
-  if (matchStatus)     conditions.push(`match_status = ${push(matchStatus)}`);
-  if (trOutcome)        conditions.push(`tr_outcome = ${push(trOutcome)}`);
-  if (companyClientId) conditions.push(`company_client_id = ${push(companyClientId)}`);
-  const where = `WHERE ${conditions.join(' AND ')}`;
-  const safeLimit = Math.min(Math.max(parseInt(limit) || 100, 1), 500);
+  conditions.push(`e.scenario = ${push(scenario || 'company_out_company')}`);
+  if (matchStatus)     conditions.push(`e.match_status = ${push(matchStatus)}`);
+  if (trOutcome)        conditions.push(`e.tr_outcome = ${push(trOutcome)}`);
+  if (companyClientId) conditions.push(`e.company_client_id = ${push(companyClientId)}`);
+  if (workspaceId)      conditions.push(`cc.fireblocks_workspace_id = ${push(workspaceId)}`);
+  return { where: `WHERE ${conditions.join(' AND ')}`, params, push };
+}
+
+/** 查询监控事件列表，供新监控面板 + 「TR记录」页展示 */
+/** Queries the monitoring event list, for the monitoring panel + the "TR Records" page */
+async function list({ scenario, matchStatus, trOutcome, companyClientId, workspaceId, limit = 100, offset = 0 } = {}) {
+  if (!dbClient.isConfigured()) return [];
+  const { where, params, push } = buildEventFilter({ scenario, matchStatus, trOutcome, companyClientId, workspaceId });
+  const safeLimit  = Math.min(Math.max(parseInt(limit) || 100, 1), 500);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
   try {
     const result = await dbClient.query(
-      `SELECT ${EVENT_COLUMNS} FROM travel_rule_automation_events ${where} ORDER BY created_at DESC LIMIT ${push(safeLimit)}`,
+      `SELECT ${EVENT_COLUMNS_WITH_CLIENT}
+       FROM travel_rule_automation_events e
+       LEFT JOIN travel_rule_company_clients cc ON cc.id = e.company_client_id
+       ${where}
+       ORDER BY e.created_at DESC
+       LIMIT ${push(safeLimit)} OFFSET ${push(safeOffset)}`,
       params
     );
     return result.rows;
@@ -166,4 +193,23 @@ async function list({ scenario, matchStatus, trOutcome, companyClientId, limit =
   }
 }
 
-module.exports = { recordEvent, getByTrTxnId, updateTrTxnIdByFbTxnId, updateOutcomeByTrTxnId, list };
+/** 统计符合同一组筛选条件的总行数，供前端分页展示「共 N 页」 */
+/** Counts rows matching the same filter set, for the frontend's "N pages total" pagination display */
+async function count({ scenario, matchStatus, trOutcome, companyClientId, workspaceId } = {}) {
+  if (!dbClient.isConfigured()) return 0;
+  const { where, params } = buildEventFilter({ scenario, matchStatus, trOutcome, companyClientId, workspaceId });
+  try {
+    const result = await dbClient.query(
+      `SELECT COUNT(*) FROM travel_rule_automation_events e
+       LEFT JOIN travel_rule_company_clients cc ON cc.id = e.company_client_id
+       ${where}`,
+      params
+    );
+    return parseInt(result.rows[0].count, 10);
+  } catch (e) {
+    console.warn('[Automation Event Persist] 统计总数失败:', e.message);
+    return 0;
+  }
+}
+
+module.exports = { recordEvent, getByTrTxnId, updateTrTxnIdByFbTxnId, updateOutcomeByTrTxnId, list, count };

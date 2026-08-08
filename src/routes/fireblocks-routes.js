@@ -132,30 +132,56 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
   try {
     const rawBody   = req.body;
     const signature = req.headers['fireblocks-signature'];
+    const rawStr    = Buffer.isBuffer(rawBody) ? rawBody.toString() : JSON.stringify(rawBody);
 
-    if (signature) {
-      const rawStr = Buffer.isBuffer(rawBody) ? rawBody.toString() : JSON.stringify(rawBody);
-      if (!verifyFireblocksSignature(rawStr, signature)) {
+    const { eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId } = parseWebhookPayload(rawBody);
+
+    // 提前解析这条事件归属哪个 Sumsub 环境（复用 isCreate/isVaultAssetAdded 分支本来就要做的
+    // workspaceId → 绑定凭证解析，顺带把"是否 production"这个判断结果提到签名校验之前）——
+    // 解析出的 boundCred/envName 下面会继续传给对应分支复用，不再重复查询。
+    // Resolves which Sumsub environment this event belongs to up front (reusing the same
+    // workspaceId -> bound-credential lookup the isCreate/isVaultAssetAdded branches already need
+    // to do, and using that result to decide "is this production" before signature checking).
+    // The resolved boundCred/envName are passed down to reuse in those branches below, avoiding a
+    // duplicate query.
+    const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
+    const envName   = boundCred ? boundCred.env : config.sumsub.defaultEnv;
+
+    // 签名校验：production 环境强制要求有效签名，缺失/无效一律拒绝处理，不允许"测试模式"放行——
+    // 这是唯一对外暴露、无需登录即可访问的接口，一旦被伪造 payload 命中就会触发真实的自动化
+    // TR 提交/发邮件/冻结解冻联动（分支1/场景1本身就是全自动、跳过人工 WebSDK 确认）。
+    // sandbox（或未绑定、回退默认）环境保留原有的宽松行为：有签名就验，没签名当测试模式放行，
+    // 方便本地/沙盒联调无需为每次测试都配置真实签名。
+    // Signature verification: production requires a valid signature — missing/invalid is always
+    // rejected outright, no "test mode" pass-through. This is the only endpoint exposed publicly
+    // without auth; a forged payload hitting it would trigger real automated TR submission/emails/
+    // freeze-unfreeze (Branch 1/Scenario 1 is fully automated, skipping human WebSDK confirmation).
+    // sandbox (or unbound/falling back to the default) keeps the previous lenient behavior: verify
+    // when a signature is present, treat a missing one as "test mode" and proceed — so local/sandbox
+    // integration testing doesn't need a real signature for every test call.
+    const signatureValid = signature ? verifyFireblocksSignature(rawStr, signature) : false;
+    if (envName === 'production') {
+      if (!signatureValid) {
+        console.error(`[FB] 🚨 production 环境 webhook 签名缺失或无效，拒绝处理 (workspaceId=${workspaceId || '-'}, clientId=${boundCred?.clientId || '-'})`);
+        return;
+      }
+      console.log('[FB] 签名验证通过 ✅ (production)');
+    } else if (signature) {
+      if (!signatureValid) {
         console.warn('[FB] 签名无效，忽略本次请求');
         return;
       }
       console.log('[FB] 签名验证通过 ✅');
     } else {
-      console.warn('[FB] 无签名头（测试模式）');
+      console.warn('[FB] 无签名头（测试模式，仅限非 production 环境）');
     }
 
-    const { eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId } = parseWebhookPayload(rawBody);
     console.log(`[FB] 收到事件: ${eventType} | resourceId=${resourceId || '-'} | id=${data?.id || '-'} | workspaceId=${workspaceId || '-'}`);
     checkKnownWorkspace(workspaceId, { eventType, resourceId, txnId: data?.id || resourceId || null, source: 'real' });
 
     if (isCreate) {
-      // 自动化出/入金按 workspaceId 找该 Workspace 绑定的 Sumsub 凭证（见"⚙️ 凭证设置"面板 +
-      // Workspace 管理面板的绑定下拉框）；未绑定则退回一直以来的 config.sumsub.defaultEnv。
-      // Automated outbound/inbound resolves the Sumsub credential bound to this workspaceId (see
-      // the "Credential Settings" panel + the Workspace management binding dropdown); falls back
-      // to the long-standing config.sumsub.defaultEnv when unbound.
-      const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
-      const envName = boundCred ? boundCred.env : config.sumsub.defaultEnv;
+      // envName/boundCred 已在上面统一解析过（供签名校验判断用），这里直接复用
+      // envName/boundCred were already resolved above (needed for the signature check), reused directly here
       const run = async () => {
         const result = await txnService.handleTransactionCreated(data, envName, resourceId, workspaceId);
         recordEvent(result, envName, 'real');
@@ -191,8 +217,8 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       // cache -> auto-bind Vault/Payment when unbound and the workspace has exactly one company
       // client (same workspaceId -> Sumsub credential resolution as the isCreate branch above,
       // since auto-binding also calls the Sumsub payments endpoint)
-      const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
-      const envName = boundCred ? boundCred.env : config.sumsub.defaultEnv;
+      // envName/boundCred 已在函数顶部统一解析过（供签名校验判断用），这里直接复用
+      // envName/boundCred were already resolved at the top of this handler (needed for the signature check), reused directly here
       const run = async () => {
         const result = await companyClientService.handleVaultAssetAddedWebhook(data, workspaceId, envName);
         console.log(`[FB] vault_account.asset.added 处理结果: action=${result.action} vault=${data?.accountId} asset=${data?.assetId}`);
@@ -617,6 +643,31 @@ router.post('/workspaces', async (req, res) => {
   }
 });
 
+// POST /api/fireblocks/workspaces/:id/test-connectivity — 测试该 workspace 已保存的 API Key + 私钥
+// 是否有效（轻量只读调用 GET /v1/vault/accounts_paged?limit=1，不做任何数据同步/写库）
+// POST /api/fireblocks/workspaces/:id/test-connectivity — tests whether this workspace's saved API
+// Key + private key are valid (a lightweight read-only GET /v1/vault/accounts_paged?limit=1 call,
+// no data sync/persistence)
+// 200 + { success:true, data:{ ok:true/false, ... } } 无论鉴权成功或失败都是——这是一次测试的
+// 正常结果，不是服务端错误；只有请求本身处理失败（如路由异常）才返回 5xx。
+// Always 200 + { success:true, data:{ ok:true/false, ... } } whether auth succeeds or fails — that's
+// a normal test outcome, not a server error; only an unexpected failure to process the request
+// itself (e.g. a routing exception) returns 5xx.
+// '(default)' 是前端展示默认/单 workspace 凭证的合成 id，resolveCreds() 本身也能兜底处理它
+// （查不到就回退默认凭证），这里提前转成 undefined 只是为了避免打印一条无意义的 warning 日志
+// '(default)' is the synthetic id the frontend uses to display the default/single-workspace
+// credentials; resolveCreds() itself already falls back correctly on a miss — converting it to
+// undefined here just avoids an unnecessary warning log
+router.post('/workspaces/:id/test-connectivity', async (req, res) => {
+  try {
+    const workspaceId = req.params.id === '(default)' ? undefined : req.params.id;
+    const result = await fbClient.testConnectivity(workspaceId);
+    res.json({ success: true, data: { ok: true, ...result } });
+  } catch (e) {
+    res.json({ success: true, data: { ok: false, status: e?.response?.status, error: e?.response?.data || e.message } });
+  }
+});
+
 // PATCH /api/fireblocks/workspaces/:id — 只改 label，不动凭证本身
 // PATCH /api/fireblocks/workspaces/:id — renames only the label, credentials untouched
 // body: { label }
@@ -753,8 +804,12 @@ router.get('/transactions', async (req, res) => {
   }
   try {
     const { direction, frozen, env, workspaceId, q, limit, offset } = req.query;
-    const data = await fbTxnPersist.list({ direction, frozen, env, workspaceId, q, limit, offset });
-    res.json({ success: true, configured: true, data });
+    const filter = { direction, frozen, env, workspaceId, q };
+    const [data, total] = await Promise.all([
+      fbTxnPersist.list({ ...filter, limit, offset }),
+      fbTxnPersist.count(filter),
+    ]);
+    res.json({ success: true, configured: true, data, total });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -789,6 +844,29 @@ router.get('/vault-addresses', async (req, res) => {
   res.json({ success: true, data: result.items, total: result.total, page: result.page, pageSize: result.pageSize });
 });
 
+// POST /api/fireblocks/vault-addresses/:id/unbind — 清除一条缓存地址的「归属本公司客户」标记
+// （bound_external_user_id 置空），供「从缓存选择绑定客户 Payment」列表的「解绑」按钮使用。
+// POST /api/fireblocks/vault-addresses/:id/unbind — clears a cached address's "owned by company
+// client" flag (sets bound_external_user_id back to null), used by the "解绑" button on the "bind
+// client payment from cache" picker list.
+// 只清除本地缓存的归属标记，不触碰 travel_rule_company_client_vaults 的支付方式绑定记录本身
+// （那是另一张表/另一个删除入口，见 DELETE /api/company-clients/:id/vaults/:vaultId），也不调用
+// Sumsub——这里只是让这条缓存地址在选择器里恢复"未绑定"，可以重新被绑定给别的客户或本客户。
+// Only clears the local cache's ownership flag; does not touch the payment-method binding row in
+// travel_rule_company_client_vaults itself (that's a separate table/separate delete entry point,
+// see DELETE /api/company-clients/:id/vaults/:vaultId), and does not call Sumsub — this purely lets
+// the cached address show as "unbound" again in the picker, free to be bound to another client (or
+// re-bound to the same one).
+router.post('/vault-addresses/:id/unbind', async (req, res) => {
+  try {
+    const result = await vaultAddressService.setOwner(req.params.id, null);
+    if (!result) return res.status(404).json({ success: false, error: '地址不存在或数据库未配置' });
+    res.json({ success: true, data: result });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
 // ── 白名单地址缓存（External/Internal Wallet 地址解析依据，与上方 Vault 地址缓存互补）──────
 // Whitelist address cache (basis for resolving External/Internal Wallet addresses; complements the Vault address cache above)
 
@@ -817,12 +895,17 @@ router.get('/whitelist-addresses', async (req, res) => {
 // ── 入金预检队列（对手方 VASP 主动发起的 Incoming Transfer Request）─────
 // Inbound precheck queue (counterparty-VASP-initiated Incoming Transfer Request)
 
-// GET /api/fireblocks/incoming-requests — 查询预检队列（可选 ?ownershipStatus= & ?trStatus= 过滤）
-// GET /api/fireblocks/incoming-requests — query the precheck queue (optional ?ownershipStatus= & ?trStatus= filters)
+// GET /api/fireblocks/incoming-requests — 查询预检队列（可选 ?ownershipStatus= & ?trStatus= & ?workspaceId= & ?env= & ?q= & ?offset= 过滤）
+// GET /api/fireblocks/incoming-requests — query the precheck queue (optional ?ownershipStatus= & ?trStatus= & ?workspaceId= & ?env= & ?q= & ?offset= filters)
 router.get('/incoming-requests', async (req, res) => {
-  if (!dbClient.isConfigured()) return res.json({ success: true, configured: false, data: [] });
-  const { ownershipStatus, trStatus, limit } = req.query;
-  res.json({ success: true, configured: true, data: await incomingReqPersist.list({ ownershipStatus, trStatus, limit }) });
+  if (!dbClient.isConfigured()) return res.json({ success: true, configured: false, data: [], total: 0 });
+  const { ownershipStatus, trStatus, workspaceId, env, q, limit, offset } = req.query;
+  const filter = { ownershipStatus, trStatus, workspaceId, env, q };
+  const [data, total] = await Promise.all([
+    incomingReqPersist.list({ ...filter, limit, offset }),
+    incomingReqPersist.count(filter),
+  ]);
+  res.json({ success: true, configured: true, data, total });
 });
 
 // POST /api/fireblocks/incoming-requests/:kytTxnId/ownership — 人工确认/拒绝钱包归属权

@@ -149,15 +149,27 @@ async function submitDirect(params) {
  * 数据库未配置或查询失败时返回空数组（前端优雅降级）。
  * Returns an empty array if the database is not configured or the query fails (frontend degrades gracefully).
  */
-async function listSubmissions({ scenario, env, limit = 50 } = {}) {
-  if (!dbClient.isConfigured()) return [];
-
+/** 组装 listSubmissions()/countSubmissions() 共用的 WHERE 条件 */
+/** Builds the WHERE conditions shared by listSubmissions()/countSubmissions() */
+function buildSubmissionFilter({ scenario, env, direction, applicantExternalUserId, success }) {
   const conditions = [];
   const params = [];
-  if (scenario) { params.push(scenario); conditions.push(`scenario = $${params.length}`); }
-  if (env)      { params.push(env);      conditions.push(`env = $${params.length}`); }
-  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  params.push(limit);
+  const push = (val) => { params.push(val); return `$${params.length}`; };
+  if (scenario)                conditions.push(`scenario = ${push(scenario)}`);
+  if (env)                     conditions.push(`env = ${push(env)}`);
+  if (direction)                conditions.push(`direction = ${push(direction)}`);
+  if (applicantExternalUserId) conditions.push(`applicant_external_user_id ILIKE ${push(`%${applicantExternalUserId}%`)}`);
+  if (success !== undefined && success !== '') conditions.push(`success = ${push(success === true || success === 'true')}`);
+  return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params };
+}
+
+async function listSubmissions({ scenario, env, direction, applicantExternalUserId, success, limit = 50, offset = 0 } = {}) {
+  if (!dbClient.isConfigured()) return [];
+
+  const { where, params } = buildSubmissionFilter({ scenario, env, direction, applicantExternalUserId, success });
+  const safeLimit  = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
+  params.push(safeLimit, safeOffset);
 
   try {
     const result = await dbClient.query(
@@ -167,13 +179,27 @@ async function listSubmissions({ scenario, env, limit = 50 } = {}) {
               request_body, success, created_at
        FROM travel_rule_direct_submissions ${where}
        ORDER BY created_at DESC
-       LIMIT $${params.length}`,
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
     return result.rows;
   } catch (e) {
     console.warn('[Direct Submission] 查询历史失败:', e.message);
     return [];
+  }
+}
+
+/** 统计符合同一组筛选条件的总行数，供前端分页展示「共 N 页」 */
+/** Counts rows matching the same filter set, for the frontend's "N pages total" pagination display */
+async function countSubmissions({ scenario, env, direction, applicantExternalUserId, success } = {}) {
+  if (!dbClient.isConfigured()) return 0;
+  const { where, params } = buildSubmissionFilter({ scenario, env, direction, applicantExternalUserId, success });
+  try {
+    const result = await dbClient.query(`SELECT COUNT(*) FROM travel_rule_direct_submissions ${where}`, params);
+    return parseInt(result.rows[0].count, 10);
+  } catch (e) {
+    console.warn('[Direct Submission] 统计总数失败:', e.message);
+    return 0;
   }
 }
 
@@ -220,4 +246,4 @@ async function resolveKytTxnId(txnId, env) {
   }
 }
 
-module.exports = { submitDirect, listSubmissions, resolveKytTxnId };
+module.exports = { submitDirect, listSubmissions, countSubmissions, resolveKytTxnId };

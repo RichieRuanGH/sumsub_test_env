@@ -75,13 +75,52 @@ function addEv(tlId, text, color='b') {
 }
 
 // ── Tabs ─────────────────────────────────────────────
+// 二级导航（配置/手动补单/交易查询）默认收起，点击父级 .nav-toggle 才展开子菜单
+// （toggleNavGroup）；选中子菜单项后除了切换面板，还要同步高亮父级 toggle 并收起下拉。
+// Sub-nav groups (Config / Manual submission / Transaction query) start collapsed and only
+// expand when their parent .nav-toggle is clicked (toggleNavGroup); picking a child item also
+// highlights its parent toggle and collapses the dropdown again.
 function tab(name, btn) {
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('on'));
   document.querySelectorAll('nav button').forEach(b => b.classList.remove('on'));
   g('p-' + name).classList.add('on');
   btn.classList.add('on');
+  const group = btn.closest('.nav-group');
+  if (group) {
+    group.querySelector('.nav-toggle').classList.add('on');
+    document.querySelectorAll('nav .nav-group.open').forEach(gr => gr.classList.remove('open'));
+  }
+  updateNavBreadcrumb(btn, group);
   localStorage.setItem('tr_activeTab', name);
 }
+
+// 页面栏下方的面包屑：有父级下拉菜单的页面显示「父级 › 当前页」，独立顶级按钮（如 Webhook）只显示自己
+// The breadcrumb below the nav bar: pages under a dropdown group show "parent › current page";
+// standalone top-level buttons (e.g. Webhook) show just themselves
+function updateNavBreadcrumb(btn, group) {
+  const el = g('nav-breadcrumb');
+  if (!el) return;
+  const leafText = btn.textContent.trim();
+  if (group) {
+    const groupText = group.querySelector('.nav-toggle').textContent.replace('▾', '').trim();
+    el.innerHTML = `${groupText}<span class="bc-sep">›</span><span class="bc-leaf">${leafText}</span>`;
+  } else {
+    el.innerHTML = `<span class="bc-leaf">${leafText}</span>`;
+  }
+}
+
+function toggleNavGroup(toggleBtn) {
+  const group = toggleBtn.closest('.nav-group');
+  const wasOpen = group.classList.contains('open');
+  document.querySelectorAll('nav .nav-group.open').forEach(gr => gr.classList.remove('open'));
+  if (!wasOpen) group.classList.add('open');
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.nav-group')) {
+    document.querySelectorAll('nav .nav-group.open').forEach(gr => gr.classList.remove('open'));
+  }
+});
 
 // 页面刷新后恢复上次所在的 Tab（localStorage）。邮件深链（?direction=in&token=...）代表用户
 // 是从外部链接点进来的，此时深链的目标 Tab 优先于"上次停留位置"——readUrlParams() 已经处理过
@@ -95,10 +134,7 @@ function restoreActiveTab() {
   if (sp.get('direction') || sp.get('token')) return;
   const saved = localStorage.getItem('tr_activeTab');
   if (!saved) return;
-  const tabNames = ['out', 'in', 'query', 'hook', 'fbhook', 'company', 'directory'];
-  const idx = tabNames.indexOf(saved);
-  if (idx === -1) return;
-  const btn = document.querySelectorAll('nav button')[idx];
+  const btn = document.querySelector(`nav button[data-tab="${saved}"]`);
   if (btn) tab(saved, btn);
 }
 
@@ -282,6 +318,7 @@ function resetCredentialForm() {
   g('cred-webhooksecret').value = '';
   g('cred-webhooksecret').placeholder = '选填，Sumsub Dashboard 里该 App 配置的 webhook secret';
   g('cred-isdefault').checked = false;
+  g('cred-test-res').innerHTML = '';
   g('cred-form-title').textContent = '➕ 新增凭证';
 }
 
@@ -387,6 +424,32 @@ async function submitCredentialForm() {
   await renderCredentialSettingsList();
   await loadCredentials();
   await loadFbWorkspaceList();
+}
+
+/** 测试凭证表单里当前填写的 appToken/secretKey 是否能通过 Sumsub 鉴权，不要求先保存 */
+/** Tests whether the appToken/secretKey currently typed into the credential form can authenticate against Sumsub, without requiring it to be saved first */
+async function testCredentialConnectivity() {
+  const appToken  = v('cred-apptoken');
+  const secretKey = v('cred-secretkey');
+  const apiUrl    = v('cred-apiurl');
+  const resEl = g('cred-test-res');
+  if (!appToken || !secretKey) {
+    resEl.innerHTML = '<span style="font-size:12px;color:#991b1b">请先填写 App Token 和 Secret Key</span>';
+    return;
+  }
+  resEl.innerHTML = '<span style="font-size:12px;color:#9ca3af">测试中...</span>';
+  try {
+    const d = await api('/api/tr/credentials/test-connectivity', 'POST', { appToken, secretKey, apiUrl: apiUrl || undefined });
+    if (!d.success) { resEl.innerHTML = `<span style="font-size:12px;color:#991b1b">❌ ${d.error || '测试失败'}</span>`; return; }
+    if (d.data.ok) {
+      resEl.innerHTML = '<span style="font-size:12px;color:#059669">✅ 连接正常，凭证有效</span>';
+    } else {
+      const detail = typeof d.data.error === 'string' ? d.data.error : JSON.stringify(d.data.error);
+      resEl.innerHTML = `<span style="font-size:12px;color:#991b1b">❌ 鉴权失败${d.data.status ? ` (${d.data.status})` : ''}：${detail}</span>`;
+    }
+  } catch (e) {
+    resEl.innerHTML = `<span style="font-size:12px;color:#991b1b">❌ ${e.message}</span>`;
+  }
 }
 
 async function loadMeta() {
@@ -1322,6 +1385,12 @@ async function loadFbWorkspaceList() {
     // The "import existing client" Workspace picker, same semantics as cc-ws above (also needs to
     // match the real workspaceId in webhook payloads, excludes the synthetic "(default)" entry)
     fillWorkspaceSelect('ci-ws', d.data || [], '— 请选择（先在「Fireblocks Webhook」页添加 Workspace）—');
+    // 「TR记录」页三个 Workspace 筛选下拉（用于查询过滤，用"全部"而非"(default)"作为空值占位）
+    // The "TR Records" page's three Workspace filter dropdowns (used for query filtering, "全部"
+    // rather than "(default)" as the empty-value placeholder)
+    fillWorkspaceSelect('trr-fb-workspace', d.data || [], '全部');
+    fillWorkspaceSelect('trr-ae-workspace', d.data || [], '全部');
+    fillWorkspaceSelect('trr-ic-workspace', d.data || [], '全部');
   } catch {}
 }
 
@@ -1374,14 +1443,47 @@ function renderFbWorkspaceList(list) {
               </select>
             </td>
             <td style="padding:6px 4px;white-space:nowrap">
+              <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="testFbWorkspaceConnectivity('${w.id}', this)">🧪 测试连接</button>
               ${w.isDefault ? '' : `
                 <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="renameFbWorkspace('${w.id}', '${(w.label || '').replace(/'/g, "\\'")}')">✏️ 改备注</button>
                 <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="deleteFbWorkspace('${w.id}')">🗑️ 删除</button>
               `}
+              <div style="margin-top:4px" id="fb-ws-testres-${cssId(w.id)}"></div>
             </td>
           </tr>`).join('')}
       </tbody>
     </table>`;
+}
+
+/** workspace id 里的 '(' ')' 不是合法 CSS id 字符，转成安全的 DOM id 后缀 */
+/** A workspace id's '(' ')' characters aren't valid in a CSS id — sanitized into a safe DOM id suffix */
+function cssId(str) {
+  return String(str).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+/** 测试某 workspace 已保存的 API Key + 私钥是否有效，结果直接显示在该行下方 */
+/** Tests whether a workspace's saved API Key + private key are valid; the result renders directly below that row */
+async function testFbWorkspaceConnectivity(workspaceId, btn) {
+  const resEl = g(`fb-ws-testres-${cssId(workspaceId)}`);
+  if (btn) btn.disabled = true;
+  if (resEl) resEl.innerHTML = '<span style="font-size:11px;color:#9ca3af">测试中...</span>';
+  try {
+    const d = await api(`/api/fireblocks/workspaces/${encodeURIComponent(workspaceId)}/test-connectivity`, 'POST');
+    if (!d.success) {
+      if (resEl) resEl.innerHTML = `<span style="font-size:11px;color:#991b1b">❌ ${d.error || '测试失败'}</span>`;
+      return;
+    }
+    if (d.data.ok) {
+      if (resEl) resEl.innerHTML = `<span style="font-size:11px;color:#059669">✅ 连接正常（Vault 账户可访问）</span>`;
+    } else {
+      const detail = typeof d.data.error === 'string' ? d.data.error : JSON.stringify(d.data.error);
+      if (resEl) resEl.innerHTML = `<span style="font-size:11px;color:#991b1b">❌ 鉴权失败${d.data.status ? ` (${d.data.status})` : ''}：${detail}</span>`;
+    }
+  } catch (e) {
+    if (resEl) resEl.innerHTML = `<span style="font-size:11px;color:#991b1b">❌ ${e.message}</span>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 // 默认/单 workspace 凭证（w.isDefault）不在这套动态多 workspace 机制里，不提供改备注/删除入口
@@ -1931,12 +2033,12 @@ function loadFbEventToForm(idx, dir) {
   const ti = ev.txnInfo || {};
 
   if (dir === 'in') {
-    tab('in', document.querySelectorAll('nav button')[1]);
+    tab('in', document.querySelector('nav button[data-tab="in"]'));
     if (ti.txnId)  g('i-btid').value = ti.txnId;
     if (ti.userId) g('i-uid').value  = ti.userId;
     addEv('i-tl', `📋 已从 FB 事件加载（入金），请填写 beneficiaryTxnId 后获取 Token`, 'b');
   } else {
-    tab('out', document.querySelector('nav button'));
+    tab('out', document.querySelector('nav button[data-tab="out"]'));
     const map = { 'o-uid': ti.userId, 'o-from': ti.fromWallet, 'o-to': ti.toWallet, 'o-amt': ti.amount, 'o-cur': ti.currencyCode, 'o-txnid': ti.txnId, 'o-email': ti.userEmail, 'o-name': ti.userName };
     for (const [id, val] of Object.entries(map)) { if (val != null) g(id).value = val; }
     addEv('o-tl', `📋 已从 FB 事件加载 (txnId: ${ti.txnId || '?'})，可修改邮箱后获取 Token`, 'b');
@@ -2099,7 +2201,7 @@ function readUrlParams() {
   const tok = sp.get('token');
 
   if (dir === 'in') {
-    tab('in', document.querySelectorAll('nav button')[1]);
+    tab('in', document.querySelector('nav button[data-tab="in"]'));
     if (tok) {
       tokens.in = tok;
       g('btn-in').disabled = false;
@@ -2246,6 +2348,7 @@ async function loadCompanyClients() {
     fillCompanyClientSelect('ds-sender-select', _companyClients, '— 请选择 —');
     fillCompanyClientSelect('o-sender-client-select', _companyClients, '— 手动输入 —');
     fillCompanyClientSelect('ic-benef-select', _companyClients, '— 手动输入 —');
+    fillCompanyClientSelect('trr-ae-client', _companyClients, '全部');
   } catch {}
 }
 
@@ -2781,7 +2884,10 @@ function renderVaultCachePicker() {
             ${ellipsisCell(a.network || '-')}
             ${ellipsisCell(a.vault_account_name || a.vault_account_id || '-')}
             ${a.bound_external_user_id
-              ? ellipsisCell(`⚠️ 已绑定 ${a.bound_external_user_id}`, 'color:#f59e0b')
+              ? `<td style="padding:6px 4px">
+                   <div style="font-size:11px;color:#f59e0b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${a.bound_external_user_id}">⚠️ 已绑定：${companyClientLabelByExternalId(a.bound_external_user_id)}</div>
+                   <button type="button" class="btn g" style="font-size:10px;padding:2px 8px;margin-top:3px" onclick="unbindVaultCacheAddress(${a.id})">🔓 解绑</button>
+                 </td>`
               : '<td style="padding:6px 4px"></td>'}
           </tr>`).join('')}
       </tbody>
@@ -2791,6 +2897,27 @@ function renderVaultCachePicker() {
 
 function toggleAllVaultCachePicker(checked) {
   document.querySelectorAll('#cv-cache-picker .cv-cache-cb').forEach(cb => { cb.checked = checked; });
+}
+
+// 只清除 fireblocks_vault_addresses.bound_external_user_id 这个缓存归属标记，不删除
+// travel_rule_company_client_vaults 里已生效的 Payment Method 绑定记录（那条记录有独立的删除入口，
+// 见下方"已绑定的 Payment"列表的删除按钮），也不调用 Sumsub。解绑成功后直接在本地已加载的
+// _vaultCachePickerList 上更新该条并重新渲染，不重新拉取整个列表，避免打断用户当前的筛选状态。
+// Only clears the fireblocks_vault_addresses.bound_external_user_id cache-ownership flag — does not
+// delete the already-effective Payment Method binding row in travel_rule_company_client_vaults
+// (that row has its own separate delete entry point, see the delete button on the "bound payments"
+// list below), and does not call Sumsub. On success, patches the already-loaded
+// _vaultCachePickerList in place and re-renders, instead of refetching the whole list, so the
+// user's current filter selections aren't disturbed.
+async function unbindVaultCacheAddress(addressId) {
+  if (!confirm('确认解绑这条缓存地址的归属标记？\n\n解绑后该地址会在此列表恢复"未绑定"，可重新绑定给任意客户；不会删除该客户已生效的 Payment Method 绑定记录本身——如需删除那条记录，请在下方"已绑定的 Payment"列表里操作。')) return;
+  try {
+    const d = await api(`/api/fireblocks/vault-addresses/${addressId}/unbind`, 'POST');
+    if (!d.success) { alert('解绑失败: ' + JSON.stringify(d.error)); return; }
+    const item = _vaultCachePickerList.find(a => String(a.id) === String(addressId));
+    if (item) item.bound_external_user_id = null;
+    renderVaultCachePicker();
+  } catch (e) { alert('解绑失败: ' + e.message); }
 }
 
 async function bindSelectedVaultCacheAddresses() {
@@ -2841,6 +2968,22 @@ function companyClientLabel(companyClientId) {
   const client = _companyClients.find(c => c.id === companyClientId);
   const name = client?.company_info?.companyName;
   return name ? `${name} <span style="color:#9ca3af;font-size:11px">#${companyClientId}</span>` : `#${companyClientId}`;
+}
+
+// 按 externalUserId（而非上面的数字 id）从 _companyClients 里解析出公司名，供 Vault 地址缓存
+// 「已绑定」标记展示——fireblocks_vault_addresses.bound_external_user_id 存的是 externalUserId，
+// 不是 company_client 的数字 id，所以不能直接复用 companyClientLabel()。查不到（客户已删除，或
+// 绑定来自缓存选择绑定流程之外的其它途径）则退回显示裸 externalUserId，不阻断渲染。
+// Resolves a company name from _companyClients by externalUserId (not the numeric id above), for
+// the Vault address cache's "bound" indicator — fireblocks_vault_addresses.bound_external_user_id
+// stores the externalUserId, not the company_client's numeric id, so companyClientLabel() can't be
+// reused directly. Falls back to the bare externalUserId when not found (client deleted, or the
+// binding came from somewhere other than the "bind from cache" flow) rather than blocking rendering.
+function companyClientLabelByExternalId(externalUserId) {
+  if (!externalUserId) return '-';
+  const client = _companyClients.find(c => c.external_user_id === externalUserId);
+  const name = client?.company_info?.companyName;
+  return name ? `${name} <span style="color:#9ca3af;font-size:10px">(${externalUserId})</span>` : externalUserId;
 }
 
 function renderCompanyAutomationEvents(rows) {
@@ -3471,6 +3614,258 @@ function onSelectInboundCheckBeneficiaryWallet() {
   if (opt.dataset.network) g('ic-c-chain').value = opt.dataset.network;
 }
 
+// ── TR记录（本项目处理/提交过的全部 Travel Rule 记录，4 张来源表分别查询/分页，不合并）──
+// TR Records (every Travel Rule record this project has processed/submitted, queried/paginated
+// separately per source table, never merged)
+//
+// 后台没有一张统一的总表，4 个查询各自独立：Fireblocks 交易记录（travel_rule_fireblocks_transactions，
+// 走既有 GET /api/fireblocks/transactions）、直接提交记录（travel_rule_direct_submissions，走既有
+// GET /api/tr/direct-submit/history）、本公司客户自动化事件（travel_rule_automation_events，走既有
+// GET /api/company-clients/automation-events）、入金预检记录（travel_rule_incoming_requests，走既有
+// GET /api/fireblocks/incoming-requests）。4 个接口原本只供各自页面的卡片使用，本次都加了 total
+// 字段（向后兼容，不影响原有调用方）供这里翻页；每页固定 15 条。
+//
+// There is no single unified table on the backend, so the four queries are independent: Fireblocks
+// transaction records (travel_rule_fireblocks_transactions, via the existing GET
+// /api/fireblocks/transactions), direct-submission records (travel_rule_direct_submissions, via the
+// existing GET /api/tr/direct-submit/history), company-client automation events
+// (travel_rule_automation_events, via the existing GET /api/company-clients/automation-events), and
+// inbound precheck records (travel_rule_incoming_requests, via the existing GET
+// /api/fireblocks/incoming-requests). All four endpoints previously only served their own page's
+// card; this change added a `total` field to each (backward compatible, existing callers unaffected)
+// for pagination here. Fixed at 15 rows per page.
+const TRR_PAGE_SIZE = 15;
+let _trrFbPage = 1, _trrDsPage = 1, _trrAePage = 1, _trrIcPage = 1;
+
+function trrPager(idPrefix, total, page, loaderFnName) {
+  const totalPages = Math.max(Math.ceil(total / TRR_PAGE_SIZE), 1);
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
+      <span style="color:#9ca3af;font-size:11px">共 ${total} 条，第 ${page}/${totalPages} 页</span>
+      <div style="display:flex;gap:6px">
+        <button type="button" class="btn g" style="font-size:11px;padding:3px 10px" ${page <= 1 ? 'disabled' : ''} onclick="${loaderFnName}(${page - 1})">‹ 上一页</button>
+        <button type="button" class="btn g" style="font-size:11px;padding:3px 10px" ${page >= totalPages ? 'disabled' : ''} onclick="${loaderFnName}(${page + 1})">下一页 ›</button>
+      </div>
+    </div>`;
+}
+
+// ── 来源1：Fireblocks 交易记录 ──
+async function loadTrrFb(page) {
+  if (page) _trrFbPage = page;
+  const params = new URLSearchParams();
+  const direction = v('trr-fb-direction'), frozen = v('trr-fb-frozen'), workspaceId = v('trr-fb-workspace'),
+        env = v('trr-fb-env'), q = v('trr-fb-q');
+  if (direction)   params.set('direction', direction);
+  if (frozen)      params.set('frozen', frozen);
+  if (workspaceId) params.set('workspaceId', workspaceId);
+  if (env)         params.set('env', env);
+  if (q)           params.set('q', q);
+  params.set('limit', TRR_PAGE_SIZE);
+  params.set('offset', (_trrFbPage - 1) * TRR_PAGE_SIZE);
+
+  g('trr-fb-list').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">查询中...</div>';
+  try {
+    const d = await api(`/api/fireblocks/transactions?${params.toString()}`);
+    if (!d.success) { g('trr-fb-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${d.error || '未知错误'}</div>`; return; }
+    if (d.configured === false) { g('trr-fb-list').innerHTML = '<div style="color:#92400e;background:#fef3c7;border-radius:8px;font-size:13px;padding:12px;text-align:center">⚠️ 数据库未配置（DATABASE_URL）</div>'; return; }
+    renderTrrFb(d.data || [], d.total || 0);
+  } catch (e) { g('trr-fb-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">${e.message}</div>`; }
+}
+
+function renderTrrFb(list, total) {
+  const el = g('trr-fb-list');
+  if (!list.length) { el.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">${total ? '该页无数据' : '无匹配记录'}</div>`; return; }
+  el.innerHTML = `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px">
+      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
+        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">txnId</th><th style="padding:6px 4px">Workspace</th>
+        <th style="padding:6px 4px">方向/动作</th><th style="padding:6px 4px">金额</th><th style="padding:6px 4px">钱包 from→to</th>
+        <th style="padding:6px 4px">客户</th><th style="padding:6px 4px">TR 状态</th><th style="padding:6px 4px">冻结</th><th style="padding:6px 4px">Env</th>
+      </tr></thead>
+      <tbody>
+        ${list.map(r => `
+          <tr style="border-bottom:1px solid #f3f4f6">
+            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af;white-space:nowrap')}
+            ${wrapCell(r.txn_id || '-')}
+            ${wrapCell(fbWorkspaceLabel(r.workspace_id))}
+            ${wrapCell(`${r.direction === 'in' ? '🔽入金' : '🔼出金'} / ${r.action || '-'}`)}
+            ${wrapCell(`${r.amount ?? '-'} ${r.currency_code || ''}`)}
+            ${wrapCell(`${r.from_wallet || '-'} → ${r.to_wallet || '-'}`)}
+            ${wrapCell(r.user_email || r.user_id || r.applicant_id || '-')}
+            ${wrapCell(r.tr_status || '-')}
+            ${wrapCell(r.frozen ? '🔒 已冻结' : '-', r.frozen ? 'color:#991b1b' : '')}
+            ${wrapCell(r.env || '-')}
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+    ${trrPager('trr-fb', total, _trrFbPage, 'loadTrrFb')}`;
+}
+
+// ── 来源2：直接提交记录 ──
+async function loadTrrDs(page) {
+  if (page) _trrDsPage = page;
+  const params = new URLSearchParams();
+  const scenario = v('trr-ds-scenario'), direction = v('trr-ds-direction'), env = v('trr-ds-env'),
+        applicantExternalUserId = v('trr-ds-client'), success = v('trr-ds-success');
+  if (scenario)                 params.set('scenario', scenario);
+  if (direction)                params.set('direction', direction);
+  if (env)                      params.set('env', env);
+  if (applicantExternalUserId)  params.set('applicantExternalUserId', applicantExternalUserId);
+  if (success)                  params.set('success', success);
+  params.set('limit', TRR_PAGE_SIZE);
+  params.set('offset', (_trrDsPage - 1) * TRR_PAGE_SIZE);
+
+  g('trr-ds-list').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">查询中...</div>';
+  try {
+    const d = await api(`/api/tr/direct-submit/history?${params.toString()}`);
+    if (!d.success) { g('trr-ds-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${JSON.stringify(d.error) || '未知错误'}</div>`; return; }
+    renderTrrDs(d.data?.items || [], d.data?.total || 0);
+  } catch (e) { g('trr-ds-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">${e.message}</div>`; }
+}
+
+function renderTrrDs(list, total) {
+  const el = g('trr-ds-list');
+  if (!list.length) { el.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">${total ? '该页无数据' : '无匹配记录'}</div>`; return; }
+  el.innerHTML = `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px">
+      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
+        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">txnId</th><th style="padding:6px 4px">场景</th>
+        <th style="padding:6px 4px">方向</th><th style="padding:6px 4px">发送方（客户）</th><th style="padding:6px 4px">受益人</th>
+        <th style="padding:6px 4px">金额</th><th style="padding:6px 4px">Env</th><th style="padding:6px 4px">结果</th>
+      </tr></thead>
+      <tbody>
+        ${list.map(r => `
+          <tr style="border-bottom:1px solid #f3f4f6">
+            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af;white-space:nowrap')}
+            ${wrapCell(r.txn_id || '-')}
+            ${wrapCell(r.scenario || '-')}
+            ${wrapCell(r.direction === 'in' ? '🔽入金' : '🔼出金')}
+            ${wrapCell(r.applicant_external_user_id || dashPartyLabelFallback(r.applicant_type, r.applicant_info) || '-')}
+            ${wrapCell(dashPartyLabelFallback(r.counterparty_type, r.counterparty_info) || '-')}
+            ${wrapCell(`${r.amount ?? '-'} ${r.currency_code || ''}`)}
+            ${wrapCell(r.env || '-')}
+            ${wrapCell(r.success ? '✅ 成功' : '❌ 失败', r.success ? 'color:#059669' : 'color:#991b1b')}
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+    ${trrPager('trr-ds', total, _trrDsPage, 'loadTrrDs')}`;
+}
+
+/** 按 individual/company 类型从 applicant_info/counterparty_info JSON 里取展示用姓名，取不到就返回 null */
+/** Resolves a display name from applicant_info/counterparty_info JSON by individual/company type; returns null when unavailable */
+function dashPartyLabelFallback(type, info) {
+  if (!info) return null;
+  if (type === 'company') return info.fullName || info.fullNameEn || null;
+  return [info.firstName, info.lastName].filter(Boolean).join(' ') || null;
+}
+
+// ── 来源3：本公司客户出金自动化事件 ──
+async function loadTrrAe(page) {
+  if (page) _trrAePage = page;
+  const params = new URLSearchParams();
+  const matchStatus = v('trr-ae-matchstatus'), trOutcome = v('trr-ae-troutcome'),
+        companyClientId = v('trr-ae-client'), workspaceId = v('trr-ae-workspace');
+  if (matchStatus)     params.set('matchStatus', matchStatus);
+  if (trOutcome)        params.set('trOutcome', trOutcome);
+  if (companyClientId) params.set('companyClientId', companyClientId);
+  if (workspaceId)      params.set('workspaceId', workspaceId);
+  params.set('limit', TRR_PAGE_SIZE);
+  params.set('offset', (_trrAePage - 1) * TRR_PAGE_SIZE);
+
+  g('trr-ae-list').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">查询中...</div>';
+  try {
+    const d = await api(`/api/company-clients/automation-events?${params.toString()}`);
+    if (!d.success) { g('trr-ae-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${JSON.stringify(d.error) || '未知错误'}</div>`; return; }
+    renderTrrAe(d.data || [], d.total || 0);
+  } catch (e) { g('trr-ae-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">${e.message}</div>`; }
+}
+
+function renderTrrAe(list, total) {
+  const el = g('trr-ae-list');
+  if (!list.length) { el.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">${total ? '该页无数据' : '无匹配记录'}</div>`; return; }
+  el.innerHTML = `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:950px">
+      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
+        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">客户</th><th style="padding:6px 4px">Workspace</th>
+        <th style="padding:6px 4px">fbTxnId</th><th style="padding:6px 4px">钱包 from→to</th><th style="padding:6px 4px">金额</th>
+        <th style="padding:6px 4px">匹配状态</th><th style="padding:6px 4px">TR 结果</th><th style="padding:6px 4px">通知邮件</th>
+      </tr></thead>
+      <tbody>
+        ${list.map(r => `
+          <tr style="border-bottom:1px solid #f3f4f6">
+            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af;white-space:nowrap')}
+            ${wrapCell(r.company_client_name ? `${r.company_client_name} <span style="color:#9ca3af">#${r.company_client_id}</span>` : (r.company_client_id ? `#${r.company_client_id}` : '-'))}
+            ${wrapCell(fbWorkspaceLabel(r.workspace_id))}
+            ${wrapCell(r.fb_txn_id || '-')}
+            ${wrapCell(`${r.from_wallet || '-'} → ${r.to_wallet || '-'}`)}
+            ${wrapCell(`${r.amount ?? '-'} ${r.currency_code || ''}`)}
+            ${wrapCell(r.match_status || '-')}
+            ${wrapCell(r.tr_outcome || '-', r.tr_outcome === 'approved' ? 'color:#059669' : r.tr_outcome === 'rejected' ? 'color:#991b1b' : '')}
+            ${wrapCell(r.email_sent ? `✅ ${r.email_to || ''}` : '-')}
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+    ${trrPager('trr-ae', total, _trrAePage, 'loadTrrAe')}`;
+}
+
+// ── 来源4：入金预检记录 ──
+async function loadTrrIc(page) {
+  if (page) _trrIcPage = page;
+  const params = new URLSearchParams();
+  const ownershipStatus = v('trr-ic-ownership'), trStatus = v('trr-ic-trstatus'),
+        workspaceId = v('trr-ic-workspace'), env = v('trr-ic-env'), q = v('trr-ic-q');
+  if (ownershipStatus) params.set('ownershipStatus', ownershipStatus);
+  if (trStatus)         params.set('trStatus', trStatus);
+  if (workspaceId)      params.set('workspaceId', workspaceId);
+  if (env)              params.set('env', env);
+  if (q)                params.set('q', q);
+  params.set('limit', TRR_PAGE_SIZE);
+  params.set('offset', (_trrIcPage - 1) * TRR_PAGE_SIZE);
+
+  g('trr-ic-list').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">查询中...</div>';
+  try {
+    const d = await api(`/api/fireblocks/incoming-requests?${params.toString()}`);
+    if (!d.success) { g('trr-ic-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${d.error || '未知错误'}</div>`; return; }
+    if (d.configured === false) { g('trr-ic-list').innerHTML = '<div style="color:#92400e;background:#fef3c7;border-radius:8px;font-size:13px;padding:12px;text-align:center">⚠️ 数据库未配置（DATABASE_URL）</div>'; return; }
+    renderTrrIc(d.data || [], d.total || 0);
+  } catch (e) { g('trr-ic-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">${e.message}</div>`; }
+}
+
+function renderTrrIc(list, total) {
+  const el = g('trr-ic-list');
+  if (!list.length) { el.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">${total ? '该页无数据' : '无匹配记录'}</div>`; return; }
+  el.innerHTML = `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px">
+      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
+        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">kytTxnId</th><th style="padding:6px 4px">Workspace</th>
+        <th style="padding:6px 4px">钱包 发送方→我方</th><th style="padding:6px 4px">客户 applicantId</th>
+        <th style="padding:6px 4px">归属权状态</th><th style="padding:6px 4px">TR 状态</th><th style="padding:6px 4px">Env</th>
+      </tr></thead>
+      <tbody>
+        ${list.map(r => `
+          <tr style="border-bottom:1px solid #f3f4f6">
+            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af;white-space:nowrap')}
+            ${wrapCell(r.kyt_txn_id || '-')}
+            ${wrapCell(fbWorkspaceLabel(r.workspace_id))}
+            ${wrapCell(`${r.origin_wallet || '-'} → ${r.destination_wallet || '-'}`)}
+            ${wrapCell(r.applicant_id || '-')}
+            ${wrapCell(r.ownership_status || '-', r.ownership_status === 'pending_manual' ? 'color:#92400e' : '')}
+            ${wrapCell(r.tr_status || '-')}
+            ${wrapCell(r.env || '-')}
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+    ${trrPager('trr-ic', total, _trrIcPage, 'loadTrrIc')}`;
+}
+
 // ── 启动 ─────────────────────────────────────────────
 // Startup
 window.onload = async () => {
@@ -3478,6 +3873,15 @@ window.onload = async () => {
   restoreCredentialSelection();
   readUrlParams();
   restoreActiveTab();
+  // 首次访问（无 localStorage 记录、URL 也不带深链参数）时 readUrlParams()/restoreActiveTab() 都不会
+  // 调用 tab()，默认激活的出金页是 HTML 里静态写死的 class="on"——面包屑这时还是空的，这里补一次初始化
+  // On a first-ever visit (no localStorage record, no deep-link URL params), neither
+  // readUrlParams() nor restoreActiveTab() calls tab() — the default active Outbound page is just a
+  // static class="on" in the HTML, so the breadcrumb would still be empty; this backfills it once
+  if (!g('nav-breadcrumb').innerHTML) {
+    const activeBtn = document.querySelector('nav button.on');
+    if (activeBtn) updateNavBreadcrumb(activeBtn, activeBtn.closest('.nav-group'));
+  }
   health();
   setWebhookUrl();
   // 必须等 workspace 列表先加载完（填充 _fbWorkspaces）再加载下面这几个会把 workspace_id

@@ -105,9 +105,9 @@ async function updateFreezeState(txnId, updates = {}) {
  * 查询历史交易记录，供前端「交易记录查询」面板使用。
  * 数据库未配置或查询失败时返回空数组（前端据此展示"未配置数据库"提示，见路由层）。
  */
-async function list({ direction, frozen, env, workspaceId, q, limit = 50, offset = 0 } = {}) {
-  if (!dbClient.isConfigured()) return [];
-
+/** 组装 list()/count() 共用的 WHERE 条件，避免两处筛选逻辑走偏 */
+/** Builds the WHERE conditions shared by list()/count(), so the two never drift out of sync */
+function buildTxnFilter({ direction, frozen, env, workspaceId, q }) {
   const conditions = [];
   const params = [];
   const push = (val) => { params.push(val); return `$${params.length}`; };
@@ -117,10 +117,19 @@ async function list({ direction, frozen, env, workspaceId, q, limit = 50, offset
   if (env) conditions.push(`env = ${push(env)}`);
   if (workspaceId) conditions.push(`workspace_id = ${push(workspaceId)}`);
   if (q) {
+    // 覆盖 txnId / 双方钱包地址 / 客户邮箱 / userId / Sumsub applicantId，方便按「客户」模糊搜索
+    // Covers txnId / both wallet addresses / customer email / userId / Sumsub applicantId, so it
+    // doubles as a fuzzy "customer" search
     const p = push(`%${q}%`);
-    conditions.push(`(txn_id ILIKE ${p} OR from_wallet ILIKE ${p} OR to_wallet ILIKE ${p} OR user_email ILIKE ${p})`);
+    conditions.push(`(txn_id ILIKE ${p} OR from_wallet ILIKE ${p} OR to_wallet ILIKE ${p} OR user_email ILIKE ${p} OR user_id ILIKE ${p} OR applicant_id ILIKE ${p})`);
   }
-  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params, push };
+}
+
+async function list({ direction, frozen, env, workspaceId, q, limit = 50, offset = 0 } = {}) {
+  if (!dbClient.isConfigured()) return [];
+
+  const { where, params, push } = buildTxnFilter({ direction, frozen, env, workspaceId, q });
   const safeLimit  = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
   const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
@@ -140,6 +149,22 @@ async function list({ direction, frozen, env, workspaceId, q, limit = 50, offset
   } catch (e) {
     console.warn('[FB Txn Persist] 查询列表失败:', e.message);
     return [];
+  }
+}
+
+/** 统计符合同一组筛选条件的总行数，供前端分页展示「共 N 页」 */
+/** Counts rows matching the same filter set, for the frontend's "N pages total" pagination display */
+async function count({ direction, frozen, env, workspaceId, q } = {}) {
+  if (!dbClient.isConfigured()) return 0;
+  const { where, params } = buildTxnFilter({ direction, frozen, env, workspaceId, q });
+  try {
+    const result = await dbClient.query(
+      `SELECT COUNT(*) FROM travel_rule_fireblocks_transactions ${where}`, params
+    );
+    return parseInt(result.rows[0].count, 10);
+  } catch (e) {
+    console.warn('[FB Txn Persist] 统计总数失败:', e.message);
+    return 0;
   }
 }
 
@@ -170,4 +195,4 @@ async function findByTrTxnId(trTxnId) {
   }
 }
 
-module.exports = { upsert, updateFreezeState, list, findByTrTxnId };
+module.exports = { upsert, updateFreezeState, list, count, findByTrTxnId };

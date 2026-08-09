@@ -478,20 +478,20 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     // 提交时如果还没有真实链上哈希（没提交 info.paymentTxnId 字段），登记一条待补全条目，等
     // transaction.status.updated(COMPLETED) 带来真实哈希后由 tr-hash-sync-service.js 通过
     // updateTravelRuleHash() 补进 Sumsub 记录——这套机制原本只用于出金分支1/2，现在入金也复用，
-    // 不需要新增任何 store/服务（tr-hash-sync-store.js 按 fbTxnId 做 key，不关心方向）。
+    // 不需要新增任何 store/服务（travel_rule_hash_sync_pending 表按 fbTxnId 做主键，不关心方向）。
     // sdk_created 场景此时 trTxnId 还不知道（要等 applicantKytTxnCreated webhook 才补全），
     // 传 null 占位，与出金分支2的登记方式完全一致。
     // If there was no real on-chain hash yet at submission time (info.paymentTxnId was never
     // submitted), registers a pending-backfill entry so that once transaction.status.updated
     // (COMPLETED) delivers the real hash, tr-hash-sync-service.js fills it into the Sumsub record
     // via updateTravelRuleHash() — this mechanism was originally outbound-Branch-1/2-only, now
-    // reused for inbound too, no new store/service needed (tr-hash-sync-store.js is keyed by
-    // fbTxnId and doesn't care about direction). In the sdk_created scenario, trTxnId isn't known
-    // yet at this point (filled in later via the applicantKytTxnCreated webhook), so null is
-    // passed as a placeholder — exactly matching how outbound Branch 2 registers.
+    // reused for inbound too, no new store/service needed (the travel_rule_hash_sync_pending table
+    // is keyed by fbTxnId and doesn't care about direction). In the sdk_created scenario, trTxnId
+    // isn't known yet at this point (filled in later via the applicantKytTxnCreated webhook), so
+    // null is passed as a placeholder — exactly matching how outbound Branch 2 registers.
     if (!txnInfo.txHash && (trStatus === 'created' || trStatus === 'sdk_created')) {
       try {
-        trHashSync.registerPendingSync({ fbTxnId: txnInfo.txnId, applicantId: sumsubApplicantId, env: envName, kytTxnId: trTxnId || null });
+        await trHashSync.registerPendingSync({ fbTxnId: txnInfo.txnId, applicantId: sumsubApplicantId, env: envName, kytTxnId: trTxnId || null });
       } catch (_) { /* 静默忽略，不影响主流程返回值 / silently ignore, does not affect the main flow's return value */ }
     }
 
@@ -644,7 +644,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     // 登记待回传哈希条目：全自动提交此时已知 Sumsub KYT 记录 ID，只等链上交易完成
     // Register a pending hash sync entry: for the fully automated submission the Sumsub KYT record ID is already known at this point, just waiting for the on-chain transaction to complete
     try {
-      trHashSync.registerPendingSync({
+      await trHashSync.registerPendingSync({
         fbTxnId    : txnInfo.txnId,
         applicantId: applicant.id,
         env        : envName,
@@ -672,7 +672,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
   // Sumsub 推送 applicantKytTxnCreated Webhook 才知道），先传 kytTxnId=null 占位
   // and Sumsub pushes the applicantKytTxnCreated Webhook), so pass kytTxnId=null as a placeholder for now
   try {
-    trHashSync.registerPendingSync({
+    await trHashSync.registerPendingSync({
       fbTxnId    : txnInfo.txnId,
       applicantId: applicant.id,
       env        : envName,

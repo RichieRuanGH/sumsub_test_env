@@ -24,6 +24,7 @@ const counterpartyCapture = require('../services/counterparty-profile-capture-se
 const incomingTransfer    = require('../services/incoming-transfer-service');
 const vaspDirectory       = require('../services/vasp-directory-service');
 const directSubmission    = require('../services/direct-submission-service');
+const inboundCheckSubmission = require('../services/inbound-check-submission-service');
 const trEventLog          = require('../services/tr-event-log');
 const trStatusEvents      = require('../services/tr-status-event-service');
 const companyClientService = require('../services/company-client-service');
@@ -320,18 +321,23 @@ router.post('/kyc/access-token', wrap(async req => {
   return { created, applicantId: applicant.id, levelName, ...tokenData };
 }));
 
-// POST /api/tr/direct-submit — 出金直接提交完整 Travel Rule 记录（跳过 SDK，手动测试面板）
-// POST /api/tr/direct-submit — outbound: directly submit a complete Travel Rule record (skips the SDK, manual test panel)
+// POST /api/tr/direct-submit — 手动出金：手动提交出金 Travel Rule 记录（跳过 SDK）
+// POST /api/tr/direct-submit — manual outbound: manually submit an outbound Travel Rule record (skips the SDK)
 // 对应 Sumsub POST /resources/applicants/-/kyt/txns/-/data?levelName=...（"-" 通配符代替真实 applicantId，
 // 因无预先存在的 Sumsub Applicant，见 direct-submission-service.js）；支持个人/公司四种发送方-受益人组合场景，
 // Maps to Sumsub POST /resources/applicants/-/kyt/txns/-/data?levelName=... (the "-" wildcard stands in for a
 // real applicantId, since there is no pre-existing Sumsub Applicant — see direct-submission-service.js);
 // supports the four individual/company sender-beneficiary combination scenarios,
+// 发送方从"本公司客户"下拉框选择时，前端会带上该客户已有的 applicantId——此时改走 Sumsub 的姊妹端点
+// （已存在 Applicant，见 direct-submission-service.js 的 submitDirect() 内部分支），无需 levelName
+// When the sender is picked from the "our company clients" dropdown, the frontend forwards that
+// client's existing applicantId — this switches to Sumsub's sibling endpoint (existing Applicant,
+// see the branch inside direct-submission-service.js's submitDirect()), no levelName needed
 // 与 Step 0 / Step 1（SDK 流程）完全独立，不依赖预先创建的 Sumsub Applicant
 // fully independent from Step 0 / Step 1 (the SDK flow) — does not depend on a pre-created Sumsub Applicant
 router.post('/direct-submit', wrap(async req => {
   const {
-    scenario, txnId, direction, env, levelName,
+    scenario, txnId, direction, env, levelName, applicantId,
     applicantExternalUserId, applicantType,
     applicantFirstName, applicantLastName, applicantFirstNameEn, applicantLastNameEn,
     applicantFullName, applicantFullNameEn, applicantWallet,
@@ -374,7 +380,7 @@ router.post('/direct-submit', wrap(async req => {
   if (counterparty.type === 'individual' && (!counterparty.firstName || !counterparty.lastName)) throw new Error('counterpartyFirstName/counterpartyLastName is required for individual type');
 
   return withResolvedCredential(req, env, (resolvedEnv) => directSubmission.submitDirect({
-    scenario, txnId, direction: direction || 'out', env: resolvedEnv, levelName,
+    scenario, txnId, direction: direction || 'out', env: resolvedEnv, levelName, applicantId,
     applicant, counterparty,
     amount: parseFloat(amount), currencyCode, cryptoChain, contractAddress,
   }));
@@ -495,6 +501,19 @@ router.get('/txns/query-inbound', wrap(async req => {
 //    paymentTxnId is required for the After Deposit scenario, now validated as required here too.
 // 2. Added the previously-missing applicant resolution step (createInboundTravelRule() now expects
 //    the caller to pass in an already-resolved applicant, rather than creating one itself).
+// 2026-08-09 补上持久化：此前这个接口是纯 Sumsub API 透传，不管成功失败都不落任何库——
+// "入金检查"面板手动创建的记录完全没有可查询/可监控的痕迹（与"直接提交"卡片——手动出金唯一
+// 落库的入口——不对称）。现在改为不管成功失败都写一条到 travel_rule_inbound_check_submissions，
+// 写法与 direct-submission-service.js 的 submitDirect() 完全一致：先声明请求体，try 成功路径记
+// success:true，catch 失败路径记 success:false 但依然把原始异常继续往上抛，不改变这个接口本身
+// 的返回值/异常行为。
+// 2026-08-09: added persistence — this endpoint was previously a bare Sumsub API passthrough, with
+// nothing persisted regardless of success or failure (asymmetric with the "direct submit" card, the
+// only persisted entry point for manual outbound). Now a row is written to
+// travel_rule_inbound_check_submissions either way, following the exact same approach as
+// direct-submission-service.js's submitDirect(): build the request body up front, record
+// success:true on the happy path, record success:false on failure but still rethrow the original
+// exception unchanged — this endpoint's own return value/exception behavior is unaffected.
 router.post('/txns/inbound', wrap(async req => {
   const { userId, userName, toWallet, fromWallet, amount, currencyCode, cryptoChain, paymentTxnId, env } = req.body;
   if (!userId)    throw new Error('userId (受益方 externalUserId) is required');
@@ -505,15 +524,49 @@ router.post('/txns/inbound', wrap(async req => {
   if (!paymentTxnId) throw new Error('paymentTxnId (链上交易哈希，After Deposit 场景 Sumsub 官方要求必填) is required');
 
   return withResolvedCredential(req, env, async (resolvedEnv) => {
-    const { applicant } = await applicantService.getOrCreateApplicant(userId, { env: resolvedEnv });
+    const txnId = `manual_in_${Date.now()}`;
     const txnInfo = {
-      txnId: `manual_in_${Date.now()}`,
-      userId, userName, toWallet, fromWallet,
+      txnId, userId, userName, toWallet, fromWallet,
       amount: parseFloat(amount), currencyCode, cryptoChain,
       txHash: paymentTxnId,
     };
-    return trService.createInboundTravelRule(applicant, txnInfo, resolvedEnv);
+    const persistParams = {
+      txnId, beneficiaryExternalUserId: userId, beneficiaryName: userName, toWallet, fromWallet,
+      amount: parseFloat(amount), currencyCode, cryptoChain, paymentTxnId, env: resolvedEnv,
+      requestBody: txnInfo,
+    };
+
+    let applicant;
+    try {
+      ({ applicant } = await applicantService.getOrCreateApplicant(userId, { env: resolvedEnv }));
+    } catch (e) {
+      await inboundCheckSubmission.persistAttempt({ ...persistParams, responseBody: e?.response?.data || { message: e.message }, success: false });
+      throw e;
+    }
+
+    try {
+      const result = await trService.createInboundTravelRule(applicant, txnInfo, resolvedEnv);
+      await inboundCheckSubmission.persistAttempt({ ...persistParams, applicantId: applicant?.id, responseBody: result, success: true });
+      return result;
+    } catch (e) {
+      await inboundCheckSubmission.persistAttempt({ ...persistParams, applicantId: applicant?.id, responseBody: e?.response?.data || { message: e.message }, success: false });
+      throw e;
+    }
   });
+}));
+
+// GET /api/tr/txns/inbound/history — 查询手动入金检查（After Deposit Step B）历史提交记录，
+// 供「TR记录」页展示；与 GET /direct-submit/history（手动出金）对称
+// GET /api/tr/txns/inbound/history — queries the manual inbound-check (After Deposit Step B)
+// submission history, for the "TR Records" page; symmetric with GET /direct-submit/history (manual outbound)
+router.get('/txns/inbound/history', wrap(async req => {
+  const { env, success, beneficiaryExternalUserId, limit, offset } = req.query;
+  const filter = { env, success, beneficiaryExternalUserId };
+  const [items, total] = await Promise.all([
+    inboundCheckSubmission.listSubmissions({ ...filter, limit: limit ? parseInt(limit) : 50, offset }),
+    inboundCheckSubmission.countSubmissions(filter),
+  ]);
+  return { items, total };
 }));
 
 // {txnId} 既可以是 Sumsub 自己的内部交易 ID（kytTxnId，如 6a5c01b43a09e3fe4c151a08），
@@ -540,8 +593,16 @@ router.post('/txns/inbound', wrap(async req => {
 // If neither step finds anything, the original input is passed through unchanged so Sumsub's own error
 // surfaces normally
 async function resolveTxnId(txnId, env) {
-  const local = await directSubmission.resolveKytTxnId(txnId, env);
-  if (local) return local;
+  const localOut = await directSubmission.resolveKytTxnId(txnId, env);
+  if (localOut) return localOut;
+
+  // 手动入金检查（Step B）自己生成的内部 txnId 是 manual_in_<timestamp>，与直接提交（手动出金）
+  // 的 direct_<timestamp> 分属不同表——两边都查一遍，覆盖手动出/入金两个入口
+  // Manual inbound check (Step B)'s own internally-generated txnId is manual_in_<timestamp>, kept in
+  // a separate table from direct-submit (manual outbound)'s direct_<timestamp> — both are checked
+  // here, covering both the manual outbound and inbound entry points
+  const localIn = await inboundCheckSubmission.resolveKytTxnId(txnId, env);
+  if (localIn) return localIn;
 
   try {
     const remote = await sumsubGet(`/resources/kyt/txns/-;data.txnId=${encodeURIComponent(txnId)}/one`, env);

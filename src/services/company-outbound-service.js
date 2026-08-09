@@ -150,7 +150,7 @@ async function tryHandle(txnInfo, envName) {
       console.log(`[Company Outbound] 全自动提交成功 (clientId=${client.id}, trTxnId=${trTxnId}, matchStatus=${matchStatus})`);
 
       try {
-        trHashSync.registerPendingSync({ fbTxnId: txnInfo.txnId, applicantId: client.sumsub_applicant_id, env: envName, kytTxnId: trTxnId });
+        await trHashSync.registerPendingSync({ fbTxnId: txnInfo.txnId, applicantId: client.sumsub_applicant_id, env: envName, kytTxnId: trTxnId });
       } catch (_) { /* 静默忽略，不影响主流程返回值 / silently ignore, does not affect the main flow's return value */ }
 
       await automationEventPersist.recordEvent({
@@ -190,7 +190,7 @@ async function tryHandle(txnInfo, envName) {
   }
 
   try {
-    trHashSync.registerPendingSync({ fbTxnId: txnInfo.txnId, applicantId: client.sumsub_applicant_id, env: envName });
+    await trHashSync.registerPendingSync({ fbTxnId: txnInfo.txnId, applicantId: client.sumsub_applicant_id, env: envName });
   } catch (_) { /* 静默忽略 */ /* silently ignore */ }
   try {
     counterpartyCapture.registerPendingCapture({

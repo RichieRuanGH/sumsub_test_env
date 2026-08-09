@@ -122,16 +122,31 @@ async function persistAttempt({ scenario, direction, env, applicant, counterpart
  * Submits one direct Travel Rule transaction; attempts to persist it regardless of success or failure.
  */
 async function submitDirect(params) {
-  const { scenario, direction, env, applicant, counterparty, amount, currencyCode, cryptoChain, contractAddress } = params;
+  const { scenario, direction, env, applicant, counterparty, amount, currencyCode, cryptoChain, contractAddress, applicantId } = params;
   const requestBody = buildRequestBody(params);
 
-  // 无预先存在的 applicant，用 "-" 通配符路径；levelName 决定隐式创建时使用的 KYC/KYB level，
-  // 默认复用项目配置的 Travel Rule SDK level（与 Step 1 使用的 level 一致），调用方也可显式覆盖
-  // No pre-existing applicant, so the "-" wildcard path is used; levelName determines the KYC/KYB
-  // level applied to the implicitly-created applicant, defaulting to the project's configured
-  // Travel Rule SDK level (same one Step 1 uses); callers may override it explicitly
+  // 发送方是从"本公司客户"下拉框选的，前端会一并带上该客户已有的 Sumsub applicantId——这种
+  // 情况下改走 Sumsub「为已存在申请人提交交易」的姊妹端点（真实 applicantId 直接拼进路径，
+  // 不带 levelName 查询参数，因为已存在的 Applicant 早就有 level 了，无需再隐式创建）。
+  // 手动输入模式、或选中的客户还没有 sumsub_applicant_id（KYB 还没建完）时，applicantId 为空，
+  // 保持原来的 "-" 通配符 + levelName 路径不变。请求体结构两条路径完全一致（buildRequestBody()
+  // 不做任何区分），已用 submitTravelRuleAutomated() 的既有实现核实过 Sumsub 这个接口即使
+  // applicantId 已知，body 里仍然要求完整的 applicant/counterparty 身份信息。
+  //
+  // The sender was picked from the "our company clients" dropdown, and the frontend forwards that
+  // client's existing Sumsub applicantId along — in that case, switch to Sumsub's sibling "submit
+  // transaction for an existing applicant" endpoint (the real applicantId goes straight into the
+  // path, no levelName query param, since an existing Applicant already has a level and doesn't
+  // need one implicitly assigned). In manual-entry mode, or when the selected client has no
+  // sumsub_applicant_id yet (KYB not completed), applicantId is empty and the original "-" wildcard
+  // + levelName path is used unchanged. The request body shape is identical either way
+  // (buildRequestBody() makes no distinction) — verified against the existing
+  // submitTravelRuleAutomated() implementation that Sumsub's endpoint still wants the full
+  // applicant/counterparty identity in the body even when applicantId is already known.
   const levelName = params.levelName || config.sumsub.trLevelName;
-  const path = `/resources/applicants/-/kyt/txns/-/data?levelName=${encodeURIComponent(levelName)}`;
+  const path = applicantId
+    ? `/resources/applicants/${encodeURIComponent(applicantId)}/kyt/txns/-/data`
+    : `/resources/applicants/-/kyt/txns/-/data?levelName=${encodeURIComponent(levelName)}`;
 
   try {
     const result = await sumsubPost(path, requestBody, env);

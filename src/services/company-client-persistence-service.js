@@ -231,6 +231,37 @@ async function findClientByApplicantId(sumsubApplicantId) {
   }
 }
 
+/**
+ * 按 external_user_id 查找客户——供 unhosted-wallet-service.js 在 onHold webhook 到达时，
+ * 用 Sumsub KYT 交易详情里的 externalUserId 反查这笔交易的发起人是否是已登记的本公司客户
+ * （不管这笔交易当初是从"直接提交"面板、还是"公司出金自动化"提交的，只要 externalUserId
+ * 对得上就能命中——onHold webhook 本身不会告诉我们交易最初经由项目里哪个入口提交）。
+ * external_user_id 在表上有 UNIQUE 约束，最多命中一条。数据库不可用/查询失败时返回 null
+ * （等价于"未找到"），不抛出。
+ *
+ * Looks up a client by external_user_id — used by unhosted-wallet-service.js when an onHold
+ * webhook arrives, to reverse-lookup whether that transaction's sender (via the externalUserId on
+ * the Sumsub KYT transaction detail) is a registered company client (regardless of whether the
+ * transaction was originally submitted via the "direct submit" panel or the "company outbound
+ * automation" flow — the onHold webhook itself doesn't tell us which entry point originated it, so
+ * external_user_id is the only reliable link back). external_user_id has a UNIQUE constraint on the
+ * table, so at most one row matches. Returns null on DB unavailability/query failure (equivalent to
+ * "not found"), never throws.
+ */
+async function findClientByExternalUserId(externalUserId) {
+  if (!dbClient.isConfigured() || !externalUserId) return null;
+  try {
+    const result = await dbClient.query(
+      `SELECT ${CLIENT_COLUMNS} FROM travel_rule_company_clients WHERE external_user_id = $1`,
+      [externalUserId]
+    );
+    return result.rows[0] || null;
+  } catch (e) {
+    console.warn(`[Company Client Persist] findClientByExternalUserId 查询失败 (externalUserId=${externalUserId}):`, e.message);
+    return null;
+  }
+}
+
 async function listClients({ env, status, limit = 100 } = {}) {
   const conditions = [];
   const params = [];
@@ -378,6 +409,7 @@ module.exports = {
   listClients,
   listClientsByWorkspace,
   findClientByApplicantId,
+  findClientByExternalUserId,
   addVaultBinding,
   listVaultBindings,
   deleteVaultBinding,

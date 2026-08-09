@@ -195,8 +195,8 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     } else if (isCompleted) {
       // 出金交易链上确认完成 → 把 txHash 回传更新到对应的 Sumsub Travel Rule 记录
       // Outbound transaction confirmed on-chain → write the txHash back to the corresponding Sumsub Travel Rule record
-      // （分支1/2 提交时已在 tr-hash-sync-store.js 登记待同步条目，此处仅补上哈希）
-      // (a pending-sync entry was already registered in tr-hash-sync-store.js when Branch 1/2 submitted; here we just fill in the hash)
+      // （分支1/2 提交时已在 travel_rule_hash_sync_pending 表登记待同步条目，此处仅补上哈希）
+      // (a pending-sync entry was already registered in the travel_rule_hash_sync_pending table when Branch 1/2 submitted; here we just fill in the hash)
       const fbTxnId = resourceId || data.id;
       const txHash  = data.txHash;
       if (!txHash) {

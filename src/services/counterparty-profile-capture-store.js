@@ -16,10 +16,13 @@
  * key: Fireblocks transaction ID (fbTxnId)
  * value: { fbTxnId, applicantId, senderWallet, counterpartyWallet, currencyCode, cryptoChain, env, kytTxnId: string|null }
  *
- * 模式与 tr-hash-sync-store.js 完全一致；同样是纯内存 Map，服务重启即丢失——
- * The pattern is identical to tr-hash-sync-store.js; also a plain in-memory Map, lost on service restart —
- * 如果 SDK 完成流程跨越了重启窗口，这一次不会自动生成档案，下次出金仍会走 WebSDK。
- * if the SDK completion flow spans the restart window, the profile won't be auto-generated this time; the next outgoing transfer will still go through WebSDK.
+ * 纯内存 Map，服务重启即丢失——如果 SDK 完成流程跨越了重启窗口，这一次不会自动生成档案，
+ * 下次出金仍会走 WebSDK（同类问题 tr-hash-sync-service.js 已于 2026-08-08 改为数据库持久化，
+ * 这里尚未跟进，仍是已知限制）。
+ * A plain in-memory Map, lost on service restart — if the SDK completion flow spans the restart
+ * window, the profile won't be auto-generated this time; the next outgoing transfer will still go
+ * through WebSDK (the same class of problem was fixed for tr-hash-sync-service.js via DB
+ * persistence as of 2026-08-08; this one hasn't been migrated yet — still a known limitation).
  */
 const store = new Map();
 module.exports = store;

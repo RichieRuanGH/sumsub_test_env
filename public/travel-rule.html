@@ -240,7 +240,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   </div>
 
   <div class="card">
-    <div class="ctitle"><span class="sn">2</span> 备选：直接提交完整 Travel Rule 记录（跳过 SDK，个人/公司四种组合场景）</div>
+    <div class="ctitle"><span class="sn">2</span> 手动提交出金 Travel Rule 记录</div>
     <div class="info">
       对应 Sumsub <code>POST /resources/applicants/-/kyt/txns/-/data?levelName=...</code>（"-" 通配符代替真实 applicantId，
       是分支1全自动提交 <code>/resources/applicants/{applicantId}/kyt/txns/-/data</code> 在无预先存在 Applicant 时的姊妹端点；
@@ -316,7 +316,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       </div>
     </div>
     <div class="row">
-      <div class="col" style="flex:2"><label>externalUserId</label><input id="ds-app-uid" placeholder="ds_sender_001"/></div>
+      <div class="col" style="flex:2"><label>externalUserId</label><input id="ds-app-uid" placeholder="ds_sender_001" oninput="_dsSenderApplicantId=null"/></div>
       <div class="col" style="flex:2"><label>钱包地址 accountId</label><input id="ds-app-wallet" placeholder="1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"/></div>
     </div>
     <div class="row" id="ds-app-individual-fields">
@@ -646,15 +646,25 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div id="trr-fb-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「查询」加载记录</div></div>
   </div>
 
-  <!-- 来源2：直接提交记录（travel_rule_direct_submissions，「过期功能」页的直接提交测试面板产生） -->
+  <!-- 来源2：直接提交记录（手动出金，travel_rule_direct_submissions）——
+       "手动出金"专指出金 Outbound 页「手动提交出金 Travel Rule 记录」这张卡片（2026-08-09 改名，
+       原名「备选：直接提交完整 Travel Rule 记录（跳过 SDK，个人/公司四种组合场景）」），
+       不是「过期功能」页的任何卡片（那些是 Step0/Step1 SDK 流程测试步骤+模拟测试按钮，
+       已弃用，不代表"手动出金"这个概念，2026-08-09 用户明确澄清） -->
+  <!-- Source 2: direct-submission records (manual outbound, travel_rule_direct_submissions) —
+       "manual outbound" specifically refers to the Outbound page's "手动提交出金 Travel Rule 记录"
+       card (renamed 2026-08-09; formerly "备选：直接提交完整 Travel Rule 记录（跳过 SDK，
+       个人/公司四种组合场景）"), NOT any card on the "过期功能" (deprecated) tab (those are the
+       Step0/Step1 SDK-flow test steps + mock test buttons, deprecated, and do not represent the
+       "manual outbound" concept — explicitly clarified by the user 2026-08-09) -->
   <div class="card">
     <div class="ctitle" style="justify-content:space-between">
-      <span>📤 直接提交记录</span>
+      <span>📤 直接提交记录（手动出金）</span>
       <button class="btn p" onclick="loadTrrDs(1)" style="padding:5px 12px;font-size:12px">🔍 查询</button>
     </div>
     <div class="info">
-      来自 <code>travel_rule_direct_submissions</code>，「过期功能」页「直接提交完整 Travel Rule 记录」面板
-      每次提交（无论成功/失败）留下的记录，个人/公司四种发送方-受益人组合场景。
+      来自 <code>travel_rule_direct_submissions</code>，出金 Outbound 页「手动提交出金 Travel Rule
+      记录」卡片每次提交（无论成功/失败）留下的记录，个人/公司四种发送方-受益人组合场景。
     </div>
     <div class="row">
       <div class="col"><label>场景</label>
@@ -672,6 +682,30 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div class="col" style="flex:2"><label>按客户搜索（发送方 externalUserId）</label><input id="trr-ds-client" placeholder="模糊匹配"/></div>
     </div>
     <div id="trr-ds-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「查询」加载记录</div></div>
+  </div>
+
+  <!-- 来源2b：入金检查记录（手动入金，travel_rule_inbound_check_submissions）——
+       "手动入金"专指入金 Inbound 页「入金检查（After Deposit，无 beneficiaryTxnId 时使用）」卡片
+       Step B"确认没有记录后，手动创建"这一步，与上面"手动出金"对称的一对，2026-08-09 新增落库 -->
+  <!-- Source 2b: inbound-check records (manual inbound, travel_rule_inbound_check_submissions) —
+       "manual inbound" specifically refers to Step B ("confirm no record exists, then manually
+       create") of the Inbound page's "入金检查（After Deposit...)" card — the symmetric counterpart
+       to "manual outbound" above; persistence added 2026-08-09 -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📥 入金检查记录（手动入金）</span>
+      <button class="btn p" onclick="loadTrrIcCheck(1)" style="padding:5px 12px;font-size:12px">🔍 查询</button>
+    </div>
+    <div class="info">
+      来自 <code>travel_rule_inbound_check_submissions</code>，入金 Inbound 页「入金检查（After Deposit）」
+      卡片 Step B"手动创建"每次提交（无论成功/失败）留下的记录。
+    </div>
+    <div class="row">
+      <div class="col"><label>Env</label><select id="trr-icc-env"><option value="">全部</option><option value="sandbox">sandbox</option><option value="production">production</option></select></div>
+      <div class="col"><label>结果</label><select id="trr-icc-success"><option value="">全部</option><option value="true">仅成功</option><option value="false">仅失败</option></select></div>
+      <div class="col" style="flex:2"><label>按客户搜索（受益方 externalUserId）</label><input id="trr-icc-client" placeholder="模糊匹配"/></div>
+    </div>
+    <div id="trr-icc-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「查询」加载记录</div></div>
   </div>
 
   <!-- 来源3：本公司客户出金自动化事件（travel_rule_automation_events，「本公司客户管理」页监控面板同源） -->

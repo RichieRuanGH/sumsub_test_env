@@ -812,8 +812,8 @@ async function initOut() {
   } catch(e) { show('o-res', {error:e.message}, 'er'); }
 }
 
-// ── 备选：直接提交完整 Travel Rule 记录（跳过 SDK） ──────
-// Alternative: directly submit a complete Travel Rule record (skips the SDK)
+// ── 手动提交出金 Travel Rule 记录（跳过 SDK，即"直接提交"卡片/"手动出金"）──────
+// Manually submit an outbound Travel Rule record (skips the SDK — the "direct submit" card / "manual outbound")
 // 对应 Sumsub POST /resources/kyt/txns；与 Step 0/Step 1（SDK 流程）完全独立
 // Maps to Sumsub POST /resources/kyt/txns; fully independent from Step 0/Step 1 (the SDK flow)
 function onScenarioChange() {
@@ -845,6 +845,14 @@ function getDirectSubmitPayload() {
     direction: 'out',
     env: currentEnv,
     levelName: getLevel('ds') || undefined,
+    // 从「本公司客户」下拉框选中发送方时才有值（见 onSelectDirectSubmitSender()）——有值则后端
+    // 改走"为已存在 Applicant 提交"接口；手动改过 externalUserId 后会被清空（见该输入框的
+    // oninput），避免 applicantId 和实际填的 externalUserId 对不上
+    // Only set when the sender was selected from the "our company clients" dropdown (see
+    // onSelectDirectSubmitSender()) — when set, the backend switches to the "submit for existing
+    // Applicant" endpoint; cleared if externalUserId is edited by hand afterward (see that input's
+    // oninput), avoiding a mismatch between applicantId and the actually-submitted externalUserId
+    applicantId: _dsSenderApplicantId || undefined,
     applicantType: appType,
     applicantExternalUserId: v('ds-app-uid'),
     applicantWallet: v('ds-app-wallet'),
@@ -1033,10 +1041,22 @@ async function renderTrStatusHistory(tid) {
       return;
     }
     box.innerHTML = items.map(it => {
-      const dotClass = it.review_answer === 'GREEN' ? 'g' : it.review_answer === 'RED' ? 'r'
-                      : it.event_type === 'websdk_link' ? 'y' : 'b';
+      // websdk_link 事件不填 webhook_type/review_status/review_answer，之前这里永远是空的——
+      // 从 raw_payload 里补充发信结果（onHold 自动补救 2026-08-08 起会记录 emailSent/emailError，
+      // 手动点卡片按钮生成的记录没有这两个字段，属于正常情况，不展示发信状态即可）
+      // websdk_link events never populate webhook_type/review_status/review_answer, so this used to
+      // always render blank for them — supplements it from raw_payload's send outcome (the automatic
+      // onHold remediation has recorded emailSent/emailError there since 2026-08-08; records from
+      // manually clicking the card's button won't have these two fields, which is expected — just
+      // shows no send-status in that case)
+      let detail = [it.webhook_type, it.review_status, it.review_answer].filter(Boolean).join(' · ');
+      let dotClass = it.review_answer === 'GREEN' ? 'g' : it.review_answer === 'RED' ? 'r'
+                   : it.event_type === 'websdk_link' ? 'y' : 'b';
+      if (it.event_type === 'websdk_link' && it.raw_payload) {
+        if (it.raw_payload.emailSent === true)  { detail = (detail ? detail + ' · ' : '') + '✅ 邮件已发送' + (it.raw_payload.emailTo ? ` (${it.raw_payload.emailTo})` : ''); }
+        if (it.raw_payload.emailSent === false) { detail = (detail ? detail + ' · ' : '') + '❌ 邮件发送失败，需人工核对/补发'; dotClass = 'r'; }
+      }
       const label = TR_STATUS_EVENT_LABELS[it.event_type] || it.event_type;
-      const detail = [it.webhook_type, it.review_status, it.review_answer].filter(Boolean).join(' · ');
       return `<div class="tli"><span class="dot ${dotClass}"></span><span>[${new Date(it.created_at).toLocaleString()}] ${label}${detail ? ' — ' + detail : ''}</span></div>`;
     }).join('');
   } catch {
@@ -3484,6 +3504,15 @@ function renderVaultWalletOptions(walletSelId, assetSelId, networkSelId, binding
 // onSelectDirectSubmitSender()) — read by renderDsSenderWalletOptions()'s two filter dropdowns
 let _dsSenderBindings = [];
 
+// 当前选中发送方（本公司客户）已有的 Sumsub applicantId，供 getDirectSubmitPayload() 带上——
+// 有值时后端会改走"为已存在 Applicant 提交"的接口，而不是隐式创建新 Applicant 的通配符接口。
+// 手动输入模式、或选中的客户还没有 sumsub_applicant_id（KYB 还没建完）时保持 null。
+// The currently selected sender (company client)'s existing Sumsub applicantId, forwarded by
+// getDirectSubmitPayload() — when set, the backend switches to the "submit for existing Applicant"
+// endpoint instead of the wildcard endpoint that implicitly creates a new one. Stays null in
+// manual-entry mode, or when the selected client has no sumsub_applicant_id yet (KYB not completed).
+let _dsSenderApplicantId = null;
+
 // Direct-submit：选中后填充发送方 Applicant 基础字段（复用 /api/company-clients 数据，不新建接口）+
 // 联动场景类型；钱包地址不再默认选第一个，而是拆成"资产/货币 → 网络 → 具体 Vault/地址"三级筛选，
 // 选到最后一级才回填地址 + 交易信息里的币种/链（见 renderDsSenderWalletOptions()/
@@ -3500,6 +3529,7 @@ async function onSelectDirectSubmitSender() {
   g('ds-sender-network-select').innerHTML = '<option value="">全部</option>';
   g('ds-sender-wallet-select').innerHTML  = '<option value="">— 请先选择发送方 —</option>';
   _dsSenderBindings = [];
+  _dsSenderApplicantId = null;
   // 受益人地址簿下拉框始终跟随发送方联动刷新——换了发送方，之前那个客户关联的对手方选项
   // 就不再适用，必须重新按新客户过滤，不能沿用旧列表
   // The beneficiary directory dropdown always refreshes in lockstep with the sender — once the
@@ -3510,6 +3540,8 @@ async function onSelectDirectSubmitSender() {
   if (!id) return;
   const client = _companyClients.find(c => String(c.id) === id);
   if (!client) return;
+
+  _dsSenderApplicantId = client.sumsub_applicant_id || null;
 
   const [, cpType] = v('ds-scenario').split('_');
   g('ds-scenario').value = `company_${cpType}`;
@@ -3635,7 +3667,7 @@ function onSelectInboundCheckBeneficiaryWallet() {
 // card; this change added a `total` field to each (backward compatible, existing callers unaffected)
 // for pagination here. Fixed at 15 rows per page.
 const TRR_PAGE_SIZE = 15;
-let _trrFbPage = 1, _trrDsPage = 1, _trrAePage = 1, _trrIcPage = 1;
+let _trrFbPage = 1, _trrDsPage = 1, _trrAePage = 1, _trrIcPage = 1, _trrIccPage = 1;
 
 function trrPager(idPrefix, total, page, loaderFnName) {
   const totalPages = Math.max(Math.ceil(total / TRR_PAGE_SIZE), 1);
@@ -3761,6 +3793,54 @@ function dashPartyLabelFallback(type, info) {
   if (!info) return null;
   if (type === 'company') return info.fullName || info.fullNameEn || null;
   return [info.firstName, info.lastName].filter(Boolean).join(' ') || null;
+}
+
+// ── 来源2b：入金检查记录（手动入金，"入金检查"卡片 Step B）──
+async function loadTrrIcCheck(page) {
+  if (page) _trrIccPage = page;
+  const params = new URLSearchParams();
+  const env = v('trr-icc-env'), success = v('trr-icc-success'), beneficiaryExternalUserId = v('trr-icc-client');
+  if (env)                        params.set('env', env);
+  if (success)                    params.set('success', success);
+  if (beneficiaryExternalUserId)  params.set('beneficiaryExternalUserId', beneficiaryExternalUserId);
+  params.set('limit', TRR_PAGE_SIZE);
+  params.set('offset', (_trrIccPage - 1) * TRR_PAGE_SIZE);
+
+  g('trr-icc-list').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">查询中...</div>';
+  try {
+    const d = await api(`/api/tr/txns/inbound/history?${params.toString()}`);
+    if (!d.success) { g('trr-icc-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${JSON.stringify(d.error) || '未知错误'}</div>`; return; }
+    renderTrrIcCheck(d.data?.items || [], d.data?.total || 0);
+  } catch (e) { g('trr-icc-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">${e.message}</div>`; }
+}
+
+function renderTrrIcCheck(list, total) {
+  const el = g('trr-icc-list');
+  if (!list.length) { el.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">${total ? '该页无数据' : '无匹配记录'}</div>`; return; }
+  el.innerHTML = `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px">
+      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
+        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">txnId</th><th style="padding:6px 4px">受益方（客户）</th>
+        <th style="padding:6px 4px">钱包 发送方→受益方</th><th style="padding:6px 4px">金额</th>
+        <th style="padding:6px 4px">链上哈希 paymentTxnId</th><th style="padding:6px 4px">Env</th><th style="padding:6px 4px">结果</th>
+      </tr></thead>
+      <tbody>
+        ${list.map(r => `
+          <tr style="border-bottom:1px solid #f3f4f6">
+            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af;white-space:nowrap')}
+            ${wrapCell(r.txn_id || '-')}
+            ${wrapCell(r.beneficiary_name ? `${r.beneficiary_name} <span style="color:#9ca3af">(${r.beneficiary_external_user_id})</span>` : (r.beneficiary_external_user_id || '-'))}
+            ${wrapCell(`${r.from_wallet || '-'} → ${r.to_wallet || '-'}`)}
+            ${wrapCell(`${r.amount ?? '-'} ${r.currency_code || ''}`)}
+            ${wrapCell(r.payment_txn_id || '-')}
+            ${wrapCell(r.env || '-')}
+            ${wrapCell(r.success ? '✅ 成功' : '❌ 失败', r.success ? 'color:#059669' : 'color:#991b1b')}
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+    ${trrPager('trr-icc', total, _trrIccPage, 'loadTrrIcCheck')}`;
 }
 
 // ── 来源3：本公司客户出金自动化事件 ──

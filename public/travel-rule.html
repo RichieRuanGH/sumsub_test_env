@@ -381,7 +381,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
 
     <hr class="div"/>
-    <div class="row"><button class="btn p" onclick="submitDirectTravelRule()">🚀 直接提交 Travel Rule 记录</button></div>
+    <div class="row"><button id="btn-ds-submit" class="btn p" onclick="submitDirectTravelRule()">🚀 直接提交 Travel Rule 记录</button></div>
     <div class="res" id="ds-res"></div>
     <div class="info" id="ds-intervention-hint" style="display:none;background:#fffbeb;border-color:#fcd34d;color:#92400e;margin-top:10px"></div>
     <div class="row" style="margin-top:10px">
@@ -526,7 +526,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div class="col"><label>链上交易哈希 paymentTxnId（必填，Sumsub 官方要求 After Deposit 场景必须提供）</label><input id="ic-c-paytx" placeholder="0xabc123..."/></div>
     </div>
     <div class="row">
-      <button class="btn p" onclick="createInboundCheck()">🚀 调用 direction=in Travel Rule API</button>
+      <button id="btn-ic-create" class="btn p" onclick="createInboundCheck()">🚀 调用 direction=in Travel Rule API</button>
     </div>
     <div class="res" id="ic-create-res"></div>
   </div>

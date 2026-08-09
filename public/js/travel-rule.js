@@ -915,6 +915,14 @@ async function submitDirectTravelRule() {
 
   show('ds-res', { status: '处理中...' }, 'info');
   g('ds-intervention-hint').style.display = 'none';
+  // 提交期间禁用按钮，防止误触双击/网络慢时重复点击并发发出两个请求——每次点击都会用新生成的
+  // txnId 创建一条独立的 Sumsub Travel Rule 记录，没有幂等键去重，见项目对该问题的排查记录
+  // Disable the button while the request is in flight, to prevent an accidental double-click or a
+  // slow-network repeat click from firing two concurrent requests — each click creates an
+  // independent Sumsub Travel Rule record under a freshly generated txnId with no idempotency key
+  // to dedupe it, per this project's investigation of the issue
+  const btn = g('btn-ds-submit');
+  btn.disabled = true;
   try {
     const d = await api('/api/tr/direct-submit', 'POST', body);
     show('ds-res', d, d.success ? 'ok' : 'er');
@@ -936,6 +944,7 @@ async function submitDirectTravelRule() {
       }
     }
   } catch(e) { show('ds-res', {error:e.message}, 'er'); }
+  finally { btn.disabled = false; }
 }
 
 // ── 直接提交场景下的 WebSDK 兜底：需要人工介入时用同一批发送方/受益人/金额信息 ──
@@ -2346,10 +2355,16 @@ async function createInboundCheck() {
     return;
   }
   show('ic-create-res', { status: '提交中...' }, 'info');
+  // 同 submitDirectTravelRule()：提交期间禁用按钮，防止重复点击并发创建多条独立的 Sumsub 记录
+  // Same as submitDirectTravelRule(): disable the button while in flight, preventing a repeat click
+  // from concurrently creating multiple independent Sumsub records
+  const btn = g('btn-ic-create');
+  btn.disabled = true;
   try {
     const d = await api('/api/tr/txns/inbound', 'POST', body);
     show('ic-create-res', d, d.success ? 'ok' : 'er');
   } catch (e) { show('ic-create-res', { error: e.message }, 'er'); }
+  finally { btn.disabled = false; }
 }
 
 // ── 公司出金自动化（场景1：本公司客户 → 外公司客户） ─────────

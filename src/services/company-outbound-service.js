@@ -236,6 +236,18 @@ async function handleKytOutcome(payload) {
   const event = await automationEventPersist.updateOutcomeByTrTxnId(kytTxnId, { trOutcome: outcome });
   if (!event || !event.company_client_id) return; // 非本场景的 TR 记录 / not a TR record from this scenario
 
+  // Sumsub 在超时/非 200 响应时会重发同一个 webhook——email_sent 反映的是上一次调用留下的状态
+  // （本次 updateOutcomeByTrTxnId 只写了 trOutcome 字段，不影响它），已发送过就跳过，避免客户
+  // 收到重复的结果通知邮件。对称于 unhosted-wallet-service.js 已有的同类去重。
+  // Sumsub retries the same webhook on timeout/non-200 responses — email_sent reflects the state
+  // left by a prior call (this call only writes trOutcome, so it doesn't affect the flag). Skip if
+  // already sent, avoiding a duplicate outcome email to the client. Mirrors the same class of
+  // dedup already done in unhosted-wallet-service.js.
+  if (event.email_sent) {
+    console.log(`[Company Outbound] 结果通知邮件此前已发送，跳过重复发送 (kytTxnId=${kytTxnId})`);
+    return;
+  }
+
   let client = null;
   try {
     client = await companyClientPersist.getClient(event.company_client_id);

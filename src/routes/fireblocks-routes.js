@@ -35,6 +35,7 @@ const sumsubClient   = require('../services/sumsub-client');
 const requestContext = require('../services/sumsub-request-context');
 const companyClientPersist = require('../services/company-client-persistence-service');
 const inboundFreezePersist = require('../services/inbound-freeze-persistence-service');
+const webhookEventPersist = require('../services/fireblocks-webhook-event-persistence-service');
 
 const router = express.Router();
 
@@ -179,72 +180,121 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     console.log(`[FB] 收到事件: ${eventType} | resourceId=${resourceId || '-'} | id=${data?.id || '-'} | workspaceId=${workspaceId || '-'}`);
     checkKnownWorkspace(workspaceId, { eventType, resourceId, txnId: data?.id || resourceId || null, source: 'real' });
 
-    if (isCreate) {
-      // envName/boundCred 已在上面统一解析过（供签名校验判断用），这里直接复用
-      // envName/boundCred were already resolved above (needed for the signature check), reused directly here
-      const run = async () => {
-        const result = await txnService.handleTransactionCreated(data, envName, resourceId, workspaceId);
-        recordEvent(result, envName, 'real');
-      };
-      if (boundCred) {
-        await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
-        await requestContext.runWithClientId(boundCred.clientId, run);
-      } else {
-        await run();
+    // Webhook 去重认领：Fireblocks 会因超时/运营手动 resend 而重发同一个历史事件（顺序重发），
+    // 也可能出现两份相同事件几乎同时到达（并发重复投递）——后者"先查状态再处理"的写法无法防住，
+    // 因为两个请求都会在对方写库之前查到"还没处理过"。这里用一次原子的 INSERT ... ON CONFLICT
+    // DO NOTHING 来"认领"事件，同时防住这两种情况：谁先插入成功谁处理，插入失败（说明已被认领）
+    // 直接跳过。eventKey 按事件语义（不是原始 payload 字符串）+ 资源 ID 拼接，新旧两种 payload
+    // 格式（transaction.created / TRANSACTION_CREATED）会折叠成同一个 key，不会被误判成两个不同
+    // 事件。放在签名校验通过之后才做，避免未认证请求恶意抢占一个真实 eventKey、导致后续真正的
+    // 重发被误判为重复而被吞掉。只对真实 webhook 生效，不影响 /test/outbound、/test/inbound
+    // 两个手动模拟测试端点——那两个端点本来就是设计给运营重复点击测试用的。
+    // Webhook dedup claim: Fireblocks may redeliver the same historical event on timeout or a manual
+    // operator resend (sequential redelivery), and two copies of the same event may also arrive
+    // nearly simultaneously (concurrent duplicate delivery) — the latter defeats a "check state then
+    // process" approach, since both requests can read "not yet processed" before either writes back.
+    // This uses one atomic INSERT ... ON CONFLICT DO NOTHING to "claim" the event, guarding against
+    // both cases at once: whichever insert succeeds processes it, a failed insert (meaning it was
+    // already claimed) skips outright. eventKey is built from the event's semantic category (not the
+    // raw payload string) plus the resource id, so the two payload formats (transaction.created /
+    // TRANSACTION_CREATED) collapse into the same key instead of being misread as two different
+    // events. Placed after signature verification passes, so an unauthenticated request can't
+    // maliciously pre-claim a real eventKey and cause a later genuine redelivery to be mistaken for a
+    // duplicate and dropped. Only applies to the real webhook — never the /test/outbound,
+    // /test/inbound mock endpoints, which are deliberately meant to be re-clicked repeatedly for testing.
+    let eventKey = null, eventCategory = null;
+    if (isCreate)                { eventCategory = 'create';       eventKey = `create:${resourceId || data.id}`; }
+    else if (isCompleted)        { eventCategory = 'completed';    eventKey = `completed:${resourceId || data.id}`; }
+    else if (isVaultAssetAdded)  { eventCategory = 'vault_asset';  eventKey = `vault_asset:${data.accountId}:${data.assetId}`; }
+    else if (isWalletAssetAdded) { eventCategory = 'wallet_asset'; eventKey = `wallet_asset:${data.walletId}:${data.assetId}`; }
+
+    if (eventKey) {
+      const { claimed } = await webhookEventPersist.claim(eventKey, eventCategory, resourceId || data.id || null);
+      if (!claimed) {
+        console.log(`[FB] 重复 webhook 事件，已忽略 (eventKey=${eventKey})`);
+        return;
       }
-    } else if (isCompleted) {
-      // 出金交易链上确认完成 → 把 txHash 回传更新到对应的 Sumsub Travel Rule 记录
-      // Outbound transaction confirmed on-chain → write the txHash back to the corresponding Sumsub Travel Rule record
-      // （分支1/2 提交时已在 travel_rule_hash_sync_pending 表登记待同步条目，此处仅补上哈希）
-      // (a pending-sync entry was already registered in the travel_rule_hash_sync_pending table when Branch 1/2 submitted; here we just fill in the hash)
-      const fbTxnId = resourceId || data.id;
-      const txHash  = data.txHash;
-      if (!txHash) {
-        console.warn(`[FB] 交易已完成但缺少 txHash (fbTxnId=${fbTxnId})，跳过哈希回传`);
-      } else {
-        await trHashSync.handleTransactionCompleted(fbTxnId, txHash);
+    }
+
+    try {
+      if (isCreate) {
+        // envName/boundCred 已在上面统一解析过（供签名校验判断用），这里直接复用
+        // envName/boundCred were already resolved above (needed for the signature check), reused directly here
+        const run = async () => {
+          const result = await txnService.handleTransactionCreated(data, envName, resourceId, workspaceId);
+          recordEvent(result, envName, 'real');
+        };
+        if (boundCred) {
+          await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+          await requestContext.runWithClientId(boundCred.clientId, run);
+        } else {
+          await run();
+        }
+      } else if (isCompleted) {
+        // 出金交易链上确认完成 → 把 txHash 回传更新到对应的 Sumsub Travel Rule 记录
+        // Outbound transaction confirmed on-chain → write the txHash back to the corresponding Sumsub Travel Rule record
+        // （分支1/2 提交时已在 travel_rule_hash_sync_pending 表登记待同步条目，此处仅补上哈希）
+        // (a pending-sync entry was already registered in the travel_rule_hash_sync_pending table when Branch 1/2 submitted; here we just fill in the hash)
+        const fbTxnId = resourceId || data.id;
+        const txHash  = data.txHash;
+        if (!txHash) {
+          console.warn(`[FB] 交易已完成但缺少 txHash (fbTxnId=${fbTxnId})，跳过哈希回传`);
+        } else {
+          await trHashSync.handleTransactionCompleted(fbTxnId, txHash);
+        }
+        // 上下分：若该交易是「出金」流程发起的（best-effort，未命中静默跳过），解除冻结 + 调用
+        // Integral 扣减并标记完成
+        // Top-up/withdraw: if this transaction was initiated by the "withdraw" flow (best-effort,
+        // silently skipped on no match), release the hold + call Integral to debit and mark it completed
+        await balanceOps.handleWithdrawCompleted(fbTxnId, txHash);
+      } else if (isVaultAssetAdded) {
+        // Vault 账户新挂载了一个资产 → 解析地址+链信息缓存 → 未登记绑定且 workspace 唯一绑定
+        // 一个本公司客户时自动绑定 Vault/Payment（同一套 workspaceId → Sumsub 凭证解析逻辑，
+        // 复用 isCreate 分支已有的模式，因为自动绑定也会调用 Sumsub payments 接口）
+        // A Vault account just had a new asset attached -> resolve address+chain info into the
+        // cache -> auto-bind Vault/Payment when unbound and the workspace has exactly one company
+        // client (same workspaceId -> Sumsub credential resolution as the isCreate branch above,
+        // since auto-binding also calls the Sumsub payments endpoint)
+        // envName/boundCred 已在函数顶部统一解析过（供签名校验判断用），这里直接复用
+        // envName/boundCred were already resolved at the top of this handler (needed for the signature check), reused directly here
+        const run = async () => {
+          const result = await companyClientService.handleVaultAssetAddedWebhook(data, workspaceId, envName);
+          console.log(`[FB] vault_account.asset.added 处理结果: action=${result.action} vault=${data?.accountId} asset=${data?.assetId}`);
+          vaultAssetLog.add({ _receivedAt: new Date().toISOString(), workspaceId, data, env: envName, ...result });
+        };
+        if (boundCred) {
+          await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+          await requestContext.runWithClientId(boundCred.clientId, run);
+        } else {
+          await run();
+        }
+      } else if (isWalletAssetAdded) {
+        // 白名单钱包（External/Internal）新挂载了一个资产 → 解析链信息缓存 + 联动写入交易对手
+        // 地址簿 → 未关联本公司客户且 workspace 唯一绑定一个本公司客户时自动关联。全程不调用
+        // Sumsub API（纯本地表操作），不需要 isCreate/isVaultAssetAdded 分支那套凭证解析 +
+        // runWithClientId 包裹，env 由 handleWalletAssetAddedWebhook() 内部自行解析
+        // （见该函数头部注释）。
+        // A whitelisted wallet (External/Internal) just had a new asset attached -> resolve chain
+        // info into the cache + write through to the counterparty directory -> auto-link a company
+        // client when unlinked and the workspace has exactly one bound. Never calls the Sumsub API
+        // (pure local-table operations), so it doesn't need the credential-resolution +
+        // runWithClientId wrapping used by the isCreate/isVaultAssetAdded branches — env is resolved
+        // internally by handleWalletAssetAddedWebhook() (see that function's header comment).
+        const result = await whitelistAddressService.handleWalletAssetAddedWebhook(eventType, data, workspaceId);
+        console.log(`[FB] ${eventType} 处理结果: action=${result.action} wallet=${data?.walletId} asset=${data?.assetId}`);
+        whitelistWalletAssetLog.add({ _receivedAt: new Date().toISOString(), eventType, workspaceId, data, ...result });
       }
-      // 上下分：若该交易是「出金」流程发起的（best-effort，未命中静默跳过），解除冻结 + 调用
-      // Integral 扣减并标记完成
-      // Top-up/withdraw: if this transaction was initiated by the "withdraw" flow (best-effort,
-      // silently skipped on no match), release the hold + call Integral to debit and mark it completed
-      await balanceOps.handleWithdrawCompleted(fbTxnId, txHash);
-    } else if (isVaultAssetAdded) {
-      // Vault 账户新挂载了一个资产 → 解析地址+链信息缓存 → 未登记绑定且 workspace 唯一绑定
-      // 一个本公司客户时自动绑定 Vault/Payment（同一套 workspaceId → Sumsub 凭证解析逻辑，
-      // 复用 isCreate 分支已有的模式，因为自动绑定也会调用 Sumsub payments 接口）
-      // A Vault account just had a new asset attached -> resolve address+chain info into the
-      // cache -> auto-bind Vault/Payment when unbound and the workspace has exactly one company
-      // client (same workspaceId -> Sumsub credential resolution as the isCreate branch above,
-      // since auto-binding also calls the Sumsub payments endpoint)
-      // envName/boundCred 已在函数顶部统一解析过（供签名校验判断用），这里直接复用
-      // envName/boundCred were already resolved at the top of this handler (needed for the signature check), reused directly here
-      const run = async () => {
-        const result = await companyClientService.handleVaultAssetAddedWebhook(data, workspaceId, envName);
-        console.log(`[FB] vault_account.asset.added 处理结果: action=${result.action} vault=${data?.accountId} asset=${data?.assetId}`);
-        vaultAssetLog.add({ _receivedAt: new Date().toISOString(), workspaceId, data, env: envName, ...result });
-      };
-      if (boundCred) {
-        await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
-        await requestContext.runWithClientId(boundCred.clientId, run);
-      } else {
-        await run();
-      }
-    } else if (isWalletAssetAdded) {
-      // 白名单钱包（External/Internal）新挂载了一个资产 → 解析链信息缓存 + 联动写入交易对手
-      // 地址簿 → 未关联本公司客户且 workspace 唯一绑定一个本公司客户时自动关联。全程不调用
-      // Sumsub API（纯本地表操作），不需要 isCreate/isVaultAssetAdded 分支那套凭证解析 +
-      // runWithClientId 包裹，env 由 handleWalletAssetAddedWebhook() 内部自行解析
-      // （见该函数头部注释）。
-      // A whitelisted wallet (External/Internal) just had a new asset attached -> resolve chain
-      // info into the cache + write through to the counterparty directory -> auto-link a company
-      // client when unlinked and the workspace has exactly one bound. Never calls the Sumsub API
-      // (pure local-table operations), so it doesn't need the credential-resolution +
-      // runWithClientId wrapping used by the isCreate/isVaultAssetAdded branches — env is resolved
-      // internally by handleWalletAssetAddedWebhook() (see that function's header comment).
-      const result = await whitelistAddressService.handleWalletAssetAddedWebhook(eventType, data, workspaceId);
-      console.log(`[FB] ${eventType} 处理结果: action=${result.action} wallet=${data?.walletId} asset=${data?.assetId}`);
-      whitelistWalletAssetLog.add({ _receivedAt: new Date().toISOString(), eventType, workspaceId, data, ...result });
+      if (eventKey) await webhookEventPersist.markDone(eventKey);
+    } catch (dispatchErr) {
+      // 标记为 error 而不是删除认领记录——此时已经给 Fireblocks 回过 200，它不会因为这里失败而
+      // 重发；保留这行记录供运营排查，需要重跑就用已有的 /test/outbound、/test/inbound 手动模拟，
+      // 与 tr-hash-sync-persistence-service.js 的 markFailed() 是同一套"失败不删、不自动重试"的约定。
+      // Marked as error rather than deleted — we've already returned 200 to Fireblocks by this point,
+      // so it won't redeliver because of a failure here; the row is kept for ops troubleshooting, and
+      // a manual rerun uses the existing /test/outbound, /test/inbound mocks — the same "keep failures
+      // around, don't auto-retry" convention as tr-hash-sync-persistence-service.js's markFailed().
+      if (eventKey) await webhookEventPersist.markError(eventKey, dispatchErr.message);
+      throw dispatchErr;
     }
   } catch (e) {
     console.error('[FB] Webhook 处理异常:', e.message, e.stack?.split('\n')[1] || '');

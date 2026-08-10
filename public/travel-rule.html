@@ -132,7 +132,11 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <option value="mailtrap">🧪 Mailtrap（测试，不会真正投递）</option>
     <option value="real">📮 真实邮箱（实际发送给客户）</option>
   </select>
-  <span id="mail-mode-warning" style="display:none;color:#991b1b;font-weight:700;margin-left:6px">⚠️ 真实模式未配置 SMTP，发信会被跳过</span>
+  <select id="mail-transport-select" onchange="setMailTransport(this.value)" style="display:none;width:auto;padding:5px 10px;font-size:12px;margin-left:6px">
+    <option value="smtp">✉️ SMTP</option>
+    <option value="graph">🟦 Microsoft Graph</option>
+  </select>
+  <span id="mail-mode-warning" style="display:none;color:#991b1b;font-weight:700;margin-left:6px">⚠️ 真实模式未配置，发信会被跳过</span>
   <span id="prod-warning-bar" style="display:none">⚠️ 正在操作 Production 生产环境，将产生真实记录</span>
 </div>
 
@@ -1185,7 +1189,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="row">
       <div class="col"><label>币种 currencyCode（选填）</label><input id="cpd-currency" placeholder="ETH"/></div>
       <div class="col"><label>链 cryptoChain（选填）</label><input id="cpd-chain" placeholder="ETH"/></div>
-      <div class="col"><label>所属 Fireblocks Workspace（选填）</label><input id="cpd-ws" placeholder="webhook payload.workspaceId"/></div>
+      <div class="col"><label>所属 Fireblocks Workspace（选填）</label><select id="cpd-ws"><option value="">— 不指定 —</option></select></div>
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>关联本公司客户（选填）</label><select id="cpd-client"><option value="">— 不关联 —</option></select></div>

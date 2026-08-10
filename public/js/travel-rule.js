@@ -210,13 +210,14 @@ function restoreCredentialSelection() {
   selectTopBarCredential();
 }
 
-// 邮件发送模式（Mailtrap 测试 / 真实投递）：读取当前模式并同步下拉框 + 未配置提示；
-// setMailMode() 在切换时调用，失败则把下拉框还原回切换前的值，避免 UI 显示与服务端实际生效
-// 的模式不一致。
-// Email send mode (Mailtrap test / real delivery): reads the current mode and syncs the dropdown +
-// the "not configured" hint; setMailMode() is called on toggle — on failure it reverts the dropdown
-// to its pre-toggle value, avoiding the UI showing a mode that isn't actually in effect server-side.
-let MAIL_SETTINGS = { mode: 'mailtrap', mailtrapConfigured: false, realConfigured: false };
+// 邮件发送模式（Mailtrap 测试 / 真实投递，真实投递下再选 SMTP / Graph）：读取当前设置并同步两个
+// 下拉框 + 未配置提示；setMailMode()/setMailTransport() 在切换时调用，失败则把下拉框还原回切换前
+// 的值，避免 UI 显示与服务端实际生效的设置不一致。
+// Email send mode (Mailtrap test / real delivery, with an SMTP / Graph choice within real delivery):
+// reads the current settings and syncs both dropdowns + the "not configured" hint; setMailMode()/
+// setMailTransport() are called on toggle — on failure they revert the dropdown to its pre-toggle
+// value, avoiding the UI showing a setting that isn't actually in effect server-side.
+let MAIL_SETTINGS = { mode: 'mailtrap', realTransport: 'smtp', mailtrapConfigured: false, smtpConfigured: false, graphConfigured: false, realConfigured: false };
 
 async function loadMailSettings() {
   try {
@@ -225,6 +226,11 @@ async function loadMailSettings() {
   } catch {}
   const sel = g('mail-mode-select');
   if (sel) sel.value = MAIL_SETTINGS.mode;
+  const transportSel = g('mail-transport-select');
+  if (transportSel) {
+    transportSel.value = MAIL_SETTINGS.realTransport;
+    transportSel.style.display = MAIL_SETTINGS.mode === 'real' ? '' : 'none';
+  }
   renderMailModeWarning();
 }
 
@@ -232,6 +238,8 @@ function renderMailModeWarning() {
   const warn = g('mail-mode-warning');
   if (!warn) return;
   const configured = MAIL_SETTINGS.mode === 'real' ? MAIL_SETTINGS.realConfigured : MAIL_SETTINGS.mailtrapConfigured;
+  const label = MAIL_SETTINGS.mode === 'real' ? (MAIL_SETTINGS.realTransport === 'graph' ? 'Graph' : 'SMTP') : 'Mailtrap';
+  warn.textContent = `⚠️ 真实模式未配置 ${label}，发信会被跳过`;
   warn.style.display = configured ? 'none' : '';
 }
 
@@ -241,10 +249,27 @@ async function setMailMode(mode) {
     const resp = await api('/api/mail-settings', 'PUT', { mode });
     if (!resp.success) throw new Error(resp.error || '切换失败');
     MAIL_SETTINGS.mode = mode;
+    const transportSel = g('mail-transport-select');
+    if (transportSel) transportSel.style.display = mode === 'real' ? '' : 'none';
     renderMailModeWarning();
   } catch (e) {
     alert(`切换邮件模式失败: ${e.message}`);
     const sel = g('mail-mode-select');
+    if (sel) sel.value = prev;
+  }
+}
+
+async function setMailTransport(transport) {
+  const prev = MAIL_SETTINGS.realTransport;
+  try {
+    const resp = await api('/api/mail-settings/real-transport', 'PUT', { transport });
+    if (!resp.success) throw new Error(resp.error || '切换失败');
+    MAIL_SETTINGS.realTransport = transport;
+    MAIL_SETTINGS.realConfigured = transport === 'graph' ? MAIL_SETTINGS.graphConfigured : MAIL_SETTINGS.smtpConfigured;
+    renderMailModeWarning();
+  } catch (e) {
+    alert(`切换投递方式失败: ${e.message}`);
+    const sel = g('mail-transport-select');
     if (sel) sel.value = prev;
   }
 }
@@ -1414,6 +1439,12 @@ async function loadFbWorkspaceList() {
     // The "import existing client" Workspace picker, same semantics as cc-ws above (also needs to
     // match the real workspaceId in webhook payloads, excludes the synthetic "(default)" entry)
     fillWorkspaceSelect('ci-ws', d.data || [], '— 请选择（先在「Fireblocks Webhook」页添加 Workspace）—');
+    // 对手方地址簿"录入对手方"卡片的 Workspace 选择器，同样语义：要匹配真实 webhook payload 里的
+    // workspaceId，不含合成的 "(default)" 条目，留空即代表不指定
+    // The counterparty directory "add counterparty" card's Workspace picker, same semantics: must
+    // match the real workspaceId in webhook payloads, excludes the synthetic "(default)" entry,
+    // blank means unspecified
+    fillWorkspaceSelect('cpd-ws', d.data || [], '— 不指定 —');
     // 「TR记录」页三个 Workspace 筛选下拉（用于查询过滤，用"全部"而非"(default)"作为空值占位）
     // The "TR Records" page's three Workspace filter dropdowns (used for query filtering, "全部"
     // rather than "(default)" as the empty-value placeholder)

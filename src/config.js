@@ -144,6 +144,33 @@ module.exports = {
     realSecure      : process.env.REAL_SMTP_SECURE === 'true',
     realFromName    : process.env.REAL_EMAIL_FROM_NAME    || process.env.EMAIL_FROM_NAME    || 'Travel Rule System',
     realFromAddress : process.env.REAL_EMAIL_FROM_ADDRESS || process.env.EMAIL_FROM_ADDRESS || 'noreply@example.com',
+
+    // 「真实模式」具体走哪种投递方式：'smtp'（默认，即上面 realHost 等字段）或 'graph'
+    // （Microsoft Graph API，见 modules/src/notification/graph-mail-transport.js）。公司 M365 租户
+    // 一旦禁用了 SMTP AUTH，nodemailer 走 SMTP 协议本身就走不通，官方替代方案是 Graph API 的
+    // sendMail 接口（HTTPS + OAuth2 client credentials，不依赖 SMTP 协议）。申请好 Azure AD App
+    // Registration（Mail.Send 应用程序权限）后，把这个变量切成 'graph' 即完成切换，不需要再改代码；
+    // 在拿到凭证之前保持 'smtp' 默认值，行为与改动前完全一致。
+    // Which delivery method "real mode" actually uses: 'smtp' (default, the realHost fields above) or
+    // 'graph' (Microsoft Graph API, see modules/src/notification/graph-mail-transport.js). Once a
+    // company M365 tenant disables SMTP AUTH, nodemailer's SMTP protocol simply can't get through —
+    // the official replacement is Graph API's sendMail endpoint (HTTPS + OAuth2 client credentials,
+    // no dependency on the SMTP protocol). After provisioning an Azure AD App Registration (Mail.Send
+    // application permission), flipping this to 'graph' completes the switch with no further code
+    // changes; until credentials are provisioned it stays at the 'smtp' default, behaving identically
+    // to before this change.
+    realTransport     : process.env.REAL_MAIL_TRANSPORT || 'smtp',
+    graphTenantId     : process.env.GRAPH_TENANT_ID,
+    graphClientId     : process.env.GRAPH_CLIENT_ID,
+    graphClientSecret : process.env.GRAPH_CLIENT_SECRET,
+    // Graph 用它作为 POST /users/{mailbox}/sendMail 的路径参数——发件人身份由这个邮箱本身决定，
+    // 不像 SMTP 的 from 字段那样可以自由指定；默认复用 REAL_EMAIL_FROM_ADDRESS，也可以单独用
+    // GRAPH_SENDER_MAILBOX 覆盖（例如实际发信邮箱与"回复显示地址"需要不同时）。
+    // Graph uses this as the path parameter for POST /users/{mailbox}/sendMail — the sender identity
+    // is fixed to this mailbox, unlike SMTP's freely-settable from field; defaults to reusing
+    // REAL_EMAIL_FROM_ADDRESS, or can be overridden independently via GRAPH_SENDER_MAILBOX (e.g. when
+    // the actual sending mailbox needs to differ from the displayed reply address).
+    graphSenderMailbox: process.env.GRAPH_SENDER_MAILBOX || process.env.REAL_EMAIL_FROM_ADDRESS,
   },
 
   app: {

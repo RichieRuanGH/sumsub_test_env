@@ -15,10 +15,12 @@
  * name source (e.g. a Fireblocks transaction memo, an internal userId).
  */
 const nodemailer = require('nodemailer');
+const { GraphMailTransport } = require('./graph-mail-transport');
 
 class NotificationService {
   /**
    * @param {object} config
+   * @param {string} [config.transport]  - 'smtp'（默认）| 'graph'，见 getMailer()
    * @param {string} config.host
    * @param {number} config.port
    * @param {boolean} [config.secure]
@@ -26,6 +28,10 @@ class NotificationService {
    * @param {string} config.pass
    * @param {string} [config.fromName]
    * @param {string} [config.fromAddress]
+   * @param {string} [config.graphTenantId]
+   * @param {string} [config.graphClientId]
+   * @param {string} [config.graphClientSecret]
+   * @param {string} [config.graphSenderMailbox]
    * @param {string} config.appBaseUrl   - 保留用于极端兜底（Sumsub 未返回 link 时的内部页面拼接，见 travel-rule-service.js 的 resolveSdkUrl）
    * @param {number} [config.sdkTtlSecs] - 用于邮件文案里的"链接将在 N 小时后过期"
    */
@@ -34,19 +40,40 @@ class NotificationService {
     this._mailer = null;
   }
 
+  /**
+   * 按 config.transport 返回 nodemailer transporter 或 GraphMailTransport 实例——两者都暴露
+   * async sendMail({from,to,subject,html}) 方法，下面四个 send*Email() 业务方法不需要关心
+   * 具体是哪一种，调用方式完全一致。'graph' 用于公司 M365 租户禁用了 SMTP AUTH 的场景，
+   * 见 graph-mail-transport.js 头部注释。
+   * Returns either an nodemailer transporter or a GraphMailTransport instance depending on
+   * config.transport — both expose an async sendMail({from,to,subject,html}) method, so the four
+   * send*Email() business methods below don't need to care which one it is, calling them identically
+   * either way. 'graph' is for when a company M365 tenant has disabled SMTP AUTH — see the header
+   * comment on graph-mail-transport.js.
+   */
   getMailer() {
     if (!this._mailer) {
-      this._mailer = nodemailer.createTransport({
-        host: this.config.host,
-        port: this.config.port,
-        secure: !!this.config.secure,
-        auth: { user: this.config.user, pass: this.config.pass },
-      });
+      if (this.config.transport === 'graph') {
+        this._mailer = new GraphMailTransport({
+          tenantId: this.config.graphTenantId,
+          clientId: this.config.graphClientId,
+          clientSecret: this.config.graphClientSecret,
+          senderMailbox: this.config.graphSenderMailbox,
+        });
+      } else {
+        this._mailer = nodemailer.createTransport({
+          host: this.config.host,
+          port: this.config.port,
+          secure: !!this.config.secure,
+          auth: { user: this.config.user, pass: this.config.pass },
+        });
+      }
     }
     return this._mailer;
   }
 
   isConfigured() {
+    if (this.config.transport === 'graph') return this.getMailer().isConfigured();
     return !!(this.config.user && this.config.pass);
   }
 

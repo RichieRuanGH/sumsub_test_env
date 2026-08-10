@@ -28,6 +28,19 @@ services:
       - INTEGRAL_USERNAME=${INTEGRAL_USERNAME}
       - INTEGRAL_PASSWORD=${INTEGRAL_PASSWORD}
       - CREDENTIAL_ENCRYPTION_KEY=${CREDENTIAL_ENCRYPTION_KEY}
+      - DATABASE_URL=${DATABASE_URL}
+      - REAL_SMTP_HOST=${REAL_SMTP_HOST}
+      - REAL_SMTP_PORT=${REAL_SMTP_PORT}
+      - REAL_SMTP_USER=${REAL_SMTP_USER}
+      - REAL_SMTP_PASS=${REAL_SMTP_PASS}
+      - REAL_SMTP_SECURE=${REAL_SMTP_SECURE}
+      - REAL_EMAIL_FROM_NAME=${REAL_EMAIL_FROM_NAME}
+      - REAL_EMAIL_FROM_ADDRESS=${REAL_EMAIL_FROM_ADDRESS}
+      - REAL_MAIL_TRANSPORT=${REAL_MAIL_TRANSPORT}
+      - GRAPH_TENANT_ID=${GRAPH_TENANT_ID}
+      - GRAPH_CLIENT_ID=${GRAPH_CLIENT_ID}
+      - GRAPH_CLIENT_SECRET=${GRAPH_CLIENT_SECRET}
+      - GRAPH_SENDER_MAILBOX=${GRAPH_SENDER_MAILBOX}
       - LOG_LEVEL=debug
     volumes:
       - ./src:/app/src
@@ -77,6 +90,7 @@ services:
       - ./docker/init_tr_hash_sync_pending.sql:/docker-entrypoint-initdb.d/18_init_tr_hash_sync_pending.sql
       - ./docker/init_inbound_check_submissions.sql:/docker-entrypoint-initdb.d/19_init_inbound_check_submissions.sql
       - ./docker/init_fireblocks_webhook_events.sql:/docker-entrypoint-initdb.d/20_init_fireblocks_webhook_events.sql
+      - ./docker/init_mail_settings_real_transport.sql:/docker-entrypoint-initdb.d/21_init_mail_settings_real_transport.sql
     networks:
       - sumsub-network
     restart: unless-stopped

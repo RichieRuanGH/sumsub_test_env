@@ -91,4 +91,5 @@ module.exports = {
   sendTransactionEmail: async (...args) => (await pickModule()).sendTransactionEmail(...args),
   sendAutomationOutcomeEmail: async (...args) => (await pickModule()).sendAutomationOutcomeEmail(...args),
   sendWalletVerificationEmail: async (...args) => (await pickModule()).sendWalletVerificationEmail(...args),
+  sendVaultUnboundAlertEmail: async (...args) => (await pickModule()).sendVaultUnboundAlertEmail(...args),
 };

@@ -564,12 +564,25 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
       }
     }
 
-    // 步骤4：发送邮件（有 SDK 链接则附上，否则发纯通知）
+    // 步骤4：仅在这一步已经拿到真实 SDK 链接（trStatus==='sdk_created'，即直接 API 同步失败、
+    // 退回 WebSDK 兜底的场景）时才发信——此时链接就是客户完成 TR 的唯一入口，不发不行。
+    // trStatus==='created'（直接 API 成功）此刻还没有 sdkUrl，且大多数这类交易根本不会进
+    // onHold、无需客户做任何事，2026-08-10 改为不再发"已收到/处理中"这类无实质内容的通知——
+    // 真正需要客户操作时（收到 applicantKytOnHold 且查到待处理 action），由
+    // unhosted-wallet-service.js 的 onHold 补救逻辑单独生成链接并发信，不在这里重复通知。
     // 收件邮箱/称呼：Step 0 命中已登记公司客户时优先用其 notify_email/company name（与出金自动化
     // 场景1的路由方式保持一致，不看 KYB 状态——这是"是否已登记"的判断，不是"是否可复用身份"的判断）；
     // 未命中则退回 txnInfo.userEmail（customerRefId 猜测/默认邮箱），toName 留空由邮件模板统一显示
     // "Customer"，不使用未经验证的 Fireblocks 姓名字段。
-    // Step 4: send email (with the SDK link attached when available, otherwise a plain notice).
+    // Step 4: only send when this step already produced a real SDK link (trStatus==='sdk_created' —
+    // the direct API failed synchronously and fell back to WebSDK) — in that case the link is the
+    // client's only way to complete the TR, so it must be sent.
+    // When trStatus==='created' (the direct API succeeded), there's no sdkUrl yet at this point, and
+    // most such transactions never go on hold at all — no client action is ever needed. As of
+    // 2026-08-10 this no longer sends a content-free "received/processing" notice for that case —
+    // when client action genuinely becomes necessary (applicantKytOnHold arrives and a pending
+    // action is found), unhosted-wallet-service.js's onHold remediation generates the link and sends
+    // its own email; this step doesn't duplicate that notification.
     // Recipient/greeting: when Step 0 matched a registered company client, prefer its
     // notify_email/company name (consistent with outbound automation Scenario 1's routing —
     // regardless of KYB status, since this is a "is it registered" question, not an "is identity
@@ -579,11 +592,13 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     const notifyEmail = inboundClient?.notify_email || txnInfo.userEmail;
     const notifyName  = inboundClient?.company_info?.companyName;
     let emailSent = false;
-    if (notifyEmail) {
+    if (sdkUrl && notifyEmail) {
       await notify.sendTransactionEmail({ toEmail: notifyEmail, toName: notifyName, sdkUrl, txnInfo });
       emailSent = true;
-    } else {
+    } else if (sdkUrl) {
       console.warn('[FB] 入金：无目标邮箱，跳过发送');
+    } else {
+      console.log(`[FB] 入金：TR 提交完成 (status=${trStatus})，暂无需客户操作的链接，跳过通知邮件`);
     }
     return { action: 'inbound_tr', trTxnId, trStatus, frozen, frozenAt, emailSent, emailTo: notifyEmail || null, sdkToken: sdkToken || null, sumsubApplicantId: sumsubApplicantId || null, txnInfo };
   }

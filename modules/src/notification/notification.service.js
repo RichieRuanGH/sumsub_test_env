@@ -513,6 +513,104 @@ class NotificationService {
     console.log(`[NotificationModule] 自动化结果通知邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
     return info;
   }
+
+  /**
+   * 运维告警邮件：vault_account.asset.added 自动绑定流程因"该 workspace 下候选本公司客户数
+   * 不是恰好1个"（0个或≥2个）而跳过自动绑定时发出，提醒运营尽快手动完成绑定——否则这个新
+   * vault/地址后续产生的出金交易会因为找不到已登记客户身份，退化走匿名的通用分支1/2，而不是
+   * 场景1的全自动直连流程。收件人固定是运维/合规内部邮箱（DEFAULT_NOTIFY_EMAIL），不是客户，
+   * 所以不复用 formatRecipients() 的 toName 称呼逻辑，纯内部告警文案。
+   * Ops alert email: sent when the vault_account.asset.added auto-bind flow skips binding because
+   * the workspace's candidate company-client count isn't exactly 1 (zero or 2+), prompting ops to
+   * complete the binding manually ASAP — otherwise outbound transactions from this new vault/address
+   * will fall through to the generic anonymous Branch 1/2 flow instead of Scenario 1's fully
+   * automated path, since no registered client identity can be found. The recipient is a fixed
+   * internal ops/compliance mailbox (DEFAULT_NOTIFY_EMAIL), not a customer, so this doesn't reuse
+   * formatRecipients()'s toName greeting logic — it's a plain internal alert.
+   */
+  async sendVaultUnboundAlertEmail({ toEmail, workspaceId, vaultAccountId, address, assetId, network, reason, candidateClientIds = [] }) {
+    if (!this.isConfigured()) {
+      console.warn('[NotificationModule] 邮件未配置,跳过发送');
+      return null;
+    }
+    const reasonLabel = reason === 'multiple_clients_for_workspace'
+      ? `Ambiguous — ${candidateClientIds.length} candidate company clients are bound to this workspace (IDs: ${candidateClientIds.join(', ') || '-'})`
+      : 'No company client is bound to this workspace yet';
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"/></head>
+<body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr><td align="center" style="padding:32px 16px">
+<table width="600" cellpadding="0" cellspacing="0"
+  style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
+  <tr><td style="background:linear-gradient(135deg,#7c2d12,#b45309);padding:28px 32px">
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">⚠️ New Vault/Address Not Bound to a Company Client</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.7);font-size:13px">Action needed before outbound Travel Rule submission can be automated</p>
+  </td></tr>
+  <tr><td style="padding:32px">
+    <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
+      A new asset wallet was just added on a registered Fireblocks Workspace, but it could not be
+      auto-bound to a company client (<strong>${reasonLabel}</strong>). Until this is bound manually,
+      outbound transactions from this address cannot go through the fully automated Travel Rule
+      submission path.
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0"
+      style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb">
+      <tr style="background:#f8fafc">
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%">Workspace ID</td>
+        <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;word-break:break-all">${workspaceId || '-'}</td>
+      </tr>
+      <tr>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Vault Account ID</td>
+        <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${vaultAccountId || '-'}</td>
+      </tr>
+      <tr style="background:#f8fafc">
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Address</td>
+        <td style="padding:10px 16px;font-size:11px;color:#374151;font-family:monospace;border-top:1px solid #e5e7eb;word-break:break-all">${address || '-'}</td>
+      </tr>
+      <tr>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;border-top:1px solid #e5e7eb">Asset / Network</td>
+        <td style="padding:10px 16px;font-size:14px;color:#1a1a2e;font-weight:700;border-top:1px solid #e5e7eb">${assetId || '-'}${network ? ` (${network})` : ''}</td>
+      </tr>
+    </table>
+    <p style="color:#6b7280;font-size:13px;margin:20px 0 0">
+      Please go to <strong>Company Client Management</strong> and bind this vault/address to the
+      correct company client as soon as possible.
+    </p>
+  </td></tr>
+  <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+
+    const text = [
+      'A new asset wallet was added on a registered Fireblocks Workspace but could not be auto-bound to a company client.',
+      `Reason: ${reasonLabel}`,
+      '',
+      `Workspace ID: ${workspaceId || '-'}`,
+      `Vault Account ID: ${vaultAccountId || '-'}`,
+      `Address: ${address || '-'}`,
+      `Asset / Network: ${assetId || '-'}${network ? ` (${network})` : ''}`,
+      '',
+      'Please bind this vault/address to the correct company client as soon as possible — until then, outbound transactions from it cannot complete automated Travel Rule submission.',
+    ].join('\n');
+
+    const info = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: '[Travel Rule] Action Needed: New Vault/Address Not Bound to a Company Client',
+      html,
+      text,
+    });
+    console.log(`[NotificationModule] Vault 未绑定告警邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
+    return info;
+  }
 }
 
 module.exports = { NotificationService };

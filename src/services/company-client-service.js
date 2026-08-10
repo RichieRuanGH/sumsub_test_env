@@ -18,6 +18,8 @@ const applicantService     = require('./applicant-service');
 const walletService         = require('./wallet-address-service');
 const companyClientPersist  = require('./company-client-persistence-service');
 const vaultAddressService   = require('./fireblocks-vault-address-service');
+const notify                 = require('./notification-service');
+const config                 = require('../config');
 
 /**
  * 校验各支付方式类型的必填字段（依 https://docs.sumsub.com/reference/add-payment-method 的
@@ -526,9 +528,33 @@ async function handleVaultAssetAddedWebhook(data, workspaceId, env) {
 
   const candidates = await companyClientPersist.listClientsByWorkspace(workspaceId);
   if (candidates.length !== 1) {
+    const reason = candidates.length === 0 ? 'no_client_for_workspace' : 'multiple_clients_for_workspace';
+    // 最佳努力发一封运维告警邮件——不能自动绑定意味着这个 vault/地址后续出金会退化走匿名
+    // 通用分支1/2，需要运营尽快去"本公司客户管理"手动绑定；邮件发送失败/未配置收件邮箱都只
+    // console.warn，不影响本次 webhook 处理本身已经完成的判断结果（跳过绑定这件事已经发生，
+    // 不能因为告警邮件失败就让整个 webhook 事件被标记为 error）。
+    // Best-effort ops alert email — being unable to auto-bind means outbound transactions from
+    // this vault/address will fall through to the generic anonymous Branch 1/2 flow; ops needs to
+    // manually bind it via "Company Client Management" ASAP. A send failure/missing recipient only
+    // logs a warning and doesn't affect the outcome already decided by this webhook call (the skip
+    // already happened — a failed alert email shouldn't make the whole webhook event get marked
+    // as an error).
+    if (config.mail.defaultNotifyEmail) {
+      try {
+        await notify.sendVaultUnboundAlertEmail({
+          toEmail: config.mail.defaultNotifyEmail,
+          workspaceId, vaultAccountId: String(vaultAccountId), address: cached.address,
+          assetId, network: cached.network, reason, candidateClientIds: candidates.map(c => c.id),
+        });
+      } catch (e) {
+        console.warn(`[Company Client] Vault 未绑定告警邮件发送失败 (workspaceId=${workspaceId}, vaultAccountId=${vaultAccountId}):`, e.message);
+      }
+    } else {
+      console.warn(`[Company Client] 未配置 DEFAULT_NOTIFY_EMAIL，跳过 Vault 未绑定告警邮件 (workspaceId=${workspaceId}, vaultAccountId=${vaultAccountId})`);
+    }
     return {
       action: 'skipped',
-      reason: candidates.length === 0 ? 'no_client_for_workspace' : 'multiple_clients_for_workspace',
+      reason,
       candidateClientIds: candidates.map(c => c.id),
       cached,
     };

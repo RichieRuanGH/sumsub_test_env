@@ -2,10 +2,14 @@ const express = require('express');
 const cors    = require('cors');
 const morgan  = require('morgan');
 const axios   = require('axios');
+const session = require('express-session');
+const PgSession = require('connect-pg-simple')(session);
 const config  = require('./config');
 const { sumsubGet, sumsubPost } = require('./services/sumsub-client');
 const freezeStore = require('./services/freeze-store');
 const inboundFreezePersist = require('./services/inbound-freeze-persistence-service');
+const { requireAuth, auditLog } = require('./middleware/auth-middleware');
+const authRoutes = require('./routes/auth-routes');
 
 const app  = express();
 const PORT = config.app.port;
@@ -18,6 +22,46 @@ app.use((req, res, next) => {
   if (req.path.startsWith('/api/tr/webhook') || req.path.startsWith('/api/fireblocks/webhook')) return next();
   express.json()(req, res, next);
 });
+
+// 登录网关 + 手动操作审计日志（AUTH_ENABLED=false 时 requireAuth 直接放行，见 config.js 里
+// auth.enabled 的注释）。插在 express.static 之前，让静态页面（travel-rule.html 等）也一并
+// 受登录墙保护，不是只挡 /api/*。
+// Login gate + manual-operation audit log (when AUTH_ENABLED=false, requireAuth passes everything
+// through unconditionally — see the comment on auth.enabled in config.js). Inserted before
+// express.static so static pages (travel-rule.html, etc.) are also covered by the login wall, not
+// just /api/*.
+//
+// session/authRoutes 只在 AUTH_ENABLED=true 时才挂载——express-session 每次请求都要读写
+// PgSession 的连接池，如果无条件挂载，AUTH_ENABLED=false 时也会对每个请求（包括两个 webhook）
+// 尝试连数据库，DATABASE_URL 没配置的部署就会被这个新功能拖下水，违反"不影响现有逻辑"。
+// requireAuth/auditLog 本身不碰数据库（前者关了直接 next()，后者内部已有
+// dbClient.isConfigured() 兜底），可以放心无条件挂载。
+// session/authRoutes are only mounted when AUTH_ENABLED=true — express-session touches PgSession's
+// connection pool on every request; mounting it unconditionally would mean AUTH_ENABLED=false
+// deployments (including the two webhooks) also attempt a DB connection on every request, dragging
+// down any deployment that doesn't have DATABASE_URL configured — violating "don't affect existing
+// logic". requireAuth/auditLog themselves never touch the database (the former just calls next()
+// when disabled, the latter already guards on dbClient.isConfigured() internally), so they're safe
+// to mount unconditionally.
+if (config.auth.enabled) {
+  if (config.auth.behindReverseProxy) app.set('trust proxy', 1);
+  app.use(session({
+    store: new PgSession({ conString: config.database.url, tableName: 'session', createTableIfMissing: false }),
+    secret: config.auth.sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    rolling: true, // 每次请求都刷新过期时间——实现"闲置 N 分钟自动登出"，而不是固定 N 分钟后到期
+    cookie: {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: config.auth.cookieSecure,
+      maxAge: config.auth.idleTimeoutMins * 60 * 1000,
+    },
+  }));
+  app.use('/auth', authRoutes);
+}
+app.use(requireAuth);
+app.use(auditLog);
 
 app.use(express.static('public'));
 app.use(cors());

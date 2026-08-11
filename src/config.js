@@ -197,6 +197,31 @@ module.exports = {
     url: process.env.DATABASE_URL || null,
   },
 
+  // 登录认证 + 手动操作审计日志。AUTH_ENABLED 默认 false——代码全部部署上去但登录墙不生效，
+  // 现有的所有页面/接口行为不变；确认在测试环境跑通后再手动切 true 正式启用，不需要等两次发布。
+  // Login auth + manual-operation audit log. AUTH_ENABLED defaults to false — all the code ships
+  // but the login gate stays inactive, every existing page/endpoint behaves unchanged; flip it to
+  // true once verified in a test environment, no need for a second release to turn it on.
+  auth: {
+    enabled: process.env.AUTH_ENABLED === 'true',
+    sessionSecret: process.env.SESSION_SECRET,
+    // 闲置超时分钟数：配合 express-session 的 rolling:true（见 index.js），每次请求都会刷新这个
+    // 倒计时，只有连续 N 分钟没有任何请求才会话失效——不是"登录后固定 N 分钟到期"。
+    // Idle-timeout minutes: combined with express-session's rolling:true (see index.js), every
+    // request resets this countdown — the session only expires after N minutes with zero requests,
+    // not a flat N minutes after login.
+    idleTimeoutMins: parseInt(process.env.SESSION_IDLE_TIMEOUT_MINS) || 5,
+    // 公司服务器是否部署在 HTTPS 反向代理（nginx/Caddy 等）之后——目前还不确定，先把功能做完，
+    // 用这一个开关同时控制 trust proxy 和 cookie secure 标志，部署时确认了直接改 .env 重启即可
+    // 切换，不需要碰代码。
+    // Whether the company server sits behind an HTTPS reverse proxy (nginx/Caddy, etc.) — not yet
+    // confirmed; the feature is built regardless, gated by this one flag that controls both trust
+    // proxy and the cookie secure flag together — once confirmed at deploy time, just flip .env and
+    // restart, no code change needed.
+    behindReverseProxy: process.env.BEHIND_REVERSE_PROXY === 'true',
+    cookieSecure: process.env.BEHIND_REVERSE_PROXY === 'true',
+  },
+
   // Integral（客户交易账户余额上下分对接，占位凭证——尚未拿到真实账号时 integral-client.js 会
   // 优雅降级为返回明确标记的 stub 数据，不影响上下分功能其余部分（冻结台账/审核队列/前端）可测。
   // Integral (client trading-account balance top-up/withdraw integration, placeholder credentials —

@@ -54,10 +54,13 @@ src/config.js                                # New config.auth block
 src/index.js                                 # Wires in the session middleware + requireAuth + auditLog + /auth routes
 src/middleware/auth-middleware.js            # requireAuth() / auditLog()
 src/routes/auth-routes.js                    # POST /auth/login, /auth/logout, GET /auth/me
+src/routes/audit-log-routes.js               # GET /api/audit-log (audit log queries)
 src/services/user-persistence-service.js     # CRUD on app_users + bcrypt password verification
-src/services/audit-log-service.js            # Writes to app_audit_log + redaction
+src/services/audit-log-service.js            # Writes to app_audit_log + redaction + queries
 public/login.html                            # Login page (fully inline CSS/JS, no separate static assets)
+public/travel-rule.html + js/travel-rule.js  # The "📜 Audit Log" viewer page (p-auditlog panel + loadAuditLog())
 scripts/create-admin-user.js                 # CLI: creates an account (v1 has no self-registration, no admin UI)
+scripts/change-password.js                   # CLI: changes an existing account's password
 ```
 
 ## 4. Environment Variables
@@ -128,7 +131,9 @@ The `app_audit_log` table records every write request (`POST/PUT/PATCH/DELETE`) 
 
 Login/logout themselves aren't under `/api/*`, so they aren't captured by this generic middleware — but `auth-routes.js` separately calls `audit-log-service.record()` once per login/logout, so those events are still queryable in `app_audit_log` (with `path` being `/auth/login`/`/auth/logout`).
 
-There's no viewer page yet — query the table directly:
+**Viewing it**: the "📜 Audit Log" tab at the top of the Travel Rule page — the list supports filtering by a path keyword and switching the row count (50/100/300), backed by `GET /api/audit-log?limit=&path=` (`src/routes/audit-log-routes.js`). This endpoint is protected by `requireAuth` like every other `/api/*` route — unauthenticated access gets a `401`. It's a GET request itself, so it isn't captured by the `auditLog` middleware (which only records POST/PUT/PATCH/DELETE) — viewing the log doesn't create a log entry about itself.
+
+You can also query the table directly:
 
 ```sql
 SELECT * FROM app_audit_log ORDER BY id DESC LIMIT 50;
@@ -144,7 +149,7 @@ SELECT * FROM app_audit_log ORDER BY id DESC LIMIT 50;
 
 ## 9. Known Limitations (Out of v1 Scope)
 
-- No account-management UI (adding/removing accounts, changing passwords, browsing the audit log) — all of this is currently CLI scripts + direct database queries.
+- No account-management UI (adding/removing accounts, changing passwords) — unlike the audit log, account management doesn't have a frontend page yet, only CLI scripts.
 - No role/permission distinction — the `app_users` table schema leaves room to extend this, but v1 only has one tier: "logged in, or not."
 - `index_codex.js` is out of scope for this change — `package.json`'s actual entry point is `src/index.js`; the former is an unreferenced legacy file.
 

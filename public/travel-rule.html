@@ -164,6 +164,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
   </div>
   <button data-tab="hook" onclick="tab('hook',this)">📡 Webhook</button>
+  <button data-tab="auditlog" onclick="tab('auditlog',this);loadAuditLog()">📜 操作日志</button>
   <button data-tab="deprecated" onclick="tab('deprecated',this)">🗄️ 过期功能</button>
 </nav>
 <div id="nav-breadcrumb"></div>
@@ -801,6 +802,33 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div>❌ <strong>applicantKytTxnRejected</strong> — 交易被拒绝（RED），数据交换失败</div>
       <div>⏸️ <strong>applicantKytOnHold</strong> — 交易挂起，进入人工审核队列</div>
     </div>
+  </div>
+</div>
+
+<!-- ══ 操作日志 ══════════════════════════════════════ -->
+<div id="p-auditlog" class="panel">
+  <div class="info">
+    <strong>📜 手动操作审计日志</strong>
+    记录所有 /api/* 的增删改（POST/PUT/PATCH/DELETE）请求，含操作人、接口路径、状态码、耗时；两个外部 webhook 端点不记录在这里（它们各自有自己的事件日志）。请求体已脱敏，密码/私钥/API密钥等敏感字段会显示为 <code>***</code>。
+  </div>
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>最近操作</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn p" onclick="loadAuditLog()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col"><label>按路径筛选（选填，模糊匹配）</label><input id="al-path" placeholder="如：/api/company-clients" onkeydown="if(event.key==='Enter')loadAuditLog()"/></div>
+      <div class="col"><label>条数</label>
+        <select id="al-limit" onchange="loadAuditLog()">
+          <option value="50">最近 50 条</option>
+          <option value="100" selected>最近 100 条</option>
+          <option value="300">最近 300 条</option>
+        </select>
+      </div>
+    </div>
+    <div id="al-list"><div style="color:#6b7280;font-size:13px">加载中...</div></div>
   </div>
 </div>
 

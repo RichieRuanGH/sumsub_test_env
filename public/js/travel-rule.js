@@ -1515,6 +1515,59 @@ function renderFbWorkspaceList(list) {
     </table>`;
 }
 
+// ── 操作日志 ─────────────────────────────────────────
+// Audit log
+async function loadAuditLog() {
+  const el = g('al-list');
+  el.innerHTML = '<div style="color:#6b7280;font-size:13px">加载中...</div>';
+  try {
+    const limit = v('al-limit') || 100;
+    const path = v('al-path');
+    const qs = `limit=${limit}` + (path ? `&path=${encodeURIComponent(path)}` : '');
+    const d = await api(`/api/audit-log?${qs}`);
+    if (!d.success) { el.innerHTML = `<div style="color:#991b1b;font-size:13px">${d.error}</div>`; return; }
+    renderAuditLog(d.data || []);
+  } catch (e) {
+    el.innerHTML = `<div style="color:#991b1b;font-size:13px">${e.message}</div>`;
+  }
+}
+
+const AUDIT_METHOD_COLOR = { POST: '#059669', PUT: '#d97706', PATCH: '#d97706', DELETE: '#991b1b' };
+
+function renderAuditLog(list) {
+  const el = g('al-list');
+  if (!list.length) {
+    el.innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">没有符合条件的记录</div>';
+    return;
+  }
+  el.innerHTML = `
+    <table style="width:100%;border-collapse:collapse;font-size:12px">
+      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
+        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">操作人</th>
+        <th style="padding:6px 4px">方法</th><th style="padding:6px 4px">路径</th>
+        <th style="padding:6px 4px">状态码</th><th style="padding:6px 4px">耗时</th>
+        <th style="padding:6px 4px">请求体</th>
+      </tr></thead>
+      <tbody>
+        ${list.map(r => {
+          const bodyStr = r.request_body ? JSON.stringify(r.request_body) : '';
+          const bodyShort = bodyStr.length > 80 ? bodyStr.slice(0, 80) + '…' : bodyStr;
+          const okColor = r.status_code && r.status_code < 400 ? '#059669' : '#991b1b';
+          return `
+          <tr style="border-bottom:1px solid #f3f4f6">
+            <td style="padding:6px 4px;color:#9ca3af;white-space:nowrap">${new Date(r.created_at).toLocaleString()}</td>
+            <td style="padding:6px 4px">${r.username || '<span style="color:#9ca3af">未登录</span>'}</td>
+            <td style="padding:6px 4px"><span style="color:${AUDIT_METHOD_COLOR[r.method] || '#6b7280'};font-weight:700">${r.method}</span></td>
+            <td style="padding:6px 4px"><code style="font-size:11px">${r.path}</code></td>
+            <td style="padding:6px 4px;color:${okColor}">${r.status_code ?? '-'}</td>
+            <td style="padding:6px 4px;color:#9ca3af">${r.duration_ms != null ? r.duration_ms + 'ms' : '-'}</td>
+            <td style="padding:6px 4px;color:#6b7280" title="${bodyStr.replace(/"/g, '&quot;')}"><code style="font-size:11px">${bodyShort || '-'}</code></td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`;
+}
+
 /** workspace id 里的 '(' ')' 不是合法 CSS id 字符，转成安全的 DOM id 后缀 */
 /** A workspace id's '(' ')' characters aren't valid in a CSS id — sanitized into a safe DOM id suffix */
 function cssId(str) {

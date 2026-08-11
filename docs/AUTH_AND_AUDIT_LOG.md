@@ -54,10 +54,13 @@ src/config.js                                # 新增 config.auth 配置块
 src/index.js                                 # 接入 session 中间件 + requireAuth + auditLog + /auth 路由
 src/middleware/auth-middleware.js            # requireAuth() / auditLog()
 src/routes/auth-routes.js                    # POST /auth/login、/auth/logout、GET /auth/me
+src/routes/audit-log-routes.js               # GET /api/audit-log（操作日志查询）
 src/services/user-persistence-service.js     # app_users 表的增删改查 + bcrypt 密码校验
-src/services/audit-log-service.js            # app_audit_log 的写入 + 脱敏
+src/services/audit-log-service.js            # app_audit_log 的写入 + 脱敏 + 查询
 public/login.html                            # 登录页（纯内联 CSS/JS，不拆分静态资源）
+public/travel-rule.html + js/travel-rule.js  # 「📜 操作日志」查看页（p-auditlog 面板 + loadAuditLog()）
 scripts/create-admin-user.js                 # CLI：创建账号（v1 无自助注册、无管理页面）
+scripts/change-password.js                   # CLI：修改已有账号的密码
 ```
 
 ## 4. 环境变量
@@ -127,7 +130,9 @@ docker exec -it sumsub-app node scripts/create-admin-user.js <用户名> <密码
 
 登录/登出本身不在 `/api/*` 下，不会被这个通用中间件记录，但 `auth-routes.js` 里单独调用了一次 `audit-log-service.record()`，所以登录/登出事件同样能在 `app_audit_log` 里查到（`path` 是 `/auth/login`/`/auth/logout`）。
 
-目前没有查看页面，直接查库：
+**查看方式**：Travel Rule 页面顶部导航「📜 操作日志」——列表支持按路径关键字筛选 + 条数切换（50/100/300），数据来自 `GET /api/audit-log?limit=&path=`（`src/routes/audit-log-routes.js`）。这个接口跟其它 `/api/*` 一样受 `requireAuth` 保护，未登录访问会 401；它本身是 GET 请求，不会被 `auditLog` 中间件记录（只记 POST/PUT/PATCH/DELETE），查看日志这个动作不会把自己也变成一条日志。
+
+也可以直接查库：
 
 ```sql
 SELECT * FROM app_audit_log ORDER BY id DESC LIMIT 50;
@@ -143,7 +148,7 @@ SELECT * FROM app_audit_log ORDER BY id DESC LIMIT 50;
 
 ## 9. 已知限制（v1 范围之外）
 
-- 没有账号管理页面（增删账号、改密码、查看审计日志列表）——目前都是 CLI 脚本 + 直接查库。
+- 没有账号管理页面（增删账号、改密码）——目前都是 CLI 脚本，账号管理不像审计日志那样有前端页面。
 - 没有角色/权限区分——`app_users` 表结构预留了扩展空间，但 v1 只有"登录了就能用、没登录就不能用"这一层。
 - `index_codex.js` 不在改动范围内——`package.json` 的实际入口是 `src/index.js`，前者是未被引用的旧文件。
 

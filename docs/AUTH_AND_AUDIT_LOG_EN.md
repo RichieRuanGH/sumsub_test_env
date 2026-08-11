@@ -8,16 +8,18 @@
 
 ## Table of Contents
 
-1. [Background and Goals](#1-background-and-goals)
-2. [Design Overview](#2-design-overview)
-3. [Files Involved](#3-files-involved)
-4. [Environment Variables](#4-environment-variables)
-5. [Enabling It](#5-enabling-it)
-6. [Account Management](#6-account-management)
-7. [Audit Log](#7-audit-log)
-8. [Security Notes](#8-security-notes)
-9. [Known Limitations (Out of v1 Scope)](#9-known-limitations-out-of-v1-scope)
-10. [Troubleshooting](#10-troubleshooting)
+- [Login Authentication + Manual-Operation Audit Log](#login-authentication--manual-operation-audit-log)
+  - [Table of Contents](#table-of-contents)
+  - [1. Background and Goals](#1-background-and-goals)
+  - [2. Design Overview](#2-design-overview)
+  - [3. Files Involved](#3-files-involved)
+  - [4. Environment Variables](#4-environment-variables)
+  - [5. Enabling It](#5-enabling-it)
+  - [6. Account Management](#6-account-management)
+  - [7. Audit Log](#7-audit-log)
+  - [8. Security Notes](#8-security-notes)
+  - [9. Known Limitations (Out of v1 Scope)](#9-known-limitations-out-of-v1-scope)
+  - [10. Troubleshooting](#10-troubleshooting)
 
 ---
 

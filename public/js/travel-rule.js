@@ -1,10 +1,34 @@
 // ── 工具 ─────────────────────────────────────────────
 // Utilities
 
+// 整个后端只有两处会返回 401：auth-middleware.js 的 requireAuth（session 过期/未登录）、
+// auth-routes.js 的登录失败（"用户名或密码错误"）——后者只会在 login.html 自己的 fetch 里出现
+// （login.html 不引入这个文件，不走这个 api() 函数），所以这里只要看到 401 就一定是"session
+// 过期了"，可以直接全局跳转登录页，不用逐个调用方各自判断 401 再手动处理。
+// 之前的问题：session 过期后，只有真的发起了 API 请求的那个面板会报错（比如"操作日志"页调
+// /api/audit-log 会显示 Not authenticated），但切换到别的面板不触发任何请求（tab() 只是切
+// CSS class），看起来"其他页面还能用"，容易让人误以为只有那一个页面坏了。现在改成任何一次
+// API 调用只要 401 就整页跳转 /login.html，行为跟"切页面也会被强制退出登录"一致。
+// The entire backend only returns 401 from two places: auth-middleware.js's requireAuth (session
+// expired/not logged in), and auth-routes.js's login failure ("invalid username or password") — the
+// latter only ever shows up in login.html's own fetch call (login.html doesn't include this file, so
+// it never goes through this api() function). So a 401 seen here always means "the session expired,"
+// and can safely trigger a global redirect to the login page rather than making every caller check
+// for 401 and handle it individually.
+// Previous behavior: after the session expired, only the panel that actually made an API call would
+// show an error (e.g. the "Audit Log" page's call to /api/audit-log would show "Not authenticated"),
+// while switching to another panel triggered no request at all (tab() just toggles a CSS class) — so
+// it looked like "the other pages still work," making it seem like only that one page was broken.
+// Now any 401 from any API call redirects the whole page to /login.html, consistent with "switching
+// pages also gets you kicked back to the login screen."
 async function api(path, method='GET', body=null) {
   const opt = { method, headers: { 'Content-Type':'application/json' } };
   if (body) opt.body = JSON.stringify(body);
   const r = await fetch(path, opt);
+  if (r.status === 401) {
+    location.href = '/login.html';
+    return new Promise(() => {}); // 即将跳转页面，不再 resolve，避免调用方拿着空数据继续往下渲染
+  }
   return r.json();
 }
 

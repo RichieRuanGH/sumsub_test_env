@@ -221,16 +221,4 @@ module.exports = {
     behindReverseProxy: process.env.BEHIND_REVERSE_PROXY === 'true',
     cookieSecure: process.env.BEHIND_REVERSE_PROXY === 'true',
   },
-
-  // Integral（客户交易账户余额上下分对接，占位凭证——尚未拿到真实账号时 integral-client.js 会
-  // 优雅降级为返回明确标记的 stub 数据，不影响上下分功能其余部分（冻结台账/审核队列/前端）可测。
-  // Integral (client trading-account balance top-up/withdraw integration, placeholder credentials —
-  // until real credentials are available, integral-client.js gracefully degrades to clearly-marked
-  // stub data, so the rest of the top-up/withdraw feature — the hold ledger, review queue, frontend —
-  // remains testable).
-  integral: {
-    apiUrl  : process.env.INTEGRAL_API_URL   || null,
-    username: process.env.INTEGRAL_USERNAME  || null,
-    password: process.env.INTEGRAL_PASSWORD  || null,
-  },
 };

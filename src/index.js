@@ -74,7 +74,6 @@ const trRouter            = require('./routes/tr-routes');
 const walletRouter        = require('./routes/wallet-routes');
 const companyClientRouter = require('./routes/company-client-routes');
 const counterpartyDirectoryRouter = require('./routes/counterparty-directory-routes');
-const balanceOpsRouter     = require('./routes/balance-ops-routes');
 const mailSettingsRouter   = require('./routes/mail-settings-routes');
 const auditLogRouter       = require('./routes/audit-log-routes');
 app.use('/api/fireblocks', fireblocksRouter);
@@ -82,7 +81,6 @@ app.use('/api/tr', trRouter);
 app.use('/api/wallet', walletRouter);
 app.use('/api/company-clients', companyClientRouter);
 app.use('/api/counterparties', counterpartyDirectoryRouter);
-app.use('/api/balance-ops', balanceOpsRouter);
 app.use('/api/mail-settings', mailSettingsRouter);
 app.use('/api/audit-log', auditLogRouter);
 

@@ -25,7 +25,6 @@ const vaultAddressService = require('../services/fireblocks-vault-address-servic
 const whitelistAddressService = require('../services/fireblocks-whitelist-address-service');
 const incomingReqPersist  = require('../services/incoming-request-persistence-service');
 const incomingTransfer    = require('../services/incoming-transfer-service');
-const balanceOps          = require('../services/balance-ops-service');
 const companyClientService = require('../services/company-client-service');
 const vaultAssetLog       = require('../services/fb-vault-asset-log');
 const whitelistWalletAssetLog = require('../services/fb-whitelist-wallet-asset-log');
@@ -100,12 +99,6 @@ function recordEvent(result, env, source) {
     env,
     source,
   });
-
-  // 上下分：入金交易落一条待人工审核的记录（best-effort，与上面的 TR 合规流程完全独立并行，
-  // 不 await——不阻塞响应）
-  // Top-up/withdraw: writes a pending-review record for inbound deposits (best-effort, fully
-  // independent of and parallel to the TR compliance flow above; not awaited — doesn't block the response)
-  balanceOps.recordInboundDeposit(result);
 }
 
 // 记录一条「收到未配置 Workspace 的事件」告警，供前端 Workspace 面板提示运营去补配凭证。
@@ -242,11 +235,6 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         } else {
           await trHashSync.handleTransactionCompleted(fbTxnId, txHash);
         }
-        // 上下分：若该交易是「出金」流程发起的（best-effort，未命中静默跳过），解除冻结 + 调用
-        // Integral 扣减并标记完成
-        // Top-up/withdraw: if this transaction was initiated by the "withdraw" flow (best-effort,
-        // silently skipped on no match), release the hold + call Integral to debit and mark it completed
-        await balanceOps.handleWithdrawCompleted(fbTxnId, txHash);
       } else if (isVaultAssetAdded) {
         // Vault 账户新挂载了一个资产 → 解析地址+链信息缓存 → 未登记绑定且 workspace 唯一绑定
         // 一个本公司客户时自动绑定 Vault/Payment（同一套 workspaceId → Sumsub 凭证解析逻辑，

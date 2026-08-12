@@ -283,6 +283,46 @@ async function setMailMode(mode) {
   }
 }
 
+// ── Level 配置（kycLevelIndividual / kycLevelCompany / TR Level 候选列表）─────
+// Level Config (kycLevelIndividual / kycLevelCompany / TR Level candidate list)
+// 此前只能在 .env 里改、改完要重启进程；现在存数据库，供「TR环境配置 → Level 配置」页读写，
+// 系统里创建 Applicant/生成 Travel Rule WebSDK Token 的地方都已改为读这份配置。
+// Previously only changeable in .env with a process restart; now stored in the database, read/written
+// by the "TR Environment Config -> Level Config" page — every place in the system that creates an
+// Applicant/generates a Travel Rule WebSDK Token now reads this configuration instead.
+async function loadLevelSettings() {
+  try {
+    const d = await api('/api/level-settings');
+    if (!d.success) return;
+    g('lvl-kyc-individual').value  = d.data.kycLevelIndividual || '';
+    g('lvl-kyc-company').value     = d.data.kycLevelCompany || '';
+    g('lvl-tr-names').value        = (d.data.trLevelNames || []).join(', ');
+    g('lvl-completion-email').value = d.data.completionNotifyEmail || '';
+  } catch {}
+}
+
+async function saveLevelSettings() {
+  const kycLevelIndividual  = v('lvl-kyc-individual');
+  const kycLevelCompany     = v('lvl-kyc-company');
+  const trLevelNames        = v('lvl-tr-names');
+  const completionNotifyEmail = v('lvl-completion-email'); // 可为空——留空代表不发送完成通知邮件 / may be empty — empty means don't send the completion notification email
+  if (!kycLevelIndividual || !kycLevelCompany || !trLevelNames) {
+    alert('kycLevelIndividual / kycLevelCompany / TR Level 候选列表均不能为空');
+    return;
+  }
+  try {
+    const d = await api('/api/level-settings', 'PUT', { kycLevelIndividual, kycLevelCompany, trLevelNames, completionNotifyEmail });
+    show('lvl-res', d, d.success ? 'ok' : 'er');
+    if (d.success) {
+      // 后端按逗号拆分/去空白/去重空项后原样回显，回填一次让输入框展示的格式与实际存储值一致
+      // The backend echoes back the value after splitting on commas/trimming/dropping empty entries —
+      // re-filling the input so its displayed format matches what was actually stored
+      g('lvl-tr-names').value = (d.data.trLevelNames || []).join(', ');
+      g('lvl-completion-email').value = d.data.completionNotifyEmail || '';
+    }
+  } catch (e) { show('lvl-res', { error: e.message }, 'er'); }
+}
+
 async function setMailTransport(transport) {
   const prev = MAIL_SETTINGS.realTransport;
   try {
@@ -1997,10 +2037,58 @@ async function confirmIncomingOwnership(kytTxnId, confirmed) {
 
 // ── 手工查询 / 冻结 / 解冻（按 Fireblocks 交易 ID） ───────
 // Manual query / freeze / unfreeze (by Fireblocks transaction ID)
+// fb-manual-txid 改为下拉框（此前是自由文本输入）——只列出方向为入金、且当前冻结状态为已冻结的
+// Fireblocks 交易（走 GET /api/fireblocks/transactions?direction=in&frozen=true），这正是这张卡片
+// 说明文字里"TR 被拒绝后保持冻结、需要人工复核"这类场景实际会用到的交易范围；出金交易/未冻结的
+// 入金交易不会出现在这个下拉框里（Fireblocks 冻结 API 本来就只支持入金交易，出金调用会 400，
+// 见 docs/PRD.md 的 F-04 说明）。
+// fb-manual-txid changed to a dropdown (previously free-text) — lists only Fireblocks transactions
+// that are inbound and currently frozen (via GET /api/fireblocks/transactions?direction=in&frozen=true),
+// exactly the scope this card's own description text describes actually using ("TR rejected, stays
+// frozen, needs manual review"); outbound transactions / non-frozen inbound transactions never appear
+// in this dropdown (the Fireblocks freeze API only supports inbound transactions in the first place —
+// calling it on an outbound one 400s, see the F-04 note in docs/PRD.md).
+async function loadFbManualTxIdOptions() {
+  const sel = g('fb-manual-txid');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">加载中...</option>';
+  try {
+    const d = await api('/api/fireblocks/transactions?direction=in&frozen=true&limit=200');
+    const rows = d.success ? (d.data || []) : [];
+    if (!rows.length) {
+      sel.innerHTML = '<option value="">— 当前没有已冻结的入金交易 —</option>';
+      return;
+    }
+    sel.innerHTML = '<option value="">— 请选择 —</option>'
+      + rows.map(r => `<option value="${r.txn_id}">${r.txn_id}（${r.amount ?? '-'} ${r.currency_code || ''}, ${fbWorkspaceLabel(r.workspace_id)}）</option>`).join('');
+    if (rows.some(r => r.txn_id === prev)) sel.value = prev;
+  } catch {
+    sel.innerHTML = '<option value="">加载失败，点 🔄 重试</option>';
+  }
+}
+
+/** 由事件列表等其它入口设置 txId 时使用——若该 txId 不在当前下拉框选项里（比如是刚发生、
+ *  尚未刷新进列表的事件，或该笔交易根本不是"入金+已冻结"，如出金交易的手工查询场景），
+ *  临时插入一个选项再选中，而不是像原生 select 那样静默选不中、值不生效。 */
+/** Used when other entry points (e.g. the event list) set txId — if that txId isn't already among
+ *  the dropdown's current options (e.g. a just-happened event not yet refreshed into the list, or a
+ *  transaction that isn't "inbound + frozen" at all, such as manually querying an outbound
+ *  transaction), temporarily inserts an option and selects it, rather than silently failing to
+ *  select anything the way a plain <select> would. */
+function setFbManualTxId(txnId) {
+  const sel = g('fb-manual-txid');
+  if (!sel || !txnId) return;
+  if (![...sel.options].some(o => o.value === txnId)) {
+    sel.insertAdjacentHTML('beforeend', `<option value="${txnId}">${txnId}（来自事件列表）</option>`);
+  }
+  sel.value = txnId;
+}
+
 async function fbManualQuery() {
   const txId = v('fb-manual-txid');
   const workspaceId = v('fb-manual-ws');
-  if (!txId) { alert('请填写 Fireblocks 交易 ID'); return; }
+  if (!txId) { alert('请选择 Fireblocks 交易 ID'); return; }
   try {
     const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
     const d = await api(`/api/fireblocks/transaction/${encodeURIComponent(txId)}${qs}`);
@@ -2011,24 +2099,24 @@ async function fbManualQuery() {
 async function fbManualFreeze() {
   const txId = v('fb-manual-txid');
   const workspaceId = v('fb-manual-ws');
-  if (!txId) { alert('请填写 Fireblocks 交易 ID'); return; }
+  if (!txId) { alert('请选择 Fireblocks 交易 ID'); return; }
   if (!confirm(`确认冻结交易 ${txId}${workspaceId ? `（workspace: ${workspaceId}）` : ''} ？`)) return;
   try {
     const d = await api('/api/fireblocks/freeze', 'POST', { fbTxnId: txId, workspaceId: workspaceId || undefined });
     show('fb-manual-res', d, d.success ? 'ok' : 'er');
-    if (d.success) pollFbWebhooks();
+    if (d.success) { pollFbWebhooks(); loadFbManualTxIdOptions(); }
   } catch (e) { show('fb-manual-res', { error: e.message }, 'er'); }
 }
 
 async function fbManualUnfreeze() {
   const txId = v('fb-manual-txid');
   const workspaceId = v('fb-manual-ws');
-  if (!txId) { alert('请填写 Fireblocks 交易 ID'); return; }
+  if (!txId) { alert('请选择 Fireblocks 交易 ID'); return; }
   if (!confirm(`确认解冻交易 ${txId}${workspaceId ? `（workspace: ${workspaceId}）` : ''} ？`)) return;
   try {
     const d = await api('/api/fireblocks/unfreeze', 'POST', { fbTxnId: txId, workspaceId: workspaceId || undefined });
     show('fb-manual-res', d, d.success ? 'ok' : 'er');
-    if (d.success) pollFbWebhooks();
+    if (d.success) { pollFbWebhooks(); loadFbManualTxIdOptions(); }
   } catch (e) { show('fb-manual-res', { error: e.message }, 'er'); }
 }
 
@@ -2132,9 +2220,17 @@ function renderFbEvents(events) {
     // isn't configured yet, there's no matching option and the assignment silently no-ops — doesn't
     // block the action, since the backend still auto-resolves it from the event record)
     const wsPrefill = `g('fb-manual-ws').value=${JSON.stringify(ev.workspaceId || '')};`;
+    // fb-manual-txid 现在是下拉框，只预置"入金+已冻结"的选项——这里用 setFbManualTxId() 而不是
+    // 直接赋值 .value，因为这个快捷按钮对任意事件（出金/未冻结的入金）都会出现，直接赋值在下拉框
+    // 没有对应选项时会静默选不中（原生 select 行为），setFbManualTxId() 会在缺失时先插入一个临时选项
+    // fb-manual-txid is now a dropdown pre-populated with only "inbound + frozen" options — using
+    // setFbManualTxId() here instead of a direct .value assignment, because this quick button appears
+    // next to every event (including outbound / non-frozen inbound ones); a direct assignment would
+    // silently fail to select anything when there's no matching option (native <select> behavior),
+    // whereas setFbManualTxId() inserts a temporary option first when missing
     const freezeBtn = ti.txnId
-      ? `<button class="btn g" style="font-size:12px;padding:5px 12px" onclick="g('fb-manual-txid').value=${JSON.stringify(ti.txnId)};${wsPrefill}fbManualFreeze()">🔒 冻结</button>
-         <button class="btn g" style="font-size:12px;padding:5px 12px" onclick="g('fb-manual-txid').value=${JSON.stringify(ti.txnId)};${wsPrefill}fbManualUnfreeze()">🔓 解冻</button>`
+      ? `<button class="btn g" style="font-size:12px;padding:5px 12px" onclick="setFbManualTxId(${JSON.stringify(ti.txnId)});${wsPrefill}fbManualFreeze()">🔒 冻结</button>
+         <button class="btn g" style="font-size:12px;padding:5px 12px" onclick="setFbManualTxId(${JSON.stringify(ti.txnId)});${wsPrefill}fbManualUnfreeze()">🔓 解冻</button>`
       : '';
 
     return `
@@ -3569,13 +3665,32 @@ function checkDsCurrencyMismatch() {
 /**
  * 拉取指定本公司客户已绑定的 Vault/地址(travel_rule_company_client_vaults) + 该客户所属
  * Workspace 的 Vault 地址缓存，两者并行请求；每条绑定按 (vaultAccountId, address) 交叉核对缓存表，
- * 取其权威的 asset_id/network（不信任绑定表自己存的、可能是绑定时手工填写的 currency_code/
- * crypto_chain）。
+ * 展开成该地址在缓存里匹配到的**全部**资产/网络组合（不再只取第一条）。
+ *
+ * 背景/修复：同一个 EVM 地址在同一个 Fireblocks Vault 账户下往往横跨多种资产（同一地址能收
+ * ETH_TEST5、也能收该链上其它测试资产/自定义 token），但 travel_rule_company_client_vaults
+ * 绑定时通常只按"当时看到的那一种资产"登记了一行——此前这里对每条绑定只用 .find() 取缓存里第一条
+ * 匹配的资产行，导致即使缓存里明明同步到了该地址的其它资产（如 ETH_TEST5），选择器里也只会出现
+ * 绑定行原本登记的那一种，选别的资产会"明明地址存在却选不到"。现在改为按地址(+vaultAccountId)
+ * 展开缓存里全部匹配行，让同一个已绑定地址在两级筛选器里对它实际支持的每种资产都可选；缓存完全
+ * 未命中时（如银行卡/银行账户等非链上支付方式）才退回绑定表自己的 currency_code/crypto_chain。
+ *
  * Fetches the given company client's bound Vault/addresses (travel_rule_company_client_vaults) +
  * that client's Workspace's Vault address cache, in parallel; each binding is cross-referenced
- * against the cache by (vaultAccountId, address) to get its authoritative asset_id/network (rather
- * than trusting the binding table's own currency_code/crypto_chain, which may have been hand-typed
- * at bind time).
+ * against the cache by (vaultAccountId, address) and expanded into **every** matching asset/network
+ * combination found in the cache (no longer just the first one).
+ *
+ * Background/fix: the same EVM address on the same Fireblocks Vault account often spans multiple
+ * assets (one address can receive ETH_TEST5 as well as other testnet/custom-token assets on the same
+ * chain), but a travel_rule_company_client_vaults binding is usually recorded as a single row for
+ * "whichever asset was seen at bind time" — this previously used .find() to grab only the first
+ * matching cache row per binding, so even when the cache had since synced other assets at that same
+ * address (e.g. ETH_TEST5), the picker would only ever offer the one asset the binding row happened
+ * to be tagged with — "the address clearly exists but can't be selected" for any other asset. Now
+ * every matching cache row per address(+vaultAccountId) is expanded into its own candidate, so an
+ * already-bound address is selectable under every asset it actually supports; only falls back to the
+ * binding table's own currency_code/crypto_chain when the cache has zero matches at all (e.g.
+ * non-on-chain payment methods like bank cards/accounts).
  * @param {object} client - _companyClients 中的一条记录 / a record from _companyClients
  * @returns {Promise<Array<{address, vaultLabel, assetId, network}>>}
  */
@@ -3586,16 +3701,29 @@ async function fetchClientVaultBindings(client) {
   ]);
   const bindings = bindingsResp.success ? (bindingsResp.data || []).filter(b => b.address) : [];
   const cache    = cacheResp.success ? (cacheResp.data || []) : [];
-  return bindings.map(b => {
-    const cached = cache.find(a => a.address === b.address && b.fireblocks_vault_account_id && String(a.vault_account_id) === String(b.fireblocks_vault_account_id))
-                || cache.find(a => a.address === b.address);
-    return {
-      address: b.address,
-      vaultLabel: cached?.vault_account_name || b.fireblocks_vault_account_id || '',
-      assetId: cached?.asset_id || b.currency_code || '',
-      network: cached?.network || b.crypto_chain || '',
-    };
+
+  const results = [];
+  const seen = new Set(); // 同一地址可能被多条绑定行/多次匹配展开出重复的 (address, assetId, network) 组合，按此去重
+                           // the same address may get expanded into duplicate (address, assetId, network) combos across bindings/matches — dedup by this
+  const push = (address, vaultLabel, assetId, network) => {
+    const key = `${address}::${assetId}::${network}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({ address, vaultLabel, assetId, network });
+  };
+
+  bindings.forEach(b => {
+    const vaultMatches = b.fireblocks_vault_account_id
+      ? cache.filter(a => a.address === b.address && String(a.vault_account_id) === String(b.fireblocks_vault_account_id))
+      : [];
+    const matches = vaultMatches.length ? vaultMatches : cache.filter(a => a.address === b.address);
+    if (matches.length) {
+      matches.forEach(cached => push(b.address, cached.vault_account_name || b.fireblocks_vault_account_id || '', cached.asset_id || b.currency_code || '', cached.network || b.crypto_chain || ''));
+    } else {
+      push(b.address, b.fireblocks_vault_account_id || '', b.currency_code || '', b.crypto_chain || '');
+    }
   });
+  return results;
 }
 
 /** 用一组绑定记录的去重后的 assetId/network 填充两个筛选下拉框（不预选任何一项） */
@@ -4093,10 +4221,12 @@ window.onload = async () => {
   // the lists below that display workspace_id as its label — otherwise there's a brief flash of
   // the raw ID, and it won't automatically re-render once the workspace list finishes loading
   await refreshFbWorkspaces();
+  loadFbManualTxIdOptions();
   loadFbVaultAddresses();
   loadFbIncomingRequests();
   loadCompanyClients();
   loadCompanyAutomationEvents();
   loadCounterpartyDirectory();
   loadMailSettings();
+  loadLevelSettings();
 };

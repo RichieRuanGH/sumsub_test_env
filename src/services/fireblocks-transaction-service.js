@@ -23,6 +23,7 @@ const companyOutboundService     = require('./company-outbound-service');
 const companyClientPersist       = require('./company-client-persistence-service');
 const counterpartyDirectory      = require('./counterparty-directory-service');
 const inboundFreezePersist       = require('./inbound-freeze-persistence-service');
+const levelSettings              = require('./level-settings-service');
 
 /**
  * 解析 source/destination 其中一端(entity)的原始链上地址,当 webhook payload 未直接带
@@ -438,7 +439,16 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
       // failure here is uniformly caught by the catch below and falls back to WebSDK, no extra
       // branching needed.
       try {
-        const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, { env: envName });
+        // 2026-08-12 用户明确要求：这条路径解析/创建的 applicant 类型无法从 Fireblocks webhook
+        // 数据里可靠推断（对方钱包地址不带身份信息），用户确认这类未登记发送方应按 company 处理，
+        // 不再依赖 getOrCreateApplicant() 的 individual 默认值。
+        // 2026-08-12 per explicit user instruction: the applicant type resolved/created on this path
+        // can't be reliably inferred from Fireblocks webhook data alone (a wallet address carries no
+        // identity info); the user confirmed these unregistered senders should be treated as company,
+        // no longer relying on getOrCreateApplicant()'s individual default.
+        const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, {
+          type: 'company', levelName: await levelSettings.getKycLevelCompany(), env: envName,
+        });
         sumsubApplicantId = applicant.id;
         const trResult    = await trService.createInboundTravelRule(applicant, txnInfo, envName);
         trTxnId  = trResult.id || trResult.txnId || null;
@@ -457,10 +467,14 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
         console.warn('[FB] 入金：直接 API 提交未成功，降级为 WebSDK 方式:', e?.response?.data || e.message);
         try {
           if (!sumsubApplicantId) {
-            const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, { env: envName });
+            // 同上（步骤2a），2026-08-12 起统一按 company 创建
+            // Same as above (Step 2a) — created as company as of 2026-08-12
+            const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, {
+              type: 'company', levelName: await levelSettings.getKycLevelCompany(), env: envName,
+            });
             sumsubApplicantId = applicant.id;
           }
-          const tokenData = await trService.initInboundWebSDK(txnInfo, envName);
+          const tokenData = await trService.initInboundWebSDK({ ...txnInfo, levelName: await levelSettings.getTrLevelName() }, envName);
           sdkToken  = tokenData.token;
           sdkUrl    = trService.resolveSdkUrl(tokenData, 'in');
           trStatus  = 'sdk_created';
@@ -625,7 +639,14 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
   // Check/create the sender applicant (shared by Branch 1/2; after applying the new fully automated outbound decision,
   // applicant 身份信息本身直接来自 Sumsub 返回值，不需要额外查数据库）
   // the applicant identity info itself comes directly from the Sumsub return value, no extra database lookup needed)
-  const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, { env: envName });
+  // 走到这里说明公司出金自动化场景1已经判定发送方不是已登记的本公司客户——2026-08-12 用户明确
+  // 要求这类未注册发送方一律按 company 创建，不再依赖默认的 individual。
+  // Reaching here means company-outbound automation Scenario 1 already determined the sender isn't a
+  // registered company client — per the user's explicit 2026-08-12 instruction, these unregistered
+  // senders are now always created as company, no longer relying on the individual default.
+  const { applicant } = await applicantService.getOrCreateApplicant(txnInfo.userId, {
+    type: 'company', levelName: await levelSettings.getKycLevelCompany(), env: envName,
+  });
 
   // ── 分支1（全自动）：已知受益人身份 + 对方 VASP，直接提交 TR，跳过 SDK ──
   // 只查该 applicant 专属的 Sumsub 验证过档案（source='sumsub_verified'，见
@@ -680,7 +701,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
   // ── 分支2：无已知受益人档案，走 WebSDK 收集（逻辑与之前完全一致）──────
   // ── Branch 2: no known beneficiary profile, go through WebSDK collection (logic identical to before) ──────
   console.log(`[FB] 分支2：无受益人档案，生成 WebSDK`);
-  const tokenData = await trService.initWebSDKToken(txnInfo.userId, txnInfo, envName);
+  const tokenData = await trService.initWebSDKToken(txnInfo.userId, { ...txnInfo, levelName: await levelSettings.getTrLevelName() }, envName);
 
   // 登记待回传哈希条目：分支2此时 Sumsub KYT 记录尚未生成（要等用户完成 WebSDK 后
   // Register a pending hash sync entry: in Branch 2 the Sumsub KYT record isn't generated yet at this point (only known after the user completes the WebSDK

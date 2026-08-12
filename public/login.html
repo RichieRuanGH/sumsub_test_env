@@ -35,7 +35,7 @@
 </style>
 </head>
 <body>
-<div class="card">
+<div class="card" id="login-card" style="visibility:hidden">
   <h1>⛓️ Travel Rule System</h1>
   <p class="sub">请登录后继续</p>
   <form id="login-form">
@@ -48,6 +48,36 @@
   </form>
 </div>
 <script>
+// 已登录（session 仍在有效期内）时直接跳过登录表单，进入主页面——登录页本身在
+// auth-middleware.js 的 EXEMPT_PATHS 白名单里（免登录即可访问，好让未登录用户能看到它），
+// 但这也意味着已登录用户手动访问/刷新 /login.html 时不会被登录墙拦下重定向走，此前会一直
+// 停留在登录表单上、需要重新输一遍密码。这里用 GET /auth/me（同一个查询接口，未登录返回
+// data:null，见 auth-routes.js）在客户端补上这个判断。卡片初始 visibility:hidden，检查完成后
+// 要么直接跳转（未登录表单完全不会闪一下）、要么才显示表单——避免出现"先看到表单，
+// 立刻又被跳走"的闪烁。请求异常（网络问题等）时按未登录处理，直接显示表单，不卡在空白页上。
+// When already logged in (session still within its idle timeout), skips the login form entirely and
+// goes straight to the main app — the login page itself is allowlisted in auth-middleware.js's
+// EXEMPT_PATHS (reachable without a session, so an unauthenticated user can actually see it), but
+// that also means the login wall never redirects an already-logged-in user away when they manually
+// visit/refresh /login.html — they'd previously just sit on the login form and have to type their
+// password again. This adds that check client-side via GET /auth/me (the same query endpoint,
+// returns data:null when not logged in, see auth-routes.js). The card starts at
+// visibility:hidden so that once the check completes, it either navigates away immediately (the form
+// never flashes) or reveals the form — avoiding a "flash of the form, then immediately navigated
+// away" glitch. A request failure (network hiccup, etc.) is treated as not-logged-in and reveals the
+// form, rather than leaving the page stuck blank.
+(async () => {
+  try {
+    const resp = await fetch('/auth/me');
+    const data = await resp.json();
+    if (data.success && data.data) {
+      location.replace('/travel-rule.html');
+      return;
+    }
+  } catch (_) { /* 网络异常，按未登录处理，往下走显示登录表单 / network error, treat as not logged in and fall through to show the form */ }
+  document.getElementById('login-card').style.visibility = 'visible';
+})();
+
 document.getElementById('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = document.getElementById('submit-btn');

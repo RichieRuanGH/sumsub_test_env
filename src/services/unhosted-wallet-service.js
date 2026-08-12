@@ -99,6 +99,7 @@ const companyClientPersist    = require('./company-client-persistence-service');
 const fbTxnPersist            = require('./fb-transaction-persistence-service');
 const trStatusEvents          = require('./tr-status-event-service');
 const incomingReqPersist      = require('./incoming-request-persistence-service');
+const levelSettings           = require('./level-settings-service');
 
 // 已处理过的 kytTxnId（同一进程生命周期内的快速去重，避免每次 webhook 重发都重新走一遍查询/生成流程）。
 // 纯内存，服务重启即丢失——重启窗口期内的重复发送由下面的持久化去重（travel_rule_status_events）兜底。
@@ -217,6 +218,7 @@ async function trySdkInitLink(record, envName) {
     currencyCode: record.data?.info?.currencyCode,
     cryptoChain : record.data?.info?.cryptoParams?.cryptoChain,
     direction,
+    levelName   : await levelSettings.getTrLevelName(),
   };
   const tokenData = await trService.initWebSDKToken(externalUserId, txnInfo, envName);
   const url = trService.resolveSdkUrl(tokenData, direction);
@@ -311,6 +313,12 @@ async function handleOnHold(payload, envName) {
     fromWallet  : record.data?.applicant?.paymentMethod?.accountId,
     toWallet    : record.data?.counterparty?.paymentMethod?.accountId,
     txnId       : record.data?.txnId,
+    // direction 跟随交易本身，供 sendWalletVerificationEmail() 渲染正确的 Inbound/Outbound 文案
+    // （此前这里没传，该方法内部硬编码成了 Outbound，入金 onHold 场景会发出方向错误的邮件）
+    // direction follows the transaction itself, so sendWalletVerificationEmail() renders the
+    // correct Inbound/Outbound copy (previously omitted here, and the method hardcoded Outbound
+    // internally — inbound onHold cases sent emails with the wrong direction)
+    direction   : direction,
   };
 
   // action-based 链接用"钱包归属权验证"专用模板；SDK Init 兜底用通用"确认交易"模板——

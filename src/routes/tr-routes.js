@@ -28,6 +28,8 @@ const inboundCheckSubmission = require('../services/inbound-check-submission-ser
 const trEventLog          = require('../services/tr-event-log');
 const trStatusEvents      = require('../services/tr-status-event-service');
 const companyClientService = require('../services/company-client-service');
+const companyClientPersist = require('../services/company-client-persistence-service');
+const counterpartyDirectory = require('../services/counterparty-directory-service');
 const companyOutboundService = require('../services/company-outbound-service');
 const unhostedWalletService = require('../services/unhosted-wallet-service');
 const { verifySumsubSignature } = require('../webhooks/sumsub-signature');
@@ -35,10 +37,19 @@ const sumsubCredentialService = require('../services/sumsub-credential-service')
 const credentialResolver = require('../services/sumsub-credential-resolver');
 const sumsubClient = require('../services/sumsub-client');
 const requestContext = require('../services/sumsub-request-context');
+const levelSettings = require('../services/level-settings-service');
+const trCompletionNotify = require('../services/tr-completion-notify-service');
 
 const router = express.Router();
 
-const { trLevelName, sdkTtlSecs, environments, defaultEnv, levelNames, kycLevelIndividual, kycLevelCompany } = config.sumsub;
+// trLevelName/levelNames/kycLevelIndividual/kycLevelCompany 不再从 config.sumsub 静态读取——
+// 已按用户要求改为运行时可配置（Travel Rule 页面「TR环境配置 → Level 配置」），下方每个用到的地方
+// 改为调用 level-settings-service.js 动态解析，见该文件头部注释。
+// trLevelName/levelNames/kycLevelIndividual/kycLevelCompany are no longer read statically from
+// config.sumsub — per the user's request these are now runtime-configurable (Travel Rule page's
+// "TR Environment Config -> Level Config"); every usage below now dynamically resolves via
+// level-settings-service.js instead, see that file's header comment.
+const { sdkTtlSecs, environments, defaultEnv } = config.sumsub;
 
 function wrap(fn) {
   return async (req, res) => {
@@ -110,7 +121,8 @@ router.post('/proxy', async (req, res) => {
 
 // GET /api/tr/meta — 前端读取可用环境（sandbox/production）与 level 列表
 // GET /api/tr/meta — frontend reads the available environments (sandbox/production) and level list
-router.get('/meta', (req, res) => {
+router.get('/meta', async (req, res) => {
+  const levelNames = await levelSettings.getTrLevelNames();
   res.json({
     success: true,
     data: {
@@ -261,7 +273,7 @@ router.post('/init/out', wrap(async req => {
     const body = {
       userId,
       ttlInSecs : ttlInSecs || sdkTtlSecs,
-      levelName : levelName || trLevelName,
+      levelName : levelName || await levelSettings.getTrLevelName(),
       txnInfo,
     };
     const result = await sumsubPost('/resources/tr/sdk/init', body, resolvedEnv);
@@ -305,13 +317,19 @@ router.post('/kyc/access-token', wrap(async req => {
   if (!userId) throw new Error('userId is required');
 
   const type = applicantType || 'individual';
+  const levelName = await levelSettings.getKycLevelByType(type);
   const { created, applicant } = await applicantService.getOrCreateApplicant(userId, {
     type,
     info: applicantInfo || {},
+    // 显式传 levelName，绕开 applicantService 内部构造时注入的静态 config.sumsub 默认值——
+    // 新建 applicant 时统一用 Level 配置页当前生效的值
+    // Explicitly pass levelName, bypassing the static config.sumsub default injected into
+    // applicantService at construction time — a newly-created applicant always uses whatever the
+    // Level Config page currently has in effect
+    levelName,
     env,
   });
 
-  const levelName = type === 'company' ? kycLevelCompany : kycLevelIndividual;
   const tokenData = await sumsubPost('/resources/accessTokens/sdk', {
     userId,
     levelName,
@@ -406,12 +424,12 @@ router.post('/init/in', wrap(async req => {
   if (!userId)           throw new Error('userId is required');
   if (!beneficiaryTxnId) throw new Error('beneficiaryTxnId is required');
 
-  return withResolvedCredential(req, env, (resolvedEnv) => {
+  return withResolvedCredential(req, env, async (resolvedEnv) => {
     const body = {
       userId,
       ttlInSecs : ttlInSecs || sdkTtlSecs,
       txnInfo   : { beneficiaryTxnId },
-      levelName : levelName || trLevelName,
+      levelName : levelName || await levelSettings.getTrLevelName(),
     };
     return sumsubPost('/resources/tr/sdk/init', body, resolvedEnv);
   });
@@ -514,6 +532,31 @@ router.get('/txns/query-inbound', wrap(async req => {
 // direct-submission-service.js's submitDirect(): build the request body up front, record
 // success:true on the happy path, record success:false on failure but still rethrow the original
 // exception unchanged — this endpoint's own return value/exception behavior is unaffected.
+//
+// 2026-08-12 新增：发送方钱包未登记在交易对手地址簿时，跳过直接 API、改走 WebSDK 兜底。
+// 判定依据是服务端自己查 counterpartyDirectory.findEntryByWallet(fromWallet)（与自动化入金
+// Step 0b 同一个查询），不看前端是否点过"从地址簿选择"——不管操作员是选的还是手动填的，
+// 只要这个地址本来就在地址簿里就算"已知"。未登记时说明我们对这个发送方一无所知，直接提交给
+// Sumsub 大概率只会换来一次 onHold（"Not enough counterparty data"，见此前对交易
+// 615bf24a-7dc5-4fc9-a915-873950a8f6fe 的排查），再等 unhosted-wallet-service.js 的 onHold
+// 补救逻辑事后生成链接——不如提前判断，直接跳过这趟"提交→onHold→事后补救"的往返，
+// 立即调 trService.initInboundWebSDK()（与自动化入金分支2b、company-outbound-service.js 分支2
+// 同一个函数）生成链接，发给受益方（我方登记客户）。paymentTxnId 按用户要求保持两条路径都必填，
+// 不因为走 SDK 就放松。
+// Added 2026-08-12: when the sender wallet isn't registered in the counterparty directory, skips
+// the direct API and falls back to WebSDK instead. The determination is made server-side via
+// counterpartyDirectory.findEntryByWallet(fromWallet) (the same lookup automated inbound's Step 0b
+// uses) — not by whether the frontend's "select from directory" dropdown was used; whether the
+// operator picked it or typed it manually, the address counts as "known" as long as it's on file.
+// When unregistered, we know nothing about this sender, and submitting directly to Sumsub would
+// most likely just come back onHold ("Not enough counterparty data" — see the earlier investigation
+// of transaction 615bf24a-7dc5-4fc9-a915-873950a8f6fe), followed by unhosted-wallet-service.js's
+// onHold remediation generating a link after the fact anyway — better to make that call upfront and
+// skip the "submit -> onHold -> remediate later" round trip, calling
+// trService.initInboundWebSDK() immediately instead (the same function automated inbound's Branch 2b
+// and company-outbound-service.js's Branch 2 already use) to generate a link and send it to the
+// beneficiary (our registered client). paymentTxnId stays required on both paths per the user's
+// choice — not relaxed just because this path goes through SDK.
 router.post('/txns/inbound', wrap(async req => {
   const { userId, userName, toWallet, fromWallet, amount, currencyCode, cryptoChain, paymentTxnId, env } = req.body;
   if (!userId)    throw new Error('userId (受益方 externalUserId) is required');
@@ -538,12 +581,71 @@ router.post('/txns/inbound', wrap(async req => {
 
     let applicant;
     try {
-      ({ applicant } = await applicantService.getOrCreateApplicant(userId, { env: resolvedEnv }));
+      // 2026-08-12 用户明确要求：手动入金 Step B 解析/创建的 applicant 统一按 company 处理，
+      // 不再依赖 individual 默认值。
+      // 2026-08-12 per explicit user instruction: the applicant resolved/created here for manual
+      // inbound Step B is now always company, no longer relying on the individual default.
+      ({ applicant } = await applicantService.getOrCreateApplicant(userId, {
+        type: 'company', levelName: await levelSettings.getKycLevelCompany(), env: resolvedEnv,
+      }));
     } catch (e) {
       await inboundCheckSubmission.persistAttempt({ ...persistParams, responseBody: e?.response?.data || { message: e.message }, success: false });
       throw e;
     }
 
+    // 发送方是否已在地址簿登记——命中则附上已知身份（让直接提交尽量完整，与自动化入金一致），
+    // 未命中则整个跳过直接 API，走下面的 WebSDK 兜底分支
+    // Whether the sender is already on file in the directory — a hit attaches its known identity
+    // (making the direct submission as complete as possible, consistent with automated inbound);
+    // a miss skips the direct API entirely and falls into the WebSDK fallback branch below
+    let directoryEntry = null;
+    try {
+      directoryEntry = await counterpartyDirectory.findEntryByWallet(fromWallet, resolvedEnv);
+    } catch (e) {
+      console.warn('[入金检查 Step B] 交易对手地址簿匹配失败，按未登记处理:', e.message);
+    }
+
+    if (!directoryEntry) {
+      console.log(`[入金检查 Step B] 发送方钱包 ${fromWallet} 未登记在交易对手地址簿，跳过直接 API，改走 WebSDK 兜底`);
+      let tokenData;
+      try {
+        tokenData = await trService.initInboundWebSDK({ ...txnInfo, levelName: await levelSettings.getTrLevelName() }, resolvedEnv);
+      } catch (e) {
+        await inboundCheckSubmission.persistAttempt({ ...persistParams, applicantId: applicant?.id, responseBody: e?.response?.data || { message: e.message }, success: false });
+        throw e;
+      }
+
+      const sdkUrl = trService.resolveSdkUrl(tokenData, 'in');
+      // 收件邮箱：Step B 表单没有单独的邮箱输入框，按 userId 反查已登记本公司客户的 notify_email/
+      // company name——与自动化入金"命中已登记客户优先用其 notify_email"同一惯例；查不到时不发信，
+      // 但链接仍会原样出现在响应里，供操作员自行复制发送。
+      // Recipient email: Step B's form has no dedicated email input, so it's resolved by looking up
+      // a registered company client's notify_email/company name via userId — the same convention
+      // automated inbound uses ("prefer a matched registered client's notify_email"). When no match
+      // is found, no email is sent, but the link still appears as-is in the response for the
+      // operator to copy and send manually.
+      const client = await companyClientPersist.findClientByExternalUserId(userId);
+      const notifyEmail = client?.notify_email || null;
+      const notifyName  = client?.company_info?.companyName || userName || null;
+      let emailSent = false, emailError = null;
+      if (sdkUrl && notifyEmail) {
+        try {
+          await notify.sendTransactionEmail({ toEmail: notifyEmail, toName: notifyName, sdkUrl, txnInfo: { ...txnInfo, direction: 'in' } });
+          emailSent = true;
+        } catch (e) {
+          emailError = e?.response?.data || e.message;
+          console.error('[入金检查 Step B] WebSDK 链接已生成但邮件发送失败，需人工核实/补发:', emailError);
+        }
+      } else if (sdkUrl) {
+        console.warn(`[入金检查 Step B] userId=${userId} 未匹配到已登记本公司客户的通知邮箱，跳过发送（链接见响应体）`);
+      }
+
+      const result = { ...tokenData, _sdkUrl: sdkUrl, _emailSent: emailSent, _emailTo: notifyEmail, _emailError: emailError, _reason: 'sender_not_in_directory' };
+      await inboundCheckSubmission.persistAttempt({ ...persistParams, applicantId: applicant?.id, responseBody: result, success: true });
+      return result;
+    }
+
+    txnInfo.counterpartyDirectoryEntry = directoryEntry;
     try {
       const result = await trService.createInboundTravelRule(applicant, txnInfo, resolvedEnv);
       await inboundCheckSubmission.persistAttempt({ ...persistParams, applicantId: applicant?.id, responseBody: result, success: true });
@@ -732,7 +834,7 @@ router.post('/txns/:txnId/websdk-link', wrap(async req => {
         console.warn('[TR Route] 获取 applicantAction 详情失败，回退通用 Permalink 方式:', e?.response?.data || e.message);
       }
     }
-    levelName = levelName || req.body?.levelName || trLevelName;
+    levelName = levelName || req.body?.levelName || await levelSettings.getTrLevelName();
 
     const linkData = viaAction
       ? await trService.generateWebSDKLink({ levelName, externalUserId, externalActionId, ttlInSecs: req.body?.ttlInSecs }, resolvedEnv)
@@ -783,9 +885,18 @@ router.post('/txns/:txnId/cancel', wrap(async req => {
 router.patch('/txns/:txnId/hash', wrap(async req => {
   const { paymentTxnId, env } = req.body;
   if (!paymentTxnId) throw new Error('paymentTxnId is required');
-  return withResolvedCredential(req, env, async (resolvedEnv) =>
-    sumsubPatch(`/resources/kyt/txns/${encodeURIComponent(await resolveTxnId(req.params.txnId, resolvedEnv))}/data/info`, { paymentTxnId }, resolvedEnv)
-  );
+  return withResolvedCredential(req, env, async (resolvedEnv) => {
+    const kytTxnId = await resolveTxnId(req.params.txnId, resolvedEnv);
+    const result = await sumsubPatch(`/resources/kyt/txns/${encodeURIComponent(kytTxnId)}/data/info`, { paymentTxnId }, resolvedEnv);
+    // 完成通知邮件——只对出金生效，方向判断在 tr-completion-notify-service.js 内部完成；
+    // 这里覆盖的正是"手动出金"没有自动回传机制、只能靠这个手动补录接口事后补上哈希的场景
+    // Completion notification email — outbound-only, direction check happens inside
+    // tr-completion-notify-service.js; this is exactly the path that covers "manual outbound"
+    // submissions, which have no automated sync-back and can only get their hash backfilled via this
+    // manual endpoint after the fact
+    await trCompletionNotify.notifyIfOutboundCompleted(kytTxnId, resolvedEnv);
+    return result;
+  });
 }));
 
 // ── Sumsub Webhook 接收 ──────────────────────────────────

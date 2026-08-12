@@ -25,9 +25,9 @@
  * frontend's "history" dropdown can auto-fill the form; database unavailability/misconfiguration
  * degrades silently (console.warn) and never affects the submission's own return value/exceptions.
  */
-const config = require('../config');
 const { sumsubPost } = require('./sumsub-client');
 const dbClient = require('./db-client');
+const levelSettings = require('./level-settings-service');
 
 /** 按 individual/company 类型组装身份字段（firstName/lastName 或 fullName，及其 En 变体） */
 /** Assembles identity fields by individual/company type (firstName/lastName or fullName, plus their En variants) */
@@ -143,7 +143,7 @@ async function submitDirect(params) {
   // (buildRequestBody() makes no distinction) — verified against the existing
   // submitTravelRuleAutomated() implementation that Sumsub's endpoint still wants the full
   // applicant/counterparty identity in the body even when applicantId is already known.
-  const levelName = params.levelName || config.sumsub.trLevelName;
+  const levelName = params.levelName || await levelSettings.getTrLevelName();
   const path = applicantId
     ? `/resources/applicants/${encodeURIComponent(applicantId)}/kyt/txns/-/data`
     : `/resources/applicants/-/kyt/txns/-/data?levelName=${encodeURIComponent(levelName)}`;

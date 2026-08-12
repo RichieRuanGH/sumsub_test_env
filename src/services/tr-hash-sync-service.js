@@ -36,6 +36,7 @@ const automationEventPersist = require('./automation-event-persistence-service')
 const { disambiguateCandidates } = require('./pending-store-utils');
 const sumsubClient    = require('./sumsub-client');
 const requestContext  = require('./sumsub-request-context');
+const trCompletionNotify = require('./tr-completion-notify-service');
 
 /**
  * 两个条件（kyt_txn_id、txn_hash）都已知时才真正调用 Sumsub 回传；只有一个已知时直接返回，
@@ -51,8 +52,15 @@ async function syncIfReady(entry) {
 
   try {
     if (entry.client_id) await sumsubClient.ensureDynamicCredential(entry.client_id, entry.env);
-    await requestContext.runWithClientId(entry.client_id, () =>
-      trService.updateTravelRuleHash(entry.kyt_txn_id, entry.txn_hash, entry.env));
+    await requestContext.runWithClientId(entry.client_id, async () => {
+      await trService.updateTravelRuleHash(entry.kyt_txn_id, entry.txn_hash, entry.env);
+      // 完成通知邮件——同一个 runWithClientId 上下文里查询交易详情，保证多租户凭证解析正确；
+      // 只对出金生效，方向判断在 tr-completion-notify-service.js 内部完成
+      // Completion notification email — looked up within the same runWithClientId context so
+      // multi-tenant credential resolution is correct; outbound-only, direction check happens inside
+      // tr-completion-notify-service.js
+      await trCompletionNotify.notifyIfOutboundCompleted(entry.kyt_txn_id, entry.env);
+    });
     await pendingPersist.remove(entry.fb_txn_id);
   } catch (e) {
     const detail = e?.response?.data || e.message;

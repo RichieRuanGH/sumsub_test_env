@@ -24,6 +24,7 @@ const trService        = require('./travel-rule-service');
 const trHashSync        = require('./tr-hash-sync-service');
 const counterpartyCapture = require('./counterparty-profile-capture-service');
 const notify             = require('./notification-service');
+const levelSettings      = require('./level-settings-service');
 
 const SCENARIO = 'company_out_company';
 
@@ -176,7 +177,7 @@ async function tryHandle(txnInfo, envName) {
   console.log(`[Company Outbound] 无受益人档案，回退 WebSDK 补全 (clientId=${client.id})`);
   let sdkUrl = null;
   try {
-    const tokenData = await trService.initWebSDKToken(client.external_user_id, txnInfo, envName);
+    const tokenData = await trService.initWebSDKToken(client.external_user_id, { ...txnInfo, levelName: await levelSettings.getTrLevelName() }, envName);
     sdkUrl = trService.resolveSdkUrl(tokenData, 'out');
   } catch (e) {
     console.error(`[Company Outbound] WebSDK token 生成失败 (clientId=${client.id}):`, e?.response?.data || e.message);

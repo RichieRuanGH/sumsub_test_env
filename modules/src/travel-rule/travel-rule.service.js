@@ -269,8 +269,32 @@ class TravelRuleService {
       // paymentMethod.accountId are). This method omits them outright when unavailable rather than
       // faking a placeholder; when the applicant record already has this info on file (e.g. from a
       // prior KYC pass), it's included to make the submission as complete as possible.
+      //
+      // 修复：公司类型 applicant 的名字 Sumsub 实际存在 info.companyInfo.companyName（已确认/可编辑
+      // 信息，优先）或 fixedInfo.companyInfo.companyName（创建时提交的不可变信息，兜底）——与
+      // company-client-service.js 的 extractCompanyInfoFromApplicant() 同一取值逻辑——而不是
+      // applicant.info.fullName（该字段公司类型 applicant 上根本不存在）。此前误读这个字段导致永远
+      // 取不到值，又额外退回 txnInfo.userName 兜底——但那其实是 Fireblocks webhook 里
+      // source/destination 一端的展示名（入金时是外部发送方一侧），与我方 applicant 身份无关，曾把
+      // Fireblocks 对未知外部来源的占位名（如 "External"）误当成我方已登记客户的名字提交给 Sumsub。
+      // 已去掉这个不相关的兜底，与下面 individual 分支（同样没有 userName 兜底）保持一致。
+      // Fixed: a company-type applicant's name actually lives at Sumsub under
+      // info.companyInfo.companyName (confirmed/editable info, preferred) or
+      // fixedInfo.companyInfo.companyName (immutable info submitted at creation time, fallback) —
+      // the same lookup logic as company-client-service.js's extractCompanyInfoFromApplicant() —
+      // not applicant.info.fullName (a field that simply doesn't exist on company-type applicants).
+      // Misreading that field meant it never resolved, so it fell back further to txnInfo.userName —
+      // but that's actually the display name of whichever side (source/destination) the Fireblocks
+      // webhook carried (the external sender's side, for inbound) and has nothing to do with our own
+      // applicant's identity — it could end up submitting Fireblocks' placeholder label for an
+      // unrecognized external source (e.g. "External") to Sumsub as if it were our registered
+      // client's name. That unrelated fallback has been removed, now consistent with the individual
+      // branch below (which never had a userName fallback either).
       ...(applicant.type === 'company'
-        ? (applicant.info?.fullName || txnInfo.userName ? { fullName: applicant.info?.fullName || txnInfo.userName } : {})
+        ? (() => {
+            const companyName = applicant.info?.companyInfo?.companyName || applicant.fixedInfo?.companyInfo?.companyName;
+            return companyName ? { fullName: companyName } : {};
+          })()
         : {
             ...(applicant.info?.firstName ? { firstName: applicant.info.firstName } : {}),
             ...(applicant.info?.lastName  ? { lastName: applicant.info.lastName }   : {}),

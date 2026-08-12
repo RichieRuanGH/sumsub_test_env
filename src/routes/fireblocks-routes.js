@@ -35,6 +35,7 @@ const requestContext = require('../services/sumsub-request-context');
 const companyClientPersist = require('../services/company-client-persistence-service');
 const inboundFreezePersist = require('../services/inbound-freeze-persistence-service');
 const webhookEventPersist = require('../services/fireblocks-webhook-event-persistence-service');
+const levelSettings = require('../services/level-settings-service');
 
 const router = express.Router();
 
@@ -429,16 +430,17 @@ router.post('/resend-email', async (req, res) => {
 
     let sdkToken = null;
     let sdkUrl   = null;
+    const dynamicLevelName = await levelSettings.getTrLevelName();
     if (txnInfo.direction === 'in') {
       // 入金：重新生成 WebSDK token（After Deposit 方式）
       // Inbound: regenerate the WebSDK token (After Deposit method)
-      const tokenData = await trService.initInboundWebSDK(txnInfo, envName);
+      const tokenData = await trService.initInboundWebSDK({ ...txnInfo, levelName: dynamicLevelName }, envName);
       sdkToken = tokenData.token;
       sdkUrl   = trService.resolveSdkUrl(tokenData, 'in');
     } else if (event.applicantId) {
       // 出金：通过 applicantId 重新生成 WebSDK token
       // Outbound: regenerate the WebSDK token via applicantId
-      const tokenData = await trService.initWebSDKToken(txnInfo.userId, txnInfo, envName);
+      const tokenData = await trService.initWebSDKToken(txnInfo.userId, { ...txnInfo, levelName: dynamicLevelName }, envName);
       sdkToken = tokenData.token;
       sdkUrl   = trService.resolveSdkUrl(tokenData, 'out');
     }

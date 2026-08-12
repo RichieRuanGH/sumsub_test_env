@@ -367,28 +367,38 @@ class NotificationService {
   }
 
   /**
-   * Unhosted Wallet 钱包所有权验证邮件（出金交易受益人钱包被 Sumsub VASP Attribution 判定为
-   * unhosted 时触发，见 unhosted-wallet-service.js）。复用 buildTransactionEmailHtml 的表格/按钮结构，
-   * 只替换标题/文案/按钮文案 —— 不新建一套模板。sdkUrl 是 Sumsub 直接签发的外部 WebSDK 链接
-   * （generateWebSDKLink 的 url 字段），与 sendTransactionEmail 的 sdkUrl 来源不同（一个来自
-   * websdkLink 接口的 url，一个来自 tr/sdk/init 接口的 link），因此单独一个方法，而非往
-   * sendTransactionEmail 里加分支。
+   * Unhosted Wallet 钱包所有权验证邮件（交易的对手方钱包被 Sumsub VASP Attribution 判定为
+   * unhosted 时触发，出金/入金均可能触发，见 unhosted-wallet-service.js）。复用
+   * buildTransactionEmailHtml 的表格/按钮结构，只替换标题/文案/按钮文案 —— 不新建一套模板。
+   * sdkUrl 是 Sumsub 直接签发的外部 WebSDK 链接（generateWebSDKLink 的 url 字段），与
+   * sendTransactionEmail 的 sdkUrl 来源不同（一个来自 websdkLink 接口的 url，一个来自
+   * tr/sdk/init 接口的 link），因此单独一个方法，而非往 sendTransactionEmail 里加分支。
    *
    * Unhosted Wallet ownership-verification email (triggered when Sumsub's VASP Attribution judges
-   * an outbound transaction's beneficiary wallet as unhosted, see unhosted-wallet-service.js).
-   * Reuses buildTransactionEmailHtml's table/button structure, only swapping the
-   * title/copy/button text — no separate template is built. sdkUrl here is the external WebSDK
-   * link issued directly by Sumsub (the websdkLink endpoint's url field) — a different source from
-   * sendTransactionEmail's sdkUrl (that one comes from the tr/sdk/init endpoint's link field) —
-   * hence a separate method rather than a branch inside sendTransactionEmail.
+   * a transaction's counterparty wallet as unhosted — can fire for either outbound or inbound, see
+   * unhosted-wallet-service.js). Reuses buildTransactionEmailHtml's table/button structure, only
+   * swapping the title/copy/button text — no separate template is built. sdkUrl here is the
+   * external WebSDK link issued directly by Sumsub (the websdkLink endpoint's url field) — a
+   * different source from sendTransactionEmail's sdkUrl (that one comes from the tr/sdk/init
+   * endpoint's link field) — hence a separate method rather than a branch inside
+   * sendTransactionEmail.
    */
   async sendWalletVerificationEmail({ toEmail, toName, sdkUrl, txnInfo = {} }) {
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
     }
-    const isOut = true;
-    const dirLabel = 'Outbound';
+    // isOut/dirLabel 跟随 txnInfo.direction（与 sendTransactionEmail 一致）——此前这里硬编码为
+    // Outbound，是因为该方法最初只服务于"出金受益人钱包被判定 unhosted"这一个场景；后来
+    // unhosted-wallet-service.js 的 onHold 自动补救逻辑扩展到同时覆盖入金场景后，这里没有同步
+    // 改成跟随实际方向，导致入金交易也会收到写着 Outbound 的验证邮件。
+    // isOut/dirLabel follow txnInfo.direction (same as sendTransactionEmail) — this was previously
+    // hardcoded to Outbound because the method originally only served the "outbound beneficiary
+    // wallet judged unhosted" scenario; once unhosted-wallet-service.js's onHold remediation logic
+    // was extended to also cover inbound, this wasn't updated to follow the real direction, so
+    // inbound transactions were sent verification emails labeled Outbound.
+    const isOut = txnInfo.direction !== 'in';
+    const dirLabel = isOut ? 'Outbound' : 'Inbound';
     const name = this.greetingName(toName);
 
     const html = this.buildTransactionEmailHtml({
@@ -610,6 +620,99 @@ class NotificationService {
     });
     console.log(`[NotificationModule] Vault 未绑定告警邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
     return info;
+  }
+
+  /**
+   * 出金 Travel Rule「完成通知」邮件：链上哈希成功回传/补录给 Sumsub 后发出，收件人是运营/合规
+   * 内部配置的固定邮箱（见宿主项目 level-settings-service.js 的 completionNotifyEmail），不是客户，
+   * 所以跟 sendVaultUnboundAlertEmail 一样不复用 formatRecipients() 的 toName 称呼逻辑。
+   * record 是 Sumsub GET /resources/kyt/txns/{id}/one 返回的完整交易详情（宿主项目
+   * travel-rule-service.js 的 getKytTransaction()），本方法只读取展示所需字段,不做任何业务判断
+   * （是否只对出金发送、邮箱是否已配置等,由调用方 tr-completion-notify-service.js 决定）。
+   *
+   * Outbound Travel Rule "completion notification" email: sent once the on-chain hash has been
+   * successfully synced/backfilled to Sumsub. The recipient is a fixed internal ops/compliance
+   * mailbox configured by the host project (see level-settings-service.js's completionNotifyEmail),
+   * not a customer — so, like sendVaultUnboundAlertEmail, this doesn't reuse formatRecipients()'s
+   * toName greeting logic. record is the full transaction detail returned by Sumsub's GET
+   * /resources/kyt/txns/{id}/one (the host project's travel-rule-service.js's getKytTransaction()) —
+   * this method only reads the fields needed for display and makes no business decisions itself
+   * (whether to only send for outbound, whether an email is configured, etc. are decided by the
+   * caller, tr-completion-notify-service.js).
+   */
+  async sendTrCompletionEmail({ toEmail, record }) {
+    if (!this.isConfigured()) {
+      console.warn('[NotificationModule] 邮件未配置,跳过发送');
+      return null;
+    }
+    const data = record?.data || {};
+    const info = data.info || {};
+    const applicant = data.applicant || {};
+    const counterparty = data.counterparty || {};
+    const applicantName = applicant.fullName || [applicant.firstName, applicant.lastName].filter(Boolean).join(' ') || '-';
+    const counterpartyName = counterparty.fullName || [counterparty.firstName, counterparty.lastName].filter(Boolean).join(' ') || '-';
+    const completedAt = new Date().toISOString().replace('T', ' ').replace('Z', ' UTC');
+    const chain = info.cryptoParams?.cryptoChain || info.currencyCode || '-';
+
+    const rows = [
+      ['Direction', (info.direction || '-').toUpperCase()],
+      ['Amount', `${info.amount ?? '-'} ${info.currencyCode || ''}`],
+      ['Chain', chain],
+      ['Sender (Applicant)', `${applicantName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${applicant.paymentMethod?.accountId || '-'}</span>`],
+      ['Beneficiary (Counterparty)', `${counterpartyName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${counterparty.paymentMethod?.accountId || '-'}</span>`],
+      ['On-chain Tx Hash', info.paymentTxnId || '-'],
+      ['Internal Transaction ID', data.txnId || '-'],
+      ['Sumsub KYT Record ID', record?.id || '-'],
+      ['Transaction Date', data.txnDate || '-'],
+      ['Completed At', completedAt],
+    ];
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"/></head>
+<body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr><td align="center" style="padding:32px 16px">
+<table width="600" cellpadding="0" cellspacing="0"
+  style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
+  <tr><td style="background:linear-gradient(135deg,#0f766e,#065f46);padding:28px 32px">
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">✅ Outbound Travel Rule Completed</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.7);font-size:13px">On-chain hash has been synced to Sumsub</p>
+  </td></tr>
+  <tr><td style="padding:32px">
+    <table width="100%" cellpadding="0" cellspacing="0"
+      style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb">
+      ${rows.map(([label, value], i) => `
+      <tr${i % 2 === 0 ? ' style="background:#f8fafc"' : ''}>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:38%;${i > 0 ? 'border-top:1px solid #e5e7eb' : ''}">${label}</td>
+        <td style="padding:10px 16px;font-size:13px;color:#1a1a2e;${i > 0 ? 'border-top:1px solid #e5e7eb' : ''}">${value}</td>
+      </tr>`).join('')}
+    </table>
+  </td></tr>
+  <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+
+    const text = [
+      'Outbound Travel Rule Completed — on-chain hash has been synced to Sumsub.',
+      '',
+      ...rows.map(([label, value]) => `${label}: ${String(value).replace(/<br\/>/g, ' ').replace(/<[^>]+>/g, '')}`),
+    ].join('\n');
+
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Outbound Transaction Completed (${data.txnId || record?.id || 'N/A'})`,
+      html,
+      text,
+    });
+    console.log(`[NotificationModule] TR 完成通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
   }
 }
 

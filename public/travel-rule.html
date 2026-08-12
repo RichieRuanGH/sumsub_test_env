@@ -147,6 +147,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <button data-tab="fbhook" onclick="tab('fbhook',this)">🔔 FB Workspace 管理</button>
       <button data-tab="company" onclick="tab('company',this)">🏢 本公司客户管理</button>
       <button data-tab="directory" onclick="tab('directory',this)">📇 对手方及白名单管理</button>
+      <button data-tab="levels" onclick="tab('levels',this)">📐 Level 配置</button>
     </div>
   </div>
   <div class="nav-group">
@@ -651,6 +652,54 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div id="trr-fb-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「查询」加载记录</div></div>
   </div>
 
+  <!-- 手工查询 / 冻结 / 解冻——2026-08-12 从「FB Webhook」页迁移到此处，紧跟在上面的
+       🔗 Fireblocks 交易记录卡片下方，两者同源（都读/写 travel_rule_fireblocks_transactions），
+       放在一起便于查完记录直接手工操作，不用切页 -->
+  <!-- Manual query / freeze / unfreeze — moved here from the "FB Webhook" tab on 2026-08-12, right
+       below the 🔗 Fireblocks transaction records card above (both read/write
+       travel_rule_fireblocks_transactions) — keeping them together lets an operator go straight from
+       looking up a record to acting on it manually, without switching tabs -->
+  <div class="card">
+    <div class="ctitle">🔒 手工查询 / 冻结 / 解冻交易（按 Fireblocks 交易 ID）</div>
+    <div class="info">
+      入金交易在 After Deposit 流程中命中 TR 会被<strong>自动冻结</strong>，并在 Sumsub 审核通过（<code>applicantKytTxnApproved</code>）后<strong>自动解冻</strong>；
+      若 TR 被拒绝（<code>applicantKytTxnRejected</code>），交易会保持冻结状态，需要人工复核决定是否放行——此处即用于这类人工介入场景，
+      也可用于对任意 Fireblocks 交易 ID 手工冻结/解冻/查询当前状态。与自动联动逻辑相互独立，不依赖下方事件列表中的记录。
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>Fireblocks 交易 ID（txId）—— 仅列出入金且当前已冻结的交易 <button class="btn g" onclick="loadFbManualTxIdOptions()" style="padding:2px 8px;font-size:11px;margin-left:6px">🔄</button></label>
+        <select id="fb-manual-txid"><option value="">— 请选择 —</option></select>
+      </div>
+      <div class="col">
+        <label>Workspace（可选）</label>
+        <select id="fb-manual-ws"><option value="">自动（按事件记录 / 默认凭证）</option></select>
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn g" onclick="fbManualQuery()">🔍 查询状态</button>
+      <button class="btn s" onclick="fbManualFreeze()">🔒 冻结</button>
+      <button class="btn p" onclick="fbManualUnfreeze()">🔓 解冻</button>
+    </div>
+    <div class="res" id="fb-manual-res"></div>
+  </div>
+
+  <!-- 实时事件列表——2026-08-12 同上一并从「FB Webhook」页迁移到此处 -->
+  <!-- Real-time event list — moved here alongside the card above, from the "FB Webhook" tab, on 2026-08-12 -->
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📡 实时事件（真实 &amp; 模拟）</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span id="fb-poll-status" style="font-size:11px;color:#9ca3af"></span>
+        <button class="btn p" onclick="pollFbWebhooks()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+        <button class="btn g" onclick="clearFbLog()" style="padding:5px 12px;font-size:12px">🗑️ 清空</button>
+      </div>
+    </div>
+    <div id="fb-events">
+      <div style="color:#9ca3af;font-size:13px;padding:20px;text-align:center">尚无事件，请在下方触发交易或等待真实 Webhook 推送...</div>
+    </div>
+  </div>
+
   <!-- 来源2：直接提交记录（手动出金，travel_rule_direct_submissions）——
        "手动出金"专指出金 Outbound 页「手动提交出金 Travel Rule 记录」这张卡片（2026-08-09 改名，
        原名「备选：直接提交完整 Travel Rule 记录（跳过 SDK，个人/公司四种组合场景）」），
@@ -931,47 +980,6 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
   </div>
 
-  <!-- 手工查询 / 冻结 / 解冻 -->
-  <div class="card">
-    <div class="ctitle">🔒 手工查询 / 冻结 / 解冻交易（按 Fireblocks 交易 ID）</div>
-    <div class="info">
-      入金交易在 After Deposit 流程中命中 TR 会被<strong>自动冻结</strong>，并在 Sumsub 审核通过（<code>applicantKytTxnApproved</code>）后<strong>自动解冻</strong>；
-      若 TR 被拒绝（<code>applicantKytTxnRejected</code>），交易会保持冻结状态，需要人工复核决定是否放行——此处即用于这类人工介入场景，
-      也可用于对任意 Fireblocks 交易 ID 手工冻结/解冻/查询当前状态。与自动联动逻辑相互独立，不依赖下方事件列表中的记录。
-    </div>
-    <div class="row">
-      <div class="col" style="flex:2">
-        <label>Fireblocks 交易 ID（txId）</label>
-        <input id="fb-manual-txid" placeholder="如 a1b2c3d4-...（可从下方事件列表的 txnId 复制）"/>
-      </div>
-      <div class="col">
-        <label>Workspace（可选）</label>
-        <select id="fb-manual-ws"><option value="">自动（按事件记录 / 默认凭证）</option></select>
-      </div>
-    </div>
-    <div class="row">
-      <button class="btn g" onclick="fbManualQuery()">🔍 查询状态</button>
-      <button class="btn s" onclick="fbManualFreeze()">🔒 冻结</button>
-      <button class="btn p" onclick="fbManualUnfreeze()">🔓 解冻</button>
-    </div>
-    <div class="res" id="fb-manual-res"></div>
-  </div>
-
-  <!-- 实时事件列表 -->
-  <div class="card">
-    <div class="ctitle" style="justify-content:space-between">
-      <span>📡 实时事件（真实 &amp; 模拟）</span>
-      <div style="display:flex;gap:8px;align-items:center">
-        <span id="fb-poll-status" style="font-size:11px;color:#9ca3af"></span>
-        <button class="btn p" onclick="pollFbWebhooks()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
-        <button class="btn g" onclick="clearFbLog()" style="padding:5px 12px;font-size:12px">🗑️ 清空</button>
-      </div>
-    </div>
-    <div id="fb-events">
-      <div style="color:#9ca3af;font-size:13px;padding:20px;text-align:center">尚无事件，请在下方触发交易或等待真实 Webhook 推送...</div>
-    </div>
-  </div>
-
 
 </div>
 
@@ -1247,6 +1255,63 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div id="cpd-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「刷新」加载已录入的对手方</div></div>
   </div>
 
+</div>
+
+<!-- ══ Level 配置 ══════════════════════════════════════ -->
+<div id="p-levels" class="panel">
+  <div class="info">
+    <strong>📖 Level 配置</strong>
+    Sumsub Applicant/Travel Rule 相关的 level 运行时配置——此前只能在 <code>.env</code> 里改
+    （<code>KYC_LEVEL_INDIVIDUAL</code> / <code>KYC_LEVEL_COMPANY</code> / <code>TR_LEVEL_NAME(S)</code>），改完要重启进程才生效；
+    现在存入数据库，页面保存即时生效、重启进程后依然有效。系统里所有创建 Applicant / 生成 Travel Rule
+    WebSDK Token 的地方都已改为读取这里的配置,不再依赖 <code>.env</code>/静态配置。
+  </div>
+
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📐 Sumsub Applicant/Travel Rule Level 配置</span>
+      <button class="btn p" onclick="loadLevelSettings()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>kycLevelIndividual —— 创建个人 Applicant 时使用的默认 KYC level</label>
+        <input id="lvl-kyc-individual" placeholder="如 Level 1: OTC_MS 10.07.26"/>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>kycLevelCompany —— 创建企业 Applicant 时使用的默认 KYB level</label>
+        <input id="lvl-kyc-company" placeholder="如 basic-kyb-level OTC"/>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>TR Level 候选列表（逗号分隔，第一项即当前生效的默认 Travel Rule WebSDK level）</label>
+        <input id="lvl-tr-names" placeholder="如 travel-rule-sdk, another-level"/>
+      </div>
+    </div>
+    <div class="info" style="margin-top:0">
+      候选列表同时供出/入金手动测试面板的"级别"下拉框选择——列表第一项就是不手动选择时，
+      所有出金分支2/入金 WebSDK 兜底自动使用的默认值；后面几项仅作为下拉框里的可选项，不影响默认行为。
+    </div>
+    <hr class="div"/>
+    <div class="row">
+      <div class="col" style="flex:2">
+        <label>完成通知邮箱 completionNotifyEmail（可选）</label>
+        <input id="lvl-completion-email" placeholder="如 compliance@example.com，留空则不发送"/>
+      </div>
+    </div>
+    <div class="info" style="margin-top:0">
+      出金 Travel Rule 补录完真实链上哈希后（自动出金：Sumsub 记录已生成 + Fireblocks 链上确认完成，
+      两个条件都满足自动回传成功之后；手动出金：在「查询交易」面板手动点「补录 Hash」成功之后），
+      给这个邮箱发一封含完整交易信息（发送方/受益人、金额、链、链上哈希、内部交易 ID、Sumsub 记录 ID、
+      完成时间）的通知邮件。只覆盖出金，入金记录补录哈希不会触发。留空则跳过发送，不报错。
+    </div>
+    <div class="row">
+      <button class="btn s" onclick="saveLevelSettings()">💾 保存</button>
+    </div>
+    <div class="res" id="lvl-res"></div>
+  </div>
 </div>
 
 <!-- ══ 过期功能（已被自动化流程取代的旧卡片，原样搬迁，ID/逻辑不变） ══════ -->

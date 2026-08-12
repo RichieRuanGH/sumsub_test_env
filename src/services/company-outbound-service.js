@@ -194,7 +194,7 @@ async function tryHandle(txnInfo, envName) {
     await trHashSync.registerPendingSync({ fbTxnId: txnInfo.txnId, applicantId: client.sumsub_applicant_id, env: envName });
   } catch (_) { /* 静默忽略 */ /* silently ignore */ }
   try {
-    counterpartyCapture.registerPendingCapture({
+    await counterpartyCapture.registerPendingCapture({
       fbTxnId: txnInfo.txnId, applicantId: client.sumsub_applicant_id,
       senderWallet: txnInfo.fromWallet, counterpartyWallet: txnInfo.toWallet,
       currencyCode: txnInfo.currencyCode, cryptoChain: txnInfo.cryptoChain, env: envName,

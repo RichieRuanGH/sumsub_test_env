@@ -14,14 +14,34 @@
  * The pattern is identical to tr-hash-sync-service.js; it runs alongside the existing
  * freeze-coordinator-service.js / tr-hash-sync-service.js 处理并列执行，互不干扰。
  * freeze-coordinator-service.js / tr-hash-sync-service.js handling for the same event, without interfering with each other.
+ *
+ * 2026-08-13：待捕获登记表从纯内存 Map（counterparty-profile-capture-store.js）改为落库持久化
+ * （counterparty-profile-capture-persistence-service.js → travel_rule_counterparty_capture_pending 表），
+ * 解决了"服务重启窗口期内到达的 applicantKytTxnCreated/applicantKytTxnApproved webhook 会丢失登记
+ * 记录、导致受益人档案永远捕获不了"的已知问题——与 tr-hash-sync-service.js 2026-08-08 修复的是
+ * 同一类问题，做法完全对称。对外的三个函数名/签名保持不变（registerPendingCapture 从同步改为
+ * 异步，调用方本来就在 try/catch 里调用，两处调用点已同步加上 await，其余行为不变），调用方
+ * （fireblocks-transaction-service.js、company-outbound-service.js、tr-routes.js）不需要跟着改
+ * 除了补一个 await。
+ * 2026-08-13: the pending-capture registration table moved from a plain in-memory Map
+ * (counterparty-profile-capture-store.js) to DB persistence
+ * (counterparty-profile-capture-persistence-service.js -> the
+ * travel_rule_counterparty_capture_pending table), fixing the known issue where an
+ * applicantKytTxnCreated/applicantKytTxnApproved webhook arriving during a service-restart window
+ * would lose its pending entry, permanently preventing the counterparty profile from ever being
+ * captured — the same class of problem tr-hash-sync-service.js fixed on 2026-08-08, handled the same
+ * way. The three exported function names/signatures are essentially unchanged
+ * (registerPendingCapture went from sync to async; callers already invoked it inside a try/catch, and
+ * both call sites have been updated with an await), so callers (fireblocks-transaction-service.js,
+ * company-outbound-service.js, tr-routes.js) need no changes beyond adding that await.
  */
-const captureStore    = require('./counterparty-profile-capture-store');
+const capturePersist  = require('./counterparty-profile-capture-persistence-service');
 const directoryService = require('./counterparty-directory-service');
 const trService       = require('./travel-rule-service');
 const sumsubClient    = require('./sumsub-client');
 const { sumsubGet }   = sumsubClient;
 const requestContext  = require('./sumsub-request-context');
-const { resolvePendingEntry } = require('./pending-store-utils');
+const { disambiguateCandidates } = require('./pending-store-utils');
 
 /**
  * 出金分支2提交后登记待捕获条目。clientId 同 tr-hash-sync-service.js 的约定，从当前请求的
@@ -30,13 +50,10 @@ const { resolvePendingEntry } = require('./pending-store-utils');
  * convention as tr-hash-sync-service.js — read from the current request's requestContext rather
  * than passed explicitly by the caller (see the detailed comment on registerPendingSync there).
  */
-function registerPendingCapture({ fbTxnId, applicantId, senderWallet, counterpartyWallet, currencyCode, cryptoChain, env }) {
+async function registerPendingCapture({ fbTxnId, applicantId, senderWallet, counterpartyWallet, currencyCode, cryptoChain, env }) {
   if (!fbTxnId) return;
   const clientId = requestContext.getCurrentClientId();
-  captureStore.set(fbTxnId, {
-    fbTxnId, applicantId, senderWallet, counterpartyWallet, currencyCode, cryptoChain, env, clientId,
-    kytTxnId: null,
-  });
+  await capturePersist.upsert({ fbTxnId, applicantId, senderWallet, counterpartyWallet, currencyCode, cryptoChain, env, clientId });
 }
 
 /** Sumsub Webhook: applicantKytTxnCreated（用来补全 kytTxnId） */
@@ -54,11 +71,12 @@ async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
   // this webhook's kytTxnId to the wrong transaction, later saving the wrong transaction's
   // beneficiary identity into this one's profile (poisoning the counterparty-profile directory —
   // see the header comment in pending-store-utils.js)
-  const entry = await resolvePendingEntry(captureStore, applicantId, kytTxnId, trService.getKytTransaction, envName, 'Counterparty Capture');
+  const candidates = await capturePersist.findPendingCandidatesByApplicantId(applicantId);
+  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'Counterparty Capture');
   if (!entry) return; // 非本系统待捕获的出金交易，或多条候选无法消歧，忽略 / not an outbound transaction pending capture in this system, or ambiguous candidates that couldn't be resolved, ignore
 
-  entry.kytTxnId = kytTxnId;
-  console.log(`[Counterparty Capture] 已补全 kytTxnId (fbTxnId=${entry.fbTxnId}, kytTxnId=${kytTxnId})`);
+  await capturePersist.updateKytTxnId(entry.fb_txn_id, kytTxnId);
+  console.log(`[Counterparty Capture] 已补全 kytTxnId (fbTxnId=${entry.fb_txn_id}, kytTxnId=${kytTxnId})`);
 }
 
 /** Sumsub Webhook: applicantKytTxnApproved（审核通过 → 拉取完整记录并持久化受益人档案） */
@@ -67,12 +85,12 @@ async function handleApplicantKytTxnApprovedWebhook(payload) {
   const kytTxnId = payload.kytTxnId;
   if (!kytTxnId) return;
 
-  const entry = [...captureStore.values()].find(e => e.kytTxnId === kytTxnId);
+  const entry = await capturePersist.findByKytTxnId(kytTxnId);
   if (!entry) return; // 非本系统待捕获的出金交易（例如入金/其他 TR 记录），忽略 / not an outbound transaction pending capture in this system (e.g. inbound / other TR records), ignore
 
   try {
-    if (entry.clientId) await sumsubClient.ensureDynamicCredential(entry.clientId, entry.env);
-    const record = await requestContext.runWithClientId(entry.clientId, () =>
+    if (entry.client_id) await sumsubClient.ensureDynamicCredential(entry.client_id, entry.env);
+    const record = await requestContext.runWithClientId(entry.client_id, () =>
       sumsubGet(`/resources/kyt/txns/${encodeURIComponent(kytTxnId)}`, entry.env));
     const counterparty = record?.counterparty;
     if (!counterparty) {
@@ -81,9 +99,9 @@ async function handleApplicantKytTxnApprovedWebhook(payload) {
     }
 
     await directoryService.upsertVerifiedEntry({
-      applicantId         : entry.applicantId,
-      senderWalletAddress : entry.senderWallet,
-      walletAddress       : entry.counterpartyWallet,
+      applicantId         : entry.applicant_id,
+      senderWalletAddress : entry.sender_wallet_address,
+      walletAddress       : entry.counterparty_wallet_address,
       counterpartyType    : counterparty.type || 'individual',
       // Sumsub 返回的 KYT 记录里公司名字段是 fullName（官方字段名），不是 companyName——之前这里
       // 读错字段名，导致捕获的公司类型受益人档案里公司名一直是 undefined，见 submitTravelRuleAutomated()
@@ -96,14 +114,14 @@ async function handleApplicantKytTxnApprovedWebhook(payload) {
         ? { fullName: counterparty.fullName }
         : { firstName: counterparty.firstName, lastName: counterparty.lastName },
       vaspInternalId: counterparty.institutionInfo?.internalId || null,
-      currencyCode: entry.currencyCode,
-      cryptoChain : entry.cryptoChain,
+      currencyCode: entry.currency_code,
+      cryptoChain : entry.crypto_chain,
       env         : entry.env,
     });
   } catch (e) {
     console.warn(`[Counterparty Capture] 获取 KYT 记录失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
   } finally {
-    captureStore.delete(entry.fbTxnId);
+    await capturePersist.remove(entry.fb_txn_id);
   }
 }
 

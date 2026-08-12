@@ -60,26 +60,6 @@ function extractEchoedTxnId(detail) {
 }
 
 /**
- * 按 applicantId 在 store 里找出所有仍待补全 kytTxnId 的候选条目。
- * 仅适用于"一个 entry 只被一个 key 指向"的简单 Map store（如 counterparty-profile-capture-store.js）
- * ——freeze-store.js 是三 key 指向同一 entry 的特殊结构，用它自己的 findPendingByApplicantId()
- * 取候选（已做去重），再传给下面的 disambiguateCandidates()。tr-hash-sync-service.js 2026-08-08 起
- * 改为数据库持久化（travel_rule_hash_sync_pending 表），不再用这个 Map 版查找，改为自己按
- * applicant_id 查库后直接调用下面的 disambiguateCandidates()，本函数对它已不适用。
- * Finds every candidate entry in store still awaiting a kytTxnId, for the given applicantId.
- * Only valid for simple Map stores where each entry is pointed to by exactly one key (e.g.
- * counterparty-profile-capture-store.js) — freeze-store.js has a special triple-key-to-one-entry
- * structure, so it gathers candidates via its own (already-deduplicated)
- * findPendingByApplicantId() and passes them to disambiguateCandidates() below instead.
- * tr-hash-sync-service.js moved to DB persistence (the travel_rule_hash_sync_pending table) as of
- * 2026-08-08 and no longer uses this Map-based lookup — it queries by applicant_id directly and
- * calls disambiguateCandidates() below itself; this function no longer applies to it.
- */
-function findPendingCandidates(store, applicantId) {
-  return [...store.values()].filter(e => e.applicantId === applicantId && !e.kytTxnId);
-}
-
-/**
  * 从一组已经收集好的候选条目中，解析出这次 applicantKytTxnCreated webhook 应该绑定的那一条。
  * 0 条候选 → 返回 null(非本系统登记的交易，忽略)；
  * 1 条候选 → 直接返回(唯一解，无需额外查询)；
@@ -125,11 +105,4 @@ async function disambiguateCandidates(candidates, kytTxnId, getKytTransaction, e
   return null;
 }
 
-/** findPendingCandidates() + disambiguateCandidates() 的组合封装，供简单 Map store 使用 */
-/** Convenience wrapper combining findPendingCandidates() + disambiguateCandidates(), for simple Map stores */
-async function resolvePendingEntry(store, applicantId, kytTxnId, getKytTransaction, envName, logLabel = 'Pending Store') {
-  const candidates = findPendingCandidates(store, applicantId);
-  return disambiguateCandidates(candidates, kytTxnId, getKytTransaction, envName, logLabel);
-}
-
-module.exports = { findPendingCandidates, disambiguateCandidates, resolvePendingEntry, extractEchoedTxnId };
+module.exports = { disambiguateCandidates, extractEchoedTxnId };

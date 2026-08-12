@@ -720,7 +720,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
   // 自动把这次收集到的受益人身份 + VASP 写入数据库，供下次同一 (applicant, 对方钱包) 自动提交
   // automatically write the beneficiary identity + VASP collected this time into the database, for automatic submission next time for the same (applicant, counterparty wallet)
   try {
-    counterpartyCapture.registerPendingCapture({
+    await counterpartyCapture.registerPendingCapture({
       fbTxnId           : txnInfo.txnId,
       applicantId       : applicant.id,
       senderWallet      : txnInfo.fromWallet,

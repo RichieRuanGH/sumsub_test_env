@@ -78,8 +78,29 @@ async function getOrCreateApplicant(externalUserId, options = {}) {
   return { created, applicant };
 }
 
+/**
+ * "导入"一个已经在别处完成验证的 applicant，直接标记为已通过——不经过 Sumsub 侧任何审核流程，
+ * 不需要走 reviewStore「待确认」旁路（既有 getOrCreateApplicant() 那套跟踪 applicantCreated/
+ * applicantReviewed webhook 的逻辑是给"新建、待审核"的场景用的；这里落地即是终态，没有什么可等的）。
+ * Imports an applicant that has already completed verification elsewhere, marking it as passed
+ * immediately — bypasses any Sumsub-side review flow, and doesn't need the reviewStore
+ * "pending-confirmation" side path (getOrCreateApplicant()'s applicantCreated/applicantReviewed
+ * webhook tracking is for "newly created, awaiting review" scenarios; this one lands in its final
+ * state immediately, there's nothing left to wait for).
+ *
+ * options.fixedInfo: applicant 基础信息（企业 KYB 类型用这个，如 companyInfo.companyName/country）
+ * options.info:       applicant 基础信息（个人 KYC 类型用这个）
+ * options.levelName:  必填，与 fixedInfo/info 所属申请人类型匹配的 level
+ * options.env:         'sandbox' | 'production'（默认 config.sumsub.defaultEnv）
+ */
+async function ingestCompletedApplicant(externalUserId, options = {}) {
+  const { env } = options;
+  return applicantModule.ingestCompletedApplicant(externalUserId, options, env);
+}
+
 module.exports = {
   getApplicant,
   findApplicant,
   getOrCreateApplicant,
+  ingestCompletedApplicant,
 };

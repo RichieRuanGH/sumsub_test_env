@@ -94,6 +94,51 @@ class ApplicantService {
     return { created: true, applicant, type, levelName: resolvedLevel };
   }
 
+  /**
+   * "导入"一个已经在别处完成验证的 applicant——一次性提交公司/个人信息 + 预先完成的审核结果
+   * （POST /resources/applicants/-/ingestCompleted?levelName=），Sumsub 不会重新发起任何验证
+   * 流程，客户无需进行任何操作。levelName 必须是与 fixedInfo/info 所属申请人类型匹配的 level
+   * （例如企业信息必须配企业(KYB)专用的 level，不能用个人 KYC level——官方文档明确要求，见
+   * Import applicant from archive 文档）。reviewAnswer 固定为 GREEN、reviewStatus 固定为
+   * completed——这个方法语义就是"直接标记为已通过"，不支持导入一条 RED/pending 的记录
+   * （那种场景直接用 createApplicant() 走正常审核流程即可）。
+   *
+   * Imports an applicant that has already completed verification elsewhere — submits the
+   * company/individual info + a pre-completed review result in one call (POST
+   * /resources/applicants/-/ingestCompleted?levelName=). Sumsub does not re-trigger any
+   * verification flow and the client doesn't need to do anything. levelName must match the type of
+   * applicant the fixedInfo/info belongs to (e.g. company info requires a company (KYB)-specific
+   * level, not an individual KYC level — explicitly required by the official docs, see the Import
+   * applicant from archive doc). reviewAnswer is fixed to GREEN and reviewStatus to completed — this
+   * method's whole purpose is "mark as already passed"; it does not support importing a RED/pending
+   * record (that scenario should just use createApplicant() and go through normal review).
+   */
+  async ingestCompletedApplicant(externalUserId, options = {}, envName) {
+    const { info = {}, fixedInfo = {}, levelName } = options;
+    if (!levelName) throw new Error('levelName is required for ingestCompletedApplicant');
+
+    const now = new Date().toISOString().slice(0, 19).replace('T', ' ') + '+0000';
+    const body = {
+      externalUserId,
+      ...(Object.keys(info).length > 0 ? { info } : {}),
+      ...(Object.keys(fixedInfo).length > 0 ? { fixedInfo } : {}),
+      review: {
+        createDate: now,
+        reviewDate: now,
+        reviewResult: { reviewAnswer: 'GREEN' },
+        reviewStatus: 'completed',
+      },
+    };
+
+    const service = resolveSumsub(this.sumsub, envName);
+    const created = await service.post(
+      `/resources/applicants/-/ingestCompleted?levelName=${ApplicantService.strictEncode(levelName)}`,
+      body
+    );
+    console.log(`[ApplicantModule] 免验证导入成功: ${created.id} (level=${levelName})`);
+    return created;
+  }
+
   static strictEncode(str) {
     return encodeURIComponent(str).replace(/[()!*']/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   }

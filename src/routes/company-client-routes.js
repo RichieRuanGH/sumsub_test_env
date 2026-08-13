@@ -113,6 +113,34 @@ router.post('/import', wrap(async req =>
   withResolvedCredential(req, req.body.env, (resolvedEnv) => companyClientService.importClient({ ...req.body, env: resolvedEnv }))
 ));
 
+// POST /api/company-clients/ingest — "免 KYB 验证"添加：该企业已通过其它渠道完成验证，直接把
+// 公司信息 + 已通过的验证结果一次性提交给 Sumsub，创建一个落地即为
+// reviewStatus=completed/reviewAnswer=GREEN 的 applicant（区别于上面 POST /import，那个是
+// "Sumsub 侧本来就已经有这个 applicant"；这个是"Sumsub 侧还没有，但我们要跳过它的审核流程直接
+// 创建一个已通过的"）
+// POST /api/company-clients/ingest — "KYB-exempt" add: the company has already completed
+// verification elsewhere — submits the company info + an already-passed review result to Sumsub
+// in one call, creating an applicant that lands as
+// reviewStatus=completed/reviewAnswer=GREEN immediately (as opposed to POST /import above, which
+// is for "Sumsub already has this applicant"; this one is "Sumsub doesn't have it yet, but we
+// want to skip its review flow and create one that's already passed")
+// body: { externalUserId, fireblocksWorkspaceId, levelName, companyName, country,
+//         registrationNumber?, incorporatedOn?, type?, email?, phone?, website?, notifyEmail?, env? }
+// 字段对应 Sumsub 官方 "Import Applicant" 接口：POST
+// /resources/applicants/-/ingestCompleted?levelName=<levelName>（见
+// https://docs.sumsub.com/reference/import-applicant#overview）。levelName 必须是企业(KYB)专用
+// 的 level（官方文档明确要求），同时也是后续 POST /api/company-clients/websdk-link 生成链接时
+// 必须一致使用的值，因此在此处一并要求必填。
+// Fields correspond to Sumsub's official "Import Applicant" endpoint: POST
+// /resources/applicants/-/ingestCompleted?levelName=<levelName> (see
+// https://docs.sumsub.com/reference/import-applicant#overview). levelName must be a company
+// (KYB)-specific level (explicitly required by the official docs), and is also the exact value
+// that must be reused when later generating a link via POST /api/company-clients/websdk-link,
+// hence required here too.
+router.post('/ingest', wrap(async req =>
+  withResolvedCredential(req, req.body.env, (resolvedEnv) => companyClientService.ingestCompanyClient({ ...req.body, env: resolvedEnv }))
+));
+
 // POST /api/company-clients — 创建本公司客户 + 调 Sumsub 创建企业 applicant（步骤1/2）
 // POST /api/company-clients — creates a company client + calls Sumsub to create the company applicant (steps 1/2)
 // body: { externalUserId, fireblocksWorkspaceId, levelName, companyName, country, registrationNumber?, notifyEmail?, env? }

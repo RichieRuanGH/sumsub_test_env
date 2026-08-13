@@ -104,8 +104,17 @@ function buildSumsubPaymentData(paymentType, { address, currencyCode, cryptoChai
 // company_info JSONB column stores this flat object directly; when calling Sumsub, createClient()
 // wraps it in { companyInfo: ... } to pass as fixedInfo. Each consumer adds its own wrapper as
 // needed, avoiding a pointless extra nesting level in the DB (company_info.companyInfo.companyName).
+// incorporatedOn/type/email/phone/website 是"免 KYB 验证导入"（ingestCompanyClient()）专用的
+// 可选补充字段——createClient()/importClient() 的调用方不会传这几个 key，所以对它们完全透明，
+// 不影响既有行为；统一放在这一个函数里是为了让 DB 落库的 company_info 与提交给 Sumsub 的
+// fixedInfo.companyInfo 始终是同一份数据，不搞两套构造逻辑。
+// incorporatedOn/type/email/phone/website are optional extra fields specific to the "KYB-exempt
+// ingest import" (ingestCompanyClient()) — callers of createClient()/importClient() never pass
+// these keys, so this is fully transparent to them and doesn't change existing behavior; keeping
+// this in one function ensures the company_info persisted to the DB and the fixedInfo.companyInfo
+// submitted to Sumsub always stay the same data, instead of maintaining two separate builders.
 function buildCompanyInfo(input) {
-  const { companyName, registrationNumber, country } = input;
+  const { companyName, registrationNumber, country, incorporatedOn, type, email, phone, website } = input;
   if (!companyName) throw new Error('companyName is required');
   if (!country)      throw new Error('country is required');
 
@@ -113,6 +122,11 @@ function buildCompanyInfo(input) {
     companyName,
     ...(registrationNumber ? { registrationNumber } : {}),
     country,
+    ...(incorporatedOn ? { incorporatedOn } : {}),
+    ...(type ? { type } : {}),
+    ...(email ? { email } : {}),
+    ...(phone ? { phone } : {}),
+    ...(website ? { website } : {}),
   };
 }
 
@@ -187,6 +201,77 @@ async function createClient(input) {
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   return updated || clientRow;
+}
+
+/**
+ * "免 KYB 验证"添加：该企业身份的 KYB 验证已经在其它渠道完成（非本次由 Sumsub 走审核流程），
+ * 直接把公司信息连同"已通过"的验证结果一次性提交给 Sumsub 的 Import Applicant 接口
+ * （applicantService.ingestCompletedApplicant() → POST /resources/applicants/-/ingestCompleted
+ * ?levelName=），创建一个落地即为 reviewStatus=completed/reviewAnswer=GREEN 的 applicant——
+ * Sumsub 不会重新发起任何验证流程，客户无需进行任何操作。
+ *
+ * 除"调 Sumsub 的接口不同"外，其余全部复用 createClient() 的逻辑：companyName/country 必填校验、
+ * notifyEmail 格式校验、落库方式（companyClientPersist.createClient() + markApplicantCreated()）。
+ * levelName 与 createClient() 一样是必填项且不做任何默认值兜底——这里额外要求：官方文档明确
+ * levelName 必须是专门为企业(KYB)申请人配置的验证级别，不能使用个人 KYC 的级别，本函数信任
+ * 调用方（前端表单）传入的值，不做二次校验（无法在服务端可靠区分一个 levelName 字符串到底是
+ * 不是"KYB 专用"，这属于 Sumsub 后台配置层面的信息）。
+ *
+ * 落库成功后立即 best-effort 调用既有 refreshKybStatus()——按理这里几乎不会失败（毕竟
+ * reviewAnswer 是我们自己刚设的 GREEN），但复用同一个函数重新查一次 Sumsub 而不是本地直接
+ * 假设 kyb_status='approved'，保持"以 Sumsub 实际返回结果为准"这一个口径，与 importClient()
+ * 一致；万一 Sumsub 侧因为某种原因没有如实落地 completed/GREEN，也能在这一步被发现而不是被
+ * 掩盖。
+ *
+ * "KYB-exempt" add: this company identity's KYB verification has already been completed elsewhere
+ * (not via Sumsub's own review flow this time) — submits the company info together with an
+ * "already passed" review result in one call to Sumsub's Import Applicant endpoint
+ * (applicantService.ingestCompletedApplicant() → POST
+ * /resources/applicants/-/ingestCompleted?levelName=), creating an applicant that lands as
+ * reviewStatus=completed/reviewAnswer=GREEN immediately — Sumsub does not re-trigger any
+ * verification flow and the client doesn't need to do anything.
+ *
+ * Reuses all of createClient()'s logic except "which Sumsub endpoint gets called": companyName/
+ * country required validation, notifyEmail format validation, the same persistence path
+ * (companyClientPersist.createClient() + markApplicantCreated()). levelName is required just like
+ * createClient(), with no default fallback — additionally, per the official docs it must be a
+ * level configured specifically for company (KYB) applicants, not an individual KYC level; this
+ * function trusts the caller (the frontend form) to supply the right value and does not
+ * second-guess it (the server can't reliably tell from a levelName string alone whether it's
+ * "KYB-specific" — that's Sumsub dashboard configuration info).
+ *
+ * On successful persistence, immediately best-effort calls the existing refreshKybStatus() —
+ * this should almost never fail (the reviewAnswer is GREEN because we just set it ourselves), but
+ * reusing the same function to re-query Sumsub — rather than locally assuming
+ * kyb_status='approved' — keeps the same "trust what Sumsub actually reports" standard used by
+ * importClient(); if Sumsub somehow didn't actually land completed/GREEN for some reason, this
+ * step surfaces that instead of papering over it.
+ */
+async function ingestCompanyClient(input) {
+  const { externalUserId, fireblocksWorkspaceId, notifyEmail, env, levelName } = input;
+  if (!externalUserId)        throw new Error('externalUserId is required');
+  if (!fireblocksWorkspaceId) throw new Error('fireblocksWorkspaceId is required');
+  if (!levelName)              throw new Error('levelName is required');
+
+  const companyInfo = buildCompanyInfo(input);
+  const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+
+  const applicant = await applicantService.ingestCompletedApplicant(externalUserId, {
+    fixedInfo: { companyInfo }, levelName, env,
+  });
+
+  const clientRow = await companyClientPersist.createClient({
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, env,
+  });
+  const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
+  const finalClient = updated || clientRow;
+
+  try {
+    return await refreshKybStatus(finalClient.id, env);
+  } catch (e) {
+    console.warn(`[Company Client] 免KYB导入后回填 KYB 状态失败 (clientId=${finalClient.id}):`, e?.response?.data || e.message);
+    return finalClient;
+  }
 }
 
 /**
@@ -616,6 +701,7 @@ async function refreshKybStatus(clientId, env) {
 
 module.exports = {
   createClient,
+  ingestCompanyClient,
   lookupApplicant,
   importClient,
   listClients,

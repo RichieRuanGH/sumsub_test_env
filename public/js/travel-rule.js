@@ -373,8 +373,6 @@ function selectTopBarCredential() {
   // system default environment (matching pre-existing behavior)
   currentEnv = cred ? cred.env : (META.defaultEnv || 'sandbox');
   renderEnvBar();
-  loadApplicantOptions('out');
-  loadApplicantOptions('in');
   loadDirectSubmitHistory();
 }
 
@@ -548,139 +546,9 @@ async function loadMeta() {
   } catch {}
   currentEnv = META.defaultEnv || 'sandbox';
   renderEnvBar();
-  renderLevelSelect('o');
-  renderLevelSelect('i');
   renderLevelSelect('ds');
-  loadApplicantOptions('out');
-  loadApplicantOptions('in');
   loadDirectSubmitHistory();
   await loadCredentials();
-}
-
-// ── 数据库已批准 Applicant 下拉（发送方/受益人选择） ──────
-// Approved-applicant dropdown from the database (sender/beneficiary selection)
-// 数据库未配置或查询失败时接口返回空数组，下拉框保持仅有"手动输入"选项，不影响现有手动填写流程
-// If the database isn't configured or the query fails, the API returns an empty array; the dropdown keeps only the "manual entry" option and the existing manual-fill flow is unaffected
-async function loadApplicantOptions(direction) {
-  const selectId = direction === 'out' ? 'o-applicant-select' : 'i-applicant-select';
-  const sel = g(selectId);
-  if (!sel) return;
-  try {
-    const resp = await api(`/api/tr/applicants?env=${currentEnv}`);
-    const items = resp.success ? (resp.data?.items || []) : [];
-    const opts = ['<option value="">— 手动输入 userId —</option>'];
-    items.forEach(it => {
-      const name = it.applicant_type === 'company'
-        ? (it.info?.companyName || it.external_user_id)
-        : [it.info?.firstName, it.info?.lastName].filter(Boolean).join(' ') || it.external_user_id;
-      const label = `${it.applicant_type === 'company' ? '🏢' : '🧑'} ${name} (${it.external_user_id})`;
-      opts.push(`<option value="${it.external_user_id}" data-type="${it.applicant_type}" data-info='${JSON.stringify(it.info || {})}'>${label}</option>`);
-    });
-    sel.innerHTML = opts.join('');
-  } catch { /* 静默失败，保留仅"手动输入"选项 */ /* Fail silently, keep only the "manual entry" option */ }
-}
-
-function onSelectApplicant(direction) {
-  const selectId = direction === 'out' ? 'o-applicant-select' : 'i-applicant-select';
-  const sel = g(selectId);
-  const opt = sel?.selectedOptions?.[0];
-  if (!opt || !opt.value) return;
-
-  if (direction === 'in') {
-    g('i-uid').value = opt.value;
-    return;
-  }
-
-  // 出金：同时回填客户类型与基础信息，供 Step 0 校验时展示（Step 0 仍会正常调用
-  // 检查/创建 Applicant，只是会发现该 userId 已存在，直接复用，不产生新记录）
-  // Outbound: also backfill customer type and basic info for display during Step 0 validation (Step 0 still calls
-  // check/create Applicant as normal, but it will find the userId already exists and just reuse it, without creating a new record)
-  g('o-uid').value = opt.value;
-  const type = opt.dataset.type || 'individual';
-  const info = opt.dataset.info ? JSON.parse(opt.dataset.info) : {};
-  const radio = document.querySelector(`input[name=o-app-type][value="${type}"]`);
-  if (radio) { radio.checked = true; onOutTypeChange(); }
-  if (type === 'company') {
-    if (info.companyName)       g('o-cname').value    = info.companyName;
-    if (info.registrationNumber) g('o-creg').value     = info.registrationNumber;
-    if (info.country)           g('o-ccountry').value  = info.country;
-  } else {
-    if (info.firstName) g('o-fname').value   = info.firstName;
-    if (info.lastName)  g('o-lname').value   = info.lastName;
-    if (info.country)   g('o-country').value = info.country;
-  }
-}
-
-// ── Step 1：发送方钱包地址改为从本公司客户已绑定的 Vault/地址中选择 ─────
-// Step 1: the sender wallet address is now selected from a company client's bound Vault/addresses
-// _outSenderVaultCache 缓存当前所选客户所属 Workspace 的 Vault 地址缓存（fireblocks_vault_addresses），
-// 用来在选中某个已绑定钱包后，查出该地址权威的 asset_id，同时回填币种/链——不直接信任
-// travel_rule_company_client_vaults 绑定行自己存的 currency_code/crypto_chain（可能是绑定时手工
-// 填写的，未必和 Fireblocks 实际同步的资产一致），而是以缓存表为准。
-// _outSenderVaultCache caches the currently selected client's Workspace's Vault address cache
-// (fireblocks_vault_addresses), used to look up the authoritative asset_id for a selected bound
-// wallet and backfill currency/chain from it — rather than trusting the currency_code/crypto_chain
-// stored directly on the travel_rule_company_client_vaults binding row (which may have been
-// hand-typed at bind time and might not match what's actually synced from Fireblocks), the cache
-// table is treated as the source of truth.
-let _outSenderVaultCache = [];
-
-async function onSelectOutSenderClient() {
-  const clientId = v('o-sender-client-select');
-  const walletSel = g('o-sender-wallet-select');
-  walletSel.innerHTML = '<option value="">— 请先选择发送方 —</option>';
-  _outSenderVaultCache = [];
-  if (!clientId) return;
-
-  const client = _companyClients.find(c => String(c.id) === String(clientId));
-  if (!client) return;
-  // 同时回填 userId——本公司客户即对应一个 Sumsub externalUserId，Step 1 的 userId 输入框与
-  // Step 0 共用（见页面顶部说明），选中发送方后没有理由还要求再手填一遍
-  // Also backfills userId — a company client corresponds to a Sumsub externalUserId, and Step 1's
-  // userId input is shared with Step 0 (see the page's top info text); once a sender is selected
-  // there's no reason to still require typing it again
-  g('o-uid').value = client.external_user_id || '';
-
-  walletSel.innerHTML = '<option value="">加载中...</option>';
-  try {
-    const [bindingsResp, cacheResp] = await Promise.all([
-      api(`/api/company-clients/${clientId}/vaults`),
-      api(`/api/fireblocks/vault-addresses?workspaceId=${encodeURIComponent(client.fireblocks_workspace_id)}&pageSize=500`),
-    ]);
-    const bindings = bindingsResp.success ? (bindingsResp.data || []).filter(b => b.address) : [];
-    _outSenderVaultCache = cacheResp.success ? (cacheResp.data || []) : [];
-    if (!bindings.length) {
-      walletSel.innerHTML = '<option value="">该客户尚未绑定任何钱包地址（见「公司出金自动化」页的 Vault/Payment 绑定）</option>';
-      return;
-    }
-    walletSel.innerHTML = '<option value="">— 请选择 —</option>'
-      + bindings.map(b => `<option value="${b.id}" data-address="${b.address}" data-vault="${b.fireblocks_vault_account_id || ''}">${b.address}${b.currency_code ? ` (${b.currency_code})` : ''}</option>`).join('');
-  } catch {
-    walletSel.innerHTML = '<option value="">加载失败，请重试</option>';
-  }
-}
-
-function onSelectOutSenderWallet() {
-  const opt = g('o-sender-wallet-select')?.selectedOptions?.[0];
-  if (!opt || !opt.value) return;
-  const address = opt.dataset.address;
-  const vaultAccountId = opt.dataset.vault;
-  g('o-from').value = address;
-
-  // 优先按 (vaultAccountId, address) 精确匹配缓存行，匹配不到（例如绑定时没有记录 vaultAccountId）
-  // 再退回只按 address 匹配；asset_id 同时填充币种(currencyCode)和链(cryptoChain) 两个字段——与
-  // company-client-service.js 的 bindVaultAddressesFromCache() 用的是同一条"原生资产场景下链与
-  // 币种同名"兜底约定
-  // Prefers an exact match on the cache row by (vaultAccountId, address); falls back to matching by
-  // address alone if that misses (e.g. the binding never recorded a vaultAccountId); asset_id fills
-  // both currencyCode and cryptoChain — the same "chain equals currency for native-asset scenarios"
-  // fallback convention used by bindVaultAddressesFromCache() in company-client-service.js
-  const cached = _outSenderVaultCache.find(a => a.address === address && vaultAccountId && String(a.vault_account_id) === String(vaultAccountId))
-              || _outSenderVaultCache.find(a => a.address === address);
-  if (cached?.asset_id) {
-    g('o-cur').value = cached.asset_id;
-    g('o-chain').value = cached.asset_id;
-  }
 }
 
 // 运行环境不再由用户直接点选：改为完全由顶部"🔑 Sumsub 凭证"下拉框的选择结果决定——
@@ -737,174 +605,10 @@ function confirmProd() {
   return confirm('⚠️ 即将对 Production 生产环境执行操作，将产生真实的 Sumsub 记录。确认继续？');
 }
 
-// ── 出金：客户类型 / Applicant 信息 ─────────────────────
-// Outbound: customer type / Applicant info
-function onOutTypeChange() {
-  const isCompany = getOutApplicantType() === 'company';
-  g('o-individual-fields').style.display = isCompany ? 'none' : 'flex';
-  g('o-company-fields').style.display    = isCompany ? 'flex' : 'none';
-}
-
-function getOutApplicantType() {
-  return document.querySelector('input[name=o-app-type]:checked')?.value || 'individual';
-}
-
-function getOutApplicantInfo() {
-  const info = {};
-  if (getOutApplicantType() === 'company') {
-    if (v('o-cname'))    info.companyName       = v('o-cname');
-    if (v('o-creg'))     info.registrationNumber = v('o-creg');
-    if (v('o-ccountry')) info.country            = v('o-ccountry');
-  } else {
-    if (v('o-fname'))   info.firstName = v('o-fname');
-    if (v('o-lname'))   info.lastName  = v('o-lname');
-    if (v('o-country')) info.country   = v('o-country');
-  }
-  return info;
-}
-
-// ── 出金：Applicant 检查/创建 + KYC WebSDK ──────────────
-// Outbound: Applicant check/create + KYC WebSDK
-const kycTokens = { out: null };
-// 记录 Step 0 实际确认过的 applicant，Step 2 强制复用这一条，不允许自行创建
-// Records the applicant actually confirmed in Step 0; Step 2 is forced to reuse this one and may not create its own
-const confirmedApplicant = { out: null };
-
-async function checkOrCreateApplicant() {
-  if (!v('o-uid')) { alert('请填写 userId'); return; }
-  if (!confirmProd()) return;
-
-  const body = {
-    userId       : v('o-uid'),
-    applicantType: getOutApplicantType(),
-    applicantInfo: getOutApplicantInfo(),
-    env          : currentEnv,
-  };
-  show('o-applicant-res', { status: '处理中...' }, 'info');
-  try {
-    const d = await api('/api/tr/kyc/access-token', 'POST', body);
-    show('o-applicant-res', d, d.success ? 'ok' : 'er');
-    if (d.success) {
-      kycTokens.out = d.data?.token || null;
-      g('btn-kyc').disabled = !kycTokens.out;
-      confirmedApplicant.out = { userId: v('o-uid'), id: d.data?.applicantId || null };
-      const msg = d.data?.created
-        ? `✅ Applicant 已创建 (id=${d.data.applicantId}, level=${d.data.levelName})`
-        : `♻️ Applicant 已存在 (id=${d.data.applicantId})，复用现有记录`;
-      addEv('o-tl', msg, 'g');
-    } else {
-      confirmedApplicant.out = null;
-      addEv('o-tl', `❌ Applicant 检查/创建失败：${JSON.stringify(d.error)}`, 'r');
-    }
-  } catch(e) { show('o-applicant-res', {error: e.message}, 'er'); }
-}
-
-async function launchKycSDK() {
-  const token = kycTokens.out;
-  if (!token) { alert('请先获取 KYC Token'); return; }
-  g('o-kyc-sdk-card').style.display = 'block';
-  addEv('o-tl', '▶️ 正在启动 KYC WebSDK...', 'b');
-  try {
-    window.snsWebSdk
-      .init(token, async () => { await checkOrCreateApplicant(); return kycTokens.out; })
-      .withConf({ lang: 'zh' })
-      .withOptions({ addViewportTag: false, adaptIframeHeight: true })
-      .on('idCheck.onStepCompleted', p => addEv('o-tl', `✅ KYC 步骤完成：${p?.idDocType || JSON.stringify(p)}`, 'g'))
-      .on('idCheck.onApplicantStatusChanged', p => addEv('o-tl', `🔄 KYC 状态变更：${p?.reviewStatus || JSON.stringify(p)}`, 'y'))
-      .on('idCheck.onApplicantSubmitted', () => addEv('o-tl', '📤 KYC 信息已提交', 'g'))
-      .on('idCheck.onError', e => addEv('o-tl', `❌ KYC SDK 错误：${JSON.stringify(e)}`, 'r'))
-      .build()
-      .launch('#out-kyc-sdk');
-  } catch(e) {
-    addEv('o-tl', `❌ KYC WebSDK 启动失败：${e.message}`, 'r');
-  }
-}
-
-// ── 出金：机构间信息（originatorVasp / beneficiaryVasp，选填，非官方字段）──
-// Outbound: institutional info (originatorVasp / beneficiaryVasp, optional, non-official field)
-function readVaspSide(prefix) {
-  const vasp = {};
-  if (v(`${prefix}-name`))    vasp.name               = v(`${prefix}-name`);
-  if (v(`${prefix}-id`))      vasp.internalId         = v(`${prefix}-id`);
-  if (v(`${prefix}-country`)) vasp.country            = v(`${prefix}-country`);
-  if (v(`${prefix}-reg`))     vasp.registrationNumber = v(`${prefix}-reg`);
-  if (v(`${prefix}-lic`))     vasp.licenseAuthority   = v(`${prefix}-lic`);
-  if (v(`${prefix}-url`))     vasp.url                = v(`${prefix}-url`);
-  return Object.keys(vasp).length ? vasp : null;
-}
-
-function getOutVaspPayload() {
-  const originatorVasp  = readVaspSide('o-ovasp');
-  const beneficiaryVasp = readVaspSide('o-bvasp');
-  if (!originatorVasp && !beneficiaryVasp) return null;
-  return {
-    ...(originatorVasp  ? { originatorVasp }  : {}),
-    ...(beneficiaryVasp ? { beneficiaryVasp } : {}),
-  };
-}
-
-// ── 出金 init ─────────────────────────────────────────
-// Outbound init
-async function initOut() {
-  if (!confirmProd()) return;
-
-  // Step 0 与 Step 1 代码上相互独立：本步骤（Travel Rule SDK Token）不包含任何 Applicant 创建或检查逻辑，
-  // 直接把填写的 userId 原样传给 Sumsub SDK Init——该 userId 对应的 Applicant 是否存在、是否需要创建，
-  // 完全交由 Sumsub 自行处理，不受本项目干预。若 Step 0 已确认过同一 userId 的 Applicant，这里仅传其 id
-  // 供后端只读回显，属于可选便利，不是必需前提
-  // Step 0 and Step 1 are independent in code: this step (Travel Rule SDK Token) contains no
-  // Applicant-creation or lookup logic of its own — it passes the filled-in userId straight through
-  // to Sumsub's SDK Init as-is. Whether an Applicant exists for that userId, and whether one needs to
-  // be created, is entirely up to Sumsub to handle; this project does not intervene. If Step 0 already
-  // confirmed an Applicant for the same userId, its id is passed here purely for a read-only echo on
-  // the backend — an optional convenience, not a precondition
-  const confirmed = confirmedApplicant.out;
-  const reuseApplicantId = (confirmed && confirmed.userId === v('o-uid')) ? confirmed.id : null;
-
-  const body = {
-    userId      : v('o-uid'),
-    ttlInSecs   : parseInt(v('o-ttl')) || 3600,
-    applicantWalletAddress    : v('o-from'),
-    counterpartyWalletAddress : v('o-to'),
-    amount      : parseFloat(v('o-amt')) || 0,
-    currencyCode: v('o-cur') || 'ETH',
-    env         : currentEnv,
-    // 凭证解析只看页面顶部选择 + 系统默认（2026-08-08 用户明确约定：手动/页面操作事件一律以
-    // 顶部凭证选择为准，不再支持表单内单独覆盖），见 sumsub-credential-resolver.js
-    topBarCredentialId: currentCredentialId || undefined,
-  };
-  if (reuseApplicantId) body.applicantId = reuseApplicantId;
-  if (v('o-chain'))  body.cryptoChain = v('o-chain');
-  if (v('o-txnid'))  body.txnId       = v('o-txnid');
-  if (getLevel('o')) body.levelName   = getLevel('o');
-  if (v('o-email'))  body.email       = v('o-email');
-  if (v('o-name'))   body.name        = v('o-name');
-  const vasp = getOutVaspPayload();
-  if (vasp) body.vasp = vasp;
-
-  try {
-    const d = await api('/api/tr/init/out', 'POST', body);
-    show('o-res', d, d.success ? 'ok' : 'er');
-    if (d.success && d.data?.token) {
-      tokens.out = d.data.token;
-      g('btn-out').disabled = false;
-      addEv('o-tl', `✅ Token 获取成功，有效 ${v('o-ttl')}s`, 'g');
-      if (d.data._applicant) {
-        const a = d.data._applicant;
-        addEv('o-tl', `♻️ 关联 Step 0 已确认的 Applicant (id=${a.id}, type=${a.type})`, 'g');
-      }
-      if (d.data._emailSent) addEv('o-tl', `📧 SDK 链接已自动发送至 ${v('o-email')}`, 'g');
-      if (d.data.link) addEv('o-tl', `🔗 WebSDK 链接：${d.data.link}`, 'b');
-    } else {
-      addEv('o-tl', `❌ 失败：${JSON.stringify(d.error)}`, 'r');
-    }
-  } catch(e) { show('o-res', {error:e.message}, 'er'); }
-}
-
 // ── 手动提交出金 Travel Rule 记录（跳过 SDK，即"直接提交"卡片/"手动出金"）──────
 // Manually submit an outbound Travel Rule record (skips the SDK — the "direct submit" card / "manual outbound")
-// 对应 Sumsub POST /resources/kyt/txns；与 Step 0/Step 1（SDK 流程）完全独立
-// Maps to Sumsub POST /resources/kyt/txns; fully independent from Step 0/Step 1 (the SDK flow)
+// 对应 Sumsub POST /resources/kyt/txns
+// Maps to Sumsub POST /resources/kyt/txns
 function onScenarioChange() {
   const [appType, cpType] = v('ds-scenario').split('_');
   g('ds-app-individual-fields').style.display = appType === 'company' ? 'none' : 'flex';
@@ -1037,10 +741,11 @@ async function submitDirectTravelRule() {
 }
 
 // ── 直接提交场景下的 WebSDK 兜底：需要人工介入时用同一批发送方/受益人/金额信息 ──
-// 重新生成 Travel Rule WebSDK Token，并复用 Step 1/3 已有的 WebSDK 启动/展示逻辑（launchSDK('out')）
+// 重新生成 Travel Rule WebSDK Token，只展示 Sumsub 返回的 link（不再内嵌 iframe 弹窗，
+// 该表单没有邮箱字段，所以这里只展示链接，由人工复制发给发送方）
 // Fallback to the WebSDK for the direct-submit scenario: when manual intervention is needed,
-// regenerates a Travel Rule WebSDK token using the same sender/beneficiary/amount info already
-// filled in, and reuses Step 1/3's existing WebSDK launch/display logic (launchSDK('out'))
+// regenerates a Travel Rule WebSDK token and only displays the link Sumsub returns (no more
+// in-page iframe popup; this form has no email field, so the link is just shown for manual copy/send)
 async function launchWebSdkForDirectSubmit() {
   if (!confirmProd()) return;
   const uid = v('ds-app-uid');
@@ -1067,11 +772,10 @@ async function launchWebSdkForDirectSubmit() {
   try {
     const d = await api('/api/tr/init/out', 'POST', body);
     show('ds-res', d, d.success ? 'ok' : 'er');
-    if (d.success && d.data?.token) {
-      tokens.out = d.data.token;
-      g('btn-out').disabled = false;
-      addEv('o-tl', '🔓 已从"直接提交"表单获取 WebSDK Token，用于人工介入完成验证', 'b');
-      launchSDK('out');
+    if (d.success && d.data?.link) {
+      addEv('o-tl', `🔓 已生成 WebSDK 验证链接，请复制发给发送方完成人工验证：${d.data.link}`, 'b');
+    } else if (d.success) {
+      addEv('o-tl', '⚠️ Token 已生成，但响应中缺少可直接打开的 link 字段，请联系技术支持排查', 'r');
     }
   } catch(e) { show('ds-res', {error:e.message}, 'er'); }
 }
@@ -1234,84 +938,6 @@ function onSelectDirectSubmitHistory() {
   g('ds-contract').value = info.cryptoParams?.contractAddress || '';
 
   addEv('o-tl', `📋 已从历史记录回填表单 (id=${record.id})`, 'b');
-}
-
-// ── 入金 init ─────────────────────────────────────────
-// Inbound init
-async function initIn() {
-  const btid = v('i-btid');
-  if (!btid) { alert('请填写 beneficiaryTxnId'); return; }
-  if (!confirmProd()) return;
-
-  const body = {
-    userId           : v('i-uid'),
-    ttlInSecs        : parseInt(v('i-ttl')) || 3600,
-    beneficiaryTxnId : btid,
-    env              : currentEnv,
-    // 凭证解析只看页面顶部选择 + 系统默认，见 getDirectSubmitPayload() 同批注释
-    topBarCredentialId: currentCredentialId || undefined,
-  };
-  if (getLevel('i')) body.levelName = getLevel('i');
-
-  try {
-    const d = await api('/api/tr/init/in', 'POST', body);
-    show('i-res', d, d.success ? 'ok' : 'er');
-    if (d.success && d.data?.token) {
-      tokens.in = d.data.token;
-      g('btn-in').disabled = false;
-      addEv('i-tl', `✅ Token 获取成功（beneficiaryTxnId: ${btid}）`, 'g');
-    } else {
-      addEv('i-tl', `❌ 失败：${JSON.stringify(d.error)}`, 'r');
-    }
-  } catch(e) { show('i-res', {error:e.message}, 'er'); }
-}
-
-// ── 启动 WebSDK ───────────────────────────────────────
-// Launch WebSDK
-async function launchSDK(dir) {
-  const token = tokens[dir];
-  if (!token) { alert('请先获取 Token'); return; }
-
-  const sdkCardId  = dir === 'out' ? 'o-sdk-card' : 'i-sdk-card';
-  const containerId = dir === 'out' ? '#out-sdk' : '#in-sdk';
-  const tlId        = dir === 'out' ? 'o-tl' : 'i-tl';
-
-  g(sdkCardId).style.display = 'block';
-  addEv(tlId, '▶️ 正在启动 WebSDK...', 'b');
-
-  const refreshFn = dir === 'out' ? async () => { await initOut(); return tokens.out; }
-                                  : async () => { await initIn();  return tokens.in;  };
-
-  try {
-    window.snsWebSdk
-      .init(token, refreshFn)
-      .withConf({ lang: 'zh' })
-      .withOptions({ addViewportTag: false, adaptIframeHeight: true })
-      .on('idCheck.onStepCompleted', p => {
-        addEv(tlId, `✅ 步骤完成：${p?.idDocType || JSON.stringify(p)}`, 'g');
-        logWebhook('SDK:onStepCompleted', p);
-      })
-      .on('idCheck.onApplicantStatusChanged', p => {
-        const ans = p?.reviewAnswer;
-        addEv(tlId, `🔄 状态变更：${p?.reviewStatus || ans || JSON.stringify(p)}`,
-          ans === 'GREEN' ? 'g' : ans === 'RED' ? 'r' : 'y');
-        logWebhook('SDK:onApplicantStatusChanged', p);
-      })
-      .on('idCheck.onApplicantSubmitted', p => {
-        addEv(tlId, '📤 用户已提交信息', 'g');
-        logWebhook('SDK:onApplicantSubmitted', p);
-      })
-      .on('idCheck.onError', e => {
-        addEv(tlId, `❌ SDK 错误：${JSON.stringify(e)}`, 'r');
-        logWebhook('SDK:Error', e);
-      })
-      .build()
-      .launch(containerId);
-
-    addEv(tlId, '🎉 WebSDK 已启动，等待用户操作', 'b');
-  } catch(e) {
-    addEv(tlId, `❌ WebSDK 启动失败：${e.message}`, 'r');
-  }
 }
 
 // ── 查询 ─────────────────────────────────────────────
@@ -1485,7 +1111,6 @@ async function loadFbWorkspaceList() {
     _fbKnownWorkspaceIds = new Set((d.data || []).map(w => w.id));
     renderFbWorkspaceList(d.data || []);
     fillWorkspaceSelect('fb-manual-ws', d.data || [], '自动（按事件记录 / 默认凭证）');
-    fillWorkspaceSelect('fbq-workspace', d.data || [], '全部');
     fillWorkspaceSelect('fb-vault-ws', d.data || [], '默认单 Workspace 凭证');
     fillWorkspaceSelect('fb-whitelist-ws', d.data || [], '默认单 Workspace 凭证');
     // "(default)" 合成条目在这里也被 fillWorkspaceSelect 排除——本公司客户的 fireblocksWorkspaceId
@@ -1503,6 +1128,9 @@ async function loadFbWorkspaceList() {
     // The "import existing client" Workspace picker, same semantics as cc-ws above (also needs to
     // match the real workspaceId in webhook payloads, excludes the synthetic "(default)" entry)
     fillWorkspaceSelect('ci-ws', d.data || [], '— 请选择（先在「Fireblocks Webhook」页添加 Workspace）—');
+    // "免 KYB 验证导入"的 Workspace 选择器，语义与上面 cc-ws/ci-ws 完全一致
+    // The "KYB-exempt ingest import" Workspace picker, same semantics as cc-ws/ci-ws above
+    fillWorkspaceSelect('ie-ws', d.data || [], '— 请选择（先在「Fireblocks Webhook」页添加 Workspace）—');
     // 对手方地址簿"录入对手方"卡片的 Workspace 选择器，同样语义：要匹配真实 webhook payload 里的
     // workspaceId，不含合成的 "(default)" 条目，留空即代表不指定
     // The counterparty directory "add counterparty" card's Workspace picker, same semantics: must
@@ -1957,84 +1585,6 @@ function renderFbWhitelistAddresses(list, total, page) {
     </div>`;
 }
 
-// ── 入金预检队列（对手方 VASP 主动发起的 Incoming Transfer Request） ─
-// Inbound precheck queue (counterparty-VASP-initiated Incoming Transfer Request)
-async function loadFbIncomingRequests() {
-  try {
-    const d = await api('/api/fireblocks/incoming-requests');
-    if (!d.success) return;
-    if (d.configured === false) {
-      g('fb-incoming-list').innerHTML = '<div style="color:#92400e;background:#fef3c7;border-radius:8px;font-size:13px;padding:12px;text-align:center">⚠️ 数据库未配置，无法查询预检队列</div>';
-      return;
-    }
-    renderFbIncomingRequests(d.data || []);
-  } catch {}
-}
-
-function renderFbIncomingRequests(rows) {
-  const el = g('fb-incoming-list');
-  if (!rows.length) {
-    el.innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">暂无对手方发起的预检请求</div>';
-    return;
-  }
-  const ownershipBadge = (s) => ({
-    confirmed     : '<span style="color:#059669">✅ 已确认</span>',
-    unconfirmed   : '<span style="color:#991b1b">❌ 已拒绝</span>',
-    pending_manual: '<span style="color:#92400e;font-weight:600">⏳ 待人工复核</span>',
-  }[s] || s);
-  const trBadge = (s) => ({
-    approved: '<span style="color:#059669">✅ approved</span>',
-    rejected: '<span style="color:#991b1b">❌ rejected</span>',
-    on_hold : '<span style="color:#92400e">⏸️ on_hold</span>',
-    created : '<span style="color:#6b7280">created</span>',
-  }[s] || s);
-
-  el.innerHTML = `
-    <div style="overflow-x:auto">
-    <table style="width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap">
-      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
-        <th style="padding:6px 8px">kytTxnId</th><th style="padding:6px 8px">我方钱包</th><th style="padding:6px 8px">对方钱包</th>
-        <th style="padding:6px 8px">needMasking</th><th style="padding:6px 8px">归属权</th><th style="padding:6px 8px">TR 状态</th>
-        <th style="padding:6px 8px">已匹配入金</th><th style="padding:6px 8px">操作</th>
-      </tr></thead>
-      <tbody>
-        ${rows.map(r => `
-          <tr style="border-bottom:1px solid #f3f4f6">
-            <td style="padding:6px 8px"><code style="font-size:11px">${r.kyt_txn_id}</code></td>
-            <td style="padding:6px 8px"><code style="font-size:11px">${r.destination_wallet || '-'}</code></td>
-            <td style="padding:6px 8px"><code style="font-size:11px">${r.origin_wallet || '-'}</code></td>
-            <td style="padding:6px 8px">${r.need_masking ? '是' : '否'}</td>
-            <td style="padding:6px 8px">${ownershipBadge(r.ownership_status)}</td>
-            <td style="padding:6px 8px">${trBadge(r.tr_status)}</td>
-            <td style="padding:6px 8px">${r.matched_fb_txn_id ? `<code style="font-size:11px">${r.matched_fb_txn_id}</code>` : '-'}</td>
-            <td style="padding:6px 8px">
-              ${r.ownership_status === 'pending_manual'
-                ? `<button class="btn s" style="font-size:11px;padding:3px 10px" onclick="confirmIncomingOwnership(${JSON.stringify(r.kyt_txn_id)}, true)">✅ 确认归属</button>
-                   <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="confirmIncomingOwnership(${JSON.stringify(r.kyt_txn_id)}, false)">❌ 拒绝归属</button>`
-                : '-'}
-            </td>
-          </tr>`).join('')}
-      </tbody>
-    </table>
-    </div>
-    <div style="color:#9ca3af;font-size:11px;margin-top:8px">共 ${rows.length} 条</div>`;
-}
-
-async function confirmIncomingOwnership(kytTxnId, confirmed) {
-  const action = confirmed ? '确认' : '拒绝';
-  if (!confirm(`${action}钱包归属权？\nkytTxnId: ${kytTxnId}`)) return;
-  const workspaceId = prompt('该钱包属于哪个 Workspace？（可选，留空则不关联）', '') || undefined;
-  try {
-    const d = await api(`/api/fireblocks/incoming-requests/${encodeURIComponent(kytTxnId)}/ownership`, 'POST', { confirmed, workspaceId, env: currentEnv });
-    if (d.success) {
-      alert(`✅ 已${action}归属权`);
-      await loadFbIncomingRequests();
-    } else {
-      alert(`❌ 操作失败：${JSON.stringify(d.error)}`);
-    }
-  } catch (e) { alert(`❌ 请求失败：${e.message}`); }
-}
-
 // ── 手工查询 / 冻结 / 解冻（按 Fireblocks 交易 ID） ───────
 // Manual query / freeze / unfreeze (by Fireblocks transaction ID)
 // fb-manual-txid 改为下拉框（此前是自由文本输入）——只列出方向为入金、且当前冻结状态为已冻结的
@@ -2212,8 +1762,8 @@ function renderFbEvents(events) {
       : `<span style="color:#9ca3af;font-size:12px">📭 未发送${ev.emailTo ? '' : '（无邮箱配置）'}</span>`;
 
     const loadBtn = isOut
-      ? `<button class="btn p" style="font-size:12px;padding:5px 12px" onclick="loadFbEventToForm(${i},'out')">📋 加载到出金表单</button>`
-      : `<button class="btn s" style="font-size:12px;padding:5px 12px" onclick="loadFbEventToForm(${i},'in')">📋 加载到入金表单</button>`;
+      ? `<button class="btn p" style="font-size:12px;padding:5px 12px" onclick="generateFbEventSdkLink(${i},'out')">🔗 生成出金验证链接</button>`
+      : `<button class="btn s" style="font-size:12px;padding:5px 12px" onclick="generateFbEventSdkLink(${i},'in')">🔗 生成入金验证链接</button>`;
 
     // 把该事件记录的 workspaceId 一并回填到手工操作卡片的下拉框（若该 workspace 尚未配置，select 里没有匹配项，回填会静默失败，不影响操作——后端仍会按事件记录自动解析）
     // Also back-fill the event's workspaceId into the manual-ops card's dropdown (if that workspace
@@ -2260,22 +1810,52 @@ function renderFbEvents(events) {
   }).join('');
 }
 
-function loadFbEventToForm(idx, dir) {
+// 直接用该 FB 事件自带的交易信息调 SDK Init，只展示返回的 link（不再回填表单/弹 WebSDK 弹窗，
+// 与 launchWebSdkForDirectSubmit() 同一套"只生成链接"模式）
+// Calls SDK Init directly with the FB event's own txn info, only displaying the returned link (no
+// more form backfill / in-page WebSDK popup — same "just generate a link" pattern as
+// launchWebSdkForDirectSubmit())
+async function generateFbEventSdkLink(idx, dir) {
   const ev = _fbEvents[idx];
   if (!ev) return;
   const ti = ev.txnInfo || {};
+  if (!confirmProd()) return;
 
   if (dir === 'in') {
     tab('in', document.querySelector('nav button[data-tab="in"]'));
-    if (ti.txnId)  g('i-btid').value = ti.txnId;
-    if (ti.userId) g('i-uid').value  = ti.userId;
-    addEv('i-tl', `📋 已从 FB 事件加载（入金），请填写 beneficiaryTxnId 后获取 Token`, 'b');
-  } else {
-    tab('out', document.querySelector('nav button[data-tab="out"]'));
-    const map = { 'o-uid': ti.userId, 'o-from': ti.fromWallet, 'o-to': ti.toWallet, 'o-amt': ti.amount, 'o-cur': ti.currencyCode, 'o-txnid': ti.txnId, 'o-email': ti.userEmail, 'o-name': ti.userName };
-    for (const [id, val] of Object.entries(map)) { if (val != null) g(id).value = val; }
-    addEv('o-tl', `📋 已从 FB 事件加载 (txnId: ${ti.txnId || '?'})，可修改邮箱后获取 Token`, 'b');
+    if (!ti.txnId) { addEv('i-tl', '❌ 该事件没有可用的 txnId，无法作为 beneficiaryTxnId 使用', 'r'); return; }
+    addEv('i-tl', `⏳ 正在为该 FB 事件生成入金验证链接 (txnId: ${ti.txnId})...`, 'b');
+    try {
+      const d = await api('/api/tr/init/in', 'POST', {
+        userId: ti.userId,
+        beneficiaryTxnId: ti.txnId,
+        env: currentEnv,
+        topBarCredentialId: currentCredentialId || undefined,
+      });
+      if (d.success && d.data?.link) addEv('i-tl', `🔗 验证链接已生成：${d.data.link}`, 'g');
+      else if (d.success)            addEv('i-tl', '⚠️ Token 已生成，但响应中缺少可直接打开的 link 字段', 'r');
+      else                           addEv('i-tl', `❌ 生成失败：${JSON.stringify(d.error)}`, 'r');
+    } catch(e) { addEv('i-tl', `❌ 请求失败：${e.message}`, 'r'); }
+    return;
   }
+
+  tab('out', document.querySelector('nav button[data-tab="out"]'));
+  addEv('o-tl', `⏳ 正在为该 FB 事件生成出金验证链接 (txnId: ${ti.txnId || '?'})...`, 'b');
+  try {
+    const d = await api('/api/tr/init/out', 'POST', {
+      userId: ti.userId,
+      applicantWalletAddress: ti.fromWallet,
+      counterpartyWalletAddress: ti.toWallet,
+      amount: parseFloat(ti.amount) || 0,
+      currencyCode: ti.currencyCode,
+      txnId: ti.txnId || undefined,
+      env: currentEnv,
+      topBarCredentialId: currentCredentialId || undefined,
+    });
+    if (d.success && d.data?.link) addEv('o-tl', `🔗 验证链接已生成：${d.data.link}`, 'g');
+    else if (d.success)            addEv('o-tl', '⚠️ Token 已生成，但响应中缺少可直接打开的 link 字段', 'r');
+    else                           addEv('o-tl', `❌ 生成失败：${JSON.stringify(d.error)}`, 'r');
+  } catch(e) { addEv('o-tl', `❌ 请求失败：${e.message}`, 'r'); }
 }
 
 function promptResendEmail(idx) {
@@ -2305,167 +1885,22 @@ function clearFbLog() {
   g('fb-events').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:20px;text-align:center">已清空，等待新事件...</div>';
 }
 
-// ── 交易记录查询（数据库持久化）───────────────────────
-// Transaction record query (database-persisted)
-async function queryFbTransactions() {
-  const params = new URLSearchParams();
-  const direction   = v('fbq-direction');
-  const frozen      = v('fbq-frozen');
-  const workspaceId = v('fbq-workspace');
-  const env         = v('fbq-env');
-  const q           = v('fbq-q');
-  const limit       = v('fbq-limit');
-  if (direction)   params.set('direction', direction);
-  if (frozen)      params.set('frozen', frozen);
-  if (workspaceId) params.set('workspaceId', workspaceId);
-  if (env)         params.set('env', env);
-  if (q)           params.set('q', q);
-  if (limit)        params.set('limit', limit);
-
-  g('fbq-results').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">查询中...</div>';
-  try {
-    const d = await api(`/api/fireblocks/transactions?${params.toString()}`);
-    if (!d.success) {
-      g('fbq-results').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${d.error || '未知错误'}</div>`;
-      return;
-    }
-    if (d.configured === false) {
-      g('fbq-results').innerHTML = '<div style="color:#92400e;background:#fef3c7;border-radius:8px;font-size:13px;padding:12px;text-align:center">⚠️ 数据库未配置（DATABASE_URL），无法查询历史交易记录</div>';
-      return;
-    }
-    renderFbTxnQueryResults(d.data || []);
-  } catch (e) {
-    g('fbq-results').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${e.message}</div>`;
-  }
-}
-
-function renderFbTxnQueryResults(rows) {
-  const el = g('fbq-results');
-  if (!rows.length) {
-    el.innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">没有匹配的记录</div>';
-    return;
-  }
-  el.innerHTML = `
-    <div style="overflow-x:auto">
-    <table style="width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap">
-      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
-        <th style="padding:6px 8px">方向</th><th style="padding:6px 8px">txnId</th><th style="padding:6px 8px">金额</th>
-        <th style="padding:6px 8px">TR 状态</th><th style="padding:6px 8px">冻结</th><th style="padding:6px 8px">Travel Rule 结果</th>
-        <th style="padding:6px 8px">Workspace</th><th style="padding:6px 8px">Env</th><th style="padding:6px 8px">时间</th>
-      </tr></thead>
-      <tbody>
-        ${rows.map(r => {
-          const dirBadge = r.direction === 'in'
-            ? '<span style="background:#d1fae5;color:#065f46;padding:1px 6px;border-radius:8px;font-size:10px;font-weight:600">🔽入金</span>'
-            : '<span style="background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:8px;font-size:10px;font-weight:600">🔼出金</span>';
-          const freezeBadge = r.on_hold_at
-            ? '<span style="color:#92400e">⏸️待人工审核(冻结中)</span>'
-            : r.tr_rejected_at
-              ? '<span style="color:#92400e">⛔拒绝(冻结中)</span>'
-              : r.frozen
-                ? '<span style="color:#991b1b">🔒已冻结</span>'
-                : r.unfrozen_at
-                  ? '<span style="color:#059669">🔓已解冻</span>'
-                  : '<span style="color:#9ca3af">-</span>';
-          // compliance_flag：命中已登记但未通过的预检记录后资金仍到账（详见 fireblocks-transaction-service.js
-          // 的入金预检匹配逻辑）——醒目标红整行，提示需要人工确认解冻还是放行
-          // compliance_flag: funds arrived despite matching an already-registered but non-passing
-          // precheck record (see the inbound precheck-match logic in fireblocks-transaction-service.js)
-          // — highlight the entire row and prompt for a manual unfreeze/release decision
-          const rowStyle = r.compliance_flag
-            ? 'border-bottom:1px solid #f3f4f6;background:#fef2f2'
-            : 'border-bottom:1px solid #f3f4f6';
-          const complianceBadge = r.compliance_flag
-            ? ' <span style="background:#991b1b;color:#fff;padding:1px 6px;border-radius:8px;font-size:10px;font-weight:600" title="命中预检记录但未通过，资金仍到账，需人工确认解冻还是放行">⚠️ 合规违规</span>'
-            : '';
-          return `
-          <tr style="${rowStyle}">
-            <td style="padding:6px 8px">${dirBadge}${complianceBadge}</td>
-            <td style="padding:6px 8px"><code style="font-size:11px">${r.txn_id}</code></td>
-            <td style="padding:6px 8px">${r.amount ?? '-'} ${r.currency_code || ''}</td>
-            <td style="padding:6px 8px">${r.tr_status || '-'}</td>
-            <td style="padding:6px 8px">${freezeBadge}</td>
-            <td style="padding:6px 8px">${_trStatusBadge(r.travel_rule_status) || '-'}</td>
-            <td style="padding:6px 8px"><code style="font-size:10px">${r.workspace_id || '-'}</code></td>
-            <td style="padding:6px 8px">${r.env || '-'}</td>
-            <td style="padding:6px 8px;color:#9ca3af">${new Date(r.created_at).toLocaleString()}</td>
-          </tr>`;
-        }).join('')}
-      </tbody>
-    </table>
-    </div>
-    <div style="color:#9ca3af;font-size:11px;margin-top:8px">共 ${rows.length} 条</div>`;
-}
-
-async function sendMockTxn(dir = 'out') {
-  if (!confirmProd()) return;
-  const isOut  = dir === 'out';
-  const resId  = isOut ? 'fb-res-out' : 'fb-res-in';
-  const endpt  = isOut ? '/api/fireblocks/test/outbound' : '/api/fireblocks/test/inbound';
-
-  const body = {
-    fromWallet: v(isOut ? 'fb-from'  : 'fbi-from') || undefined,
-    toWallet  : v(isOut ? 'fb-to'    : 'fbi-to')   || undefined,
-    amount    : v(isOut ? 'fb-amt'   : 'fbi-amt')   || (isOut ? '1.0' : '5.0'),
-    asset     : v(isOut ? 'fb-asset' : 'fbi-asset') || 'ETH',
-    email     : v(isOut ? 'fb-email' : 'fbi-email') || undefined,
-    name      : v(isOut ? 'fb-name'  : 'fbi-name')  || undefined,
-    env       : currentEnv,
-  };
-
-  show(resId, { status: '处理中...' }, 'info');
-  try {
-    const d = await api(endpt, 'POST', body);
-    show(resId, d, d.success ? 'ok' : 'er');
-    if (d.success) {
-      if (d.redirectUrl) {
-        g(resId).innerHTML += `<div style="margin-top:8px">🌐 <a href="${d.redirectUrl}" target="_blank" style="color:#4f6ef7;font-weight:600">在出金表单中预览 →</a></div>`;
-      }
-      await pollFbWebhooks();
-    }
-  } catch(e) { show(resId, { error: e.message }, 'er'); }
-}
-
-// ── URL 参数读取（从 test/outbound 跳转或邮件链接）──────
-// URL parameter reading (from test/outbound navigation or email links)
+// ── URL 参数读取（Sumsub 未返回可直达 link 字段时的邮件兜底链接）──────
+// 本页面已不再内嵌启动 WebSDK（见 resolveSdkUrl()/launchWebSdkForDirectSubmit()），
+// 该兜底链接理论上不会再被生成，这里只做优雅提示，不再尝试自建验证界面
+// URL parameter reading (email fallback link for when Sumsub omits a directly-openable link
+// field). This page no longer launches WebSDK inline (see resolveSdkUrl()/
+// launchWebSdkForDirectSubmit()) — this fallback link should no longer be generated in practice;
+// this just shows a graceful notice instead of trying to self-host verification
 function readUrlParams() {
   const sp  = new URLSearchParams(location.search);
   const dir = sp.get('direction') || 'out';
   const tok = sp.get('token');
+  if (!tok) return;
 
-  if (dir === 'in') {
-    tab('in', document.querySelector('nav button[data-tab="in"]'));
-    if (tok) {
-      tokens.in = tok;
-      g('btn-in').disabled = false;
-      addEv('i-tl', '🔗 从邮件链接打开，Token 已就绪，可直接启动 WebSDK', 'g');
-    }
-    return;
-  }
-
-  // direction === 'out'（默认）
-  // direction === 'out' (default)
-  const fieldMap = {
-    userId    : 'o-uid',
-    fromWallet: 'o-from',
-    toWallet  : 'o-to',
-    amount    : 'o-amt',
-    currency  : 'o-cur',
-    txnId     : 'o-txnid',
-    email     : 'o-email',
-    name      : 'o-name',
-  };
-  let filled = false;
-  for (const [param, inputId] of Object.entries(fieldMap)) {
-    const val = sp.get(param);
-    if (val) { g(inputId).value = val; filled = true; }
-  }
-  if (filled) addEv('o-tl', '📋 已从交易参数自动填写表单', 'b');
-  if (tok) {
-    tokens.out = tok;
-    g('btn-out').disabled = false;
-    addEv('o-tl', '🔗 从邮件链接打开，Token 已就绪，可直接启动 WebSDK', 'g');
-  }
+  if (dir === 'in') tab('in', document.querySelector('nav button[data-tab="in"]'));
+  const tlId = dir === 'in' ? 'i-tl' : 'o-tl';
+  addEv(tlId, '⚠️ 该链接为 Sumsub 未正常返回直达验证链接时的兜底通道，本页面已不支持内嵌启动验证，请联系技术支持处理该笔交易', 'r');
 }
 
 // ── 入金检查（After Deposit，无 beneficiaryTxnId 时使用） ────
@@ -2585,7 +2020,6 @@ async function loadCompanyClients() {
     fillCompanyClientSelect('ce-client', _companyClients, '全部');
     fillCompanyClientSelect('cpd-client', _companyClients, '— 不关联 —');
     fillCompanyClientSelect('ds-sender-select', _companyClients, '— 请选择 —');
-    fillCompanyClientSelect('o-sender-client-select', _companyClients, '— 手动输入 —');
     fillCompanyClientSelect('ic-benef-select', _companyClients, '— 手动输入 —');
     fillCompanyClientSelect('trr-ae-client', _companyClients, '全部');
   } catch {}
@@ -2769,6 +2203,42 @@ async function createCompanyClient() {
     show('cc-res', d, d.success ? 'ok' : 'er');
     if (d.success) await loadCompanyClients();
   } catch (e) { show('cc-res', { error: e.message }, 'er'); }
+}
+
+// ── 免 KYB 验证的添加方式（该企业已通过其它渠道完成验证，直接同步验证结果）──────
+// KYB-verification-exempt add method (the company has already completed verification elsewhere,
+// directly syncs the verified result)
+// 对应 POST /api/company-clients/ingest → Sumsub POST /resources/applicants/-/ingestCompleted?levelName=...
+async function ingestCompanyClient() {
+  const body = {
+    externalUserId: v('ie-uid'),
+    fireblocksWorkspaceId: v('ie-ws'),
+    levelName: v('ie-level'),
+    companyName: v('ie-companyname'),
+    country: v('ie-country'),
+    registrationNumber: v('ie-regnum') || undefined,
+    incorporatedOn: v('ie-incorporated') || undefined,
+    type: v('ie-comptype') || undefined,
+    email: v('ie-compemail') || undefined,
+    phone: v('ie-compphone') || undefined,
+    website: v('ie-compwebsite') || undefined,
+    notifyEmail: v('ie-email') || undefined,
+    // 凭证解析只看页面顶部选择 + 系统默认（2026-08-08 用户明确约定），env 仅作最后一档兜底
+    env: currentEnv,
+    topBarCredentialId: currentCredentialId || undefined,
+  };
+  if (!body.externalUserId || !body.fireblocksWorkspaceId || !body.levelName || !body.companyName || !body.country) {
+    alert('请完整填写 externalUserId、Workspace ID、levelName、公司名称、注册国家');
+    return;
+  }
+  if (!confirm('确认该企业的 KYB 验证已经在其它渠道完成？提交后会在 Sumsub 侧直接创建一条 reviewStatus=completed/reviewAnswer=GREEN 的记录，不会触发任何验证流程。')) return;
+
+  show('ie-res', { status: '提交中（正在调用 Sumsub Import Applicant 接口）...' }, 'info');
+  try {
+    const d = await api('/api/company-clients/ingest', 'POST', body);
+    show('ie-res', d, d.success ? 'ok' : 'er');
+    if (d.success) await loadCompanyClients();
+  } catch (e) { show('ie-res', { error: e.message }, 'er'); }
 }
 
 // ── 导入已有客户（该企业 Applicant 已在 Sumsub 侧存在，跳过创建步骤）────────
@@ -3512,34 +2982,20 @@ async function deleteCounterpartyDirectoryEntry(id) {
   } catch (e) { alert(`删除失败: ${e.message}`); }
 }
 
-// 填充出金 Step1 / 入金检查 两处表单的「从地址簿选择」下拉框（全量地址簿，不按发送方过滤）。
+// 填充入金检查表单的「从地址簿选择」下拉框（全量地址簿，不按发送方过滤）。
 // Direct-submit 的 ds-cpd-select 不在这里填——它需要按当前选中的发送方所属本公司客户过滤，
 // 见下面的 loadDsSenderCounterparties()，与这里的全量填充是两套独立逻辑，避免互相覆盖。
-// Fills the "select from directory" dropdowns in the Outbound Step 1 / Inbound check forms (the
-// full, unfiltered directory). Direct-submit's ds-cpd-select is NOT filled here — it needs to be
-// filtered by the currently selected sender's company client, see loadDsSenderCounterparties()
-// below; kept as two independent code paths so they don't clobber each other.
+// Fills the "select from directory" dropdown in the Inbound check form (the full, unfiltered
+// directory). Direct-submit's ds-cpd-select is NOT filled here — it needs to be filtered by the
+// currently selected sender's company client, see loadDsSenderCounterparties() below; kept as two
+// independent code paths so they don't clobber each other.
 function fillCounterpartyDirectorySelects(list) {
   const opts = list.map(e => `<option value="${e.id}">${e.counterparty_type === 'company' ? '🏢' : '🧑'} ${e.source === 'sumsub_verified' ? '✅' : ''} ${cpdDisplayName(e)} (${e.wallet_address.slice(0, 10)}...)</option>`).join('');
-  ['o-cpd-select', 'ic-cpd-select'].forEach(id => {
-    const sel = g(id);
-    if (!sel) return;
-    const prev = sel.value;
-    sel.innerHTML = '<option value="">— 从地址簿选择 —</option>' + opts;
-    if (list.some(e => String(e.id) === prev)) sel.value = prev;
-  });
-}
-
-// 出金 Step1：选中后填充接收方钱包（+ 有值则一并填币种/链）
-// Outbound Step 1: fills the recipient wallet on selection (+ currency/chain when present)
-function onSelectOutboundDirectory() {
-  const id = v('o-cpd-select');
-  if (!id) return;
-  const entry = _counterpartyDirectory.find(e => String(e.id) === id);
-  if (!entry) return;
-  g('o-to').value = entry.wallet_address;
-  if (entry.currency_code) g('o-cur').value = entry.currency_code;
-  if (entry.crypto_chain)  g('o-chain').value = entry.crypto_chain;
+  const sel = g('ic-cpd-select');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">— 从地址簿选择 —</option>' + opts;
+  if (list.some(e => String(e.id) === prev)) sel.value = prev;
 }
 
 // Direct-submit：当前发送方下拉框（ds-cpd-select）实际展示的候选受益人集合——按 company_client_id
@@ -3653,14 +3109,11 @@ function checkDsCurrencyMismatch() {
 
 // ── 通用："选择本公司客户 → 取其绑定的 Vault/地址(交叉核对缓存取权威 asset_id/network) →
 // 资产/网络二级筛选 → 选中具体地址" 流程，供出金 Direct-submit 发送方选择、入金检查受益方选择
-// 两处复用（第三处的出金 Step 1 发送方选择目前还是更早期的简化版本，未接入这套筛选级联，
-// 见 onSelectOutSenderClient()/onSelectOutSenderWallet()）。
+// 两处复用。
 // Generic "select a company client -> fetch its bound Vault/addresses (cross-referenced against
 // the cache for authoritative asset_id/network) -> two-level asset/network filter -> pick a
 // specific address" flow, shared by the outbound Direct-submit sender picker and the inbound
-// beneficiary picker (a third spot, outbound Step 1's sender picker, still uses an earlier,
-// simpler version that isn't wired into this filter cascade — see
-// onSelectOutSenderClient()/onSelectOutSenderWallet()).
+// beneficiary picker.
 
 /**
  * 拉取指定本公司客户已绑定的 Vault/地址(travel_rule_company_client_vaults) + 该客户所属
@@ -4223,7 +3676,6 @@ window.onload = async () => {
   await refreshFbWorkspaces();
   loadFbManualTxIdOptions();
   loadFbVaultAddresses();
-  loadFbIncomingRequests();
   loadCompanyClients();
   loadCompanyAutomationEvents();
   loadCounterpartyDirectory();

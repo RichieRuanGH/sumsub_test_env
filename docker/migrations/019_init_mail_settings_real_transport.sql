@@ -1,0 +1,15 @@
+-- 「真实模式」下具体走哪种投递方式的运行时开关：'smtp' | 'graph'。此前 REAL_MAIL_TRANSPORT 只是
+-- 一个 .env 变量，进程启动时读一次就固化在 notification-service.js 的 realModule 里，运行期不可切，
+-- 前端也没有对应入口；现在把它也做成跟 app_mail_settings.mode 一样的运行时开关，供 Travel Rule
+-- 页面顶部新增的下拉框读写，见 mail-settings-service.js / notification-service.js。
+--
+-- Runtime toggle for which delivery method "real mode" uses: 'smtp' | 'graph'. Previously
+-- REAL_MAIL_TRANSPORT was only a .env variable, read once at process startup and baked into
+-- notification-service.js's realModule, with no runtime switch and no frontend control; now it's a
+-- runtime toggle like app_mail_settings.mode, read/written by the new dropdown at the top of the
+-- Travel Rule page — see mail-settings-service.js / notification-service.js.
+--
+-- 默认取 .env 里 REAL_MAIL_TRANSPORT 未设置时的原有默认值 'smtp'，保证已有部署行为不变。
+-- Defaults to 'smtp', the same default REAL_MAIL_TRANSPORT had when unset in .env — keeps existing
+-- deployments' behavior unchanged.
+ALTER TABLE app_mail_settings ADD COLUMN IF NOT EXISTS real_transport VARCHAR(20) NOT NULL DEFAULT 'smtp';

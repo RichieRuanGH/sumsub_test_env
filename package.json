@@ -10,26 +10,27 @@
     "lint": "eslint src/",
     "test:mock": "node scripts/test-mock-tr.js",
     "test:mock:email": "node scripts/test-mock-tr.js --email=$DEFAULT_NOTIFY_EMAIL",
-    "test:mock:branch1": "node scripts/test-mock-tr.js --branch1 --email=$DEFAULT_NOTIFY_EMAIL"
+    "test:mock:branch1": "node scripts/test-mock-tr.js --branch1 --email=$DEFAULT_NOTIFY_EMAIL",
+    "db:migrate": "bash scripts/db-migrate.sh"
   },
   "dependencies": {
-    "express": "^4.18.2",
-    "axios": "^1.4.0",
-    "dotenv": "^16.0.3",
-    "cors": "^2.8.5",
-    "morgan": "^1.10.0",
-    "pg": "^8.10.0",
-    "redis": "^4.6.7",
-    "crypto": "^1.0.1",
-    "nodemailer": "^6.9.0",
     "@azure/msal-node": "^2.9.2",
-    "express-session": "^1.18.0",
+    "axios": "^1.4.0",
+    "bcryptjs": "^2.4.3",
     "connect-pg-simple": "^9.0.1",
-    "bcryptjs": "^2.4.3"
+    "cors": "^2.8.5",
+    "crypto": "^1.0.1",
+    "dotenv": "^16.0.3",
+    "express": "^4.18.2",
+    "express-session": "^1.18.0",
+    "morgan": "^1.10.0",
+    "nodemailer": "^6.9.0",
+    "pg": "^8.10.0",
+    "redis": "^4.6.7"
   },
   "devDependencies": {
-    "nodemon": "^2.0.22",
+    "eslint": "^8.40.0",
     "jest": "^29.5.0",
-    "eslint": "^8.40.0"
+    "nodemon": "^2.0.22"
   }
 }

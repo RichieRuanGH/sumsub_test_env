@@ -1,0 +1,116 @@
+stages:
+  - build
+  - deploy
+
+variables:
+  IMAGE_URI: "$ECR_REGISTRY/$ECR_REPOSITORY"
+  # Dev default; override in GitLab CI variables if needed
+  FIREBLOCKS_PRIVATE_KEY_SECRET: "travel-rule-middle/dev/fireblocks-private-key"
+
+# ── Build & push to ECR (linux/amd64 for x86 EC2) ─────────────────────────────
+# Use amazon/aws-cli (Amazon Linux) instead of Alpine docker:* image —
+# Alpine's python/expat is broken and breaks both apk aws-cli and pip.
+# Always --platform linux/amd64: EC2 is x86_64; the app Dockerfile no longer pins platform.
+build:
+  stage: build
+  image:
+    name: amazon/aws-cli:2.15.39
+    entrypoint: [""]
+  services:
+    - name: docker:24-dind
+      command: ["--tls=false"]
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - yum install -y tar gzip
+    - curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-24.0.9.tgz
+        | tar xz --strip-components=1 -C /usr/local/bin docker/docker
+    - aws ecr get-login-password --region "$AWS_DEFAULT_REGION"
+        | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+  script:
+    - |
+      docker build --platform linux/amd64 \
+        -t "$IMAGE_URI:$CI_COMMIT_SHORT_SHA" \
+        -t "$IMAGE_URI:latest" \
+        .
+    - docker push "$IMAGE_URI:$CI_COMMIT_SHORT_SHA"
+    - docker push "$IMAGE_URI:latest"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dev"
+
+# ── Deploy to Dev EC2 via SSM ─────────────────────────────────────────────────
+# Sends scripts/ec2-remote-deploy.sh (base64) so $() is never smashed by JSON/shell
+# escaping. Remote: pull image, sync docker/migrations, db-migrate, Fireblocks key,
+# restart app. Does NOT wipe Postgres or rewrite /opt/app/.env.
+deploy:
+  stage: deploy
+  image:
+    name: amazon/aws-cli:2.15.39
+    entrypoint: [""]
+  needs: ["build"]
+  script:
+    - |
+      set -euo pipefail
+      # amazon/aws-cli image has no python3 — build wrapper + JSON in pure bash.
+      # base64 alphabet is JSON-safe, so no escaping needed inside the command string.
+      WRAPPER="$(mktemp)"
+      {
+        echo '#!/usr/bin/env bash'
+        echo 'set -euo pipefail'
+        echo "export AWS_DEFAULT_REGION='${AWS_DEFAULT_REGION}'"
+        echo "export ECR_REGISTRY='${ECR_REGISTRY}'"
+        echo "export IMAGE_URI='${IMAGE_URI}'"
+        echo "export FIREBLOCKS_PRIVATE_KEY_SECRET='${FIREBLOCKS_PRIVATE_KEY_SECRET}'"
+        cat scripts/ec2-remote-deploy.sh
+      } > "$WRAPPER"
+      B64="$(base64 -w0 < "$WRAPPER" 2>/dev/null || base64 < "$WRAPPER" | tr -d '\n')"
+      rm -f "$WRAPPER"
+      PARAMS="$(mktemp)"
+      printf '{"commands":["echo %s | base64 -d | bash"]}\n' "$B64" > "$PARAMS"
+      COMMAND_ID=$(aws ssm send-command \
+        --region "$AWS_DEFAULT_REGION" \
+        --instance-ids "$EC2_INSTANCE_ID" \
+        --document-name "AWS-RunShellScript" \
+        --comment "GitLab CI deploy $CI_COMMIT_SHORT_SHA" \
+        --parameters "file://$PARAMS" \
+        --query "Command.CommandId" \
+        --output text)
+      rm -f "$PARAMS"
+      echo "SSM Command ID: $COMMAND_ID"
+
+      # Wait up to ~5 minutes for the remote command
+      for i in $(seq 1 60); do
+        STATUS=$(aws ssm get-command-invocation \
+          --region "$AWS_DEFAULT_REGION" \
+          --command-id "$COMMAND_ID" \
+          --instance-id "$EC2_INSTANCE_ID" \
+          --query "Status" \
+          --output text 2>/dev/null || echo "Pending")
+        echo "Attempt $i: $STATUS"
+        case "$STATUS" in
+          Success)
+            aws ssm get-command-invocation \
+              --region "$AWS_DEFAULT_REGION" \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --query "StandardOutputContent" \
+              --output text
+            exit 0
+            ;;
+          Failed|Cancelled|TimedOut)
+            aws ssm get-command-invocation \
+              --region "$AWS_DEFAULT_REGION" \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --query "[Status,StandardOutputContent,StandardErrorContent]" \
+              --output text
+            exit 1
+            ;;
+        esac
+        sleep 5
+      done
+      echo "Timed out waiting for SSM command"
+      exit 1
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dev"

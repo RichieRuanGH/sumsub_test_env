@@ -1,0 +1,12 @@
+-- 出金 Travel Rule「完成通知」邮箱——补录链上哈希成功后（自动出金走 tr-hash-sync-service.js 的
+-- 自动回传，手动出金走 PATCH /api/tr/txns/:txnId/hash 的人工补录）发一封含完整交易信息的通知邮件
+-- 到这个地址。可为空（未配置则跳过发送，不报错），与 app_level_settings 的其它三项一起在
+-- 「Level 配置」页维护，见 level-settings-service.js / tr-completion-notify-service.js。
+--
+-- The "completion notification" mailbox for outbound Travel Rule — once the on-chain hash has been
+-- successfully backfilled (automated outbound via tr-hash-sync-service.js's auto sync-back; manual
+-- outbound via the PATCH /api/tr/txns/:txnId/hash manual backfill), a notification email with the
+-- full transaction info is sent to this address. May be empty (sending is skipped without error when
+-- unconfigured), maintained alongside app_level_settings' other three fields on the "Level Config"
+-- page — see level-settings-service.js / tr-completion-notify-service.js.
+ALTER TABLE app_level_settings ADD COLUMN IF NOT EXISTS completion_notify_email VARCHAR(255);

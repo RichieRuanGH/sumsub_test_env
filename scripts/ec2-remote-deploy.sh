@@ -13,7 +13,9 @@ APP_PORT="${APP_PORT:-3000}"
 PROJECT="${PROJECT:-travel-rule-middle}"
 
 cd /opt/app
-mkdir -p /opt/app/auth /opt/app/docker /opt/app/scripts
+# auth must be writable: UI "添加 Workspace" writes fireblocks_secret_<id>.key there.
+# config persists fireblocks-workspaces.json across container recreate.
+mkdir -p /opt/app/auth /opt/app/config /opt/app/docker /opt/app/scripts
 
 aws ecr get-login-password --region "$AWS_DEFAULT_REGION" \
   | docker login --username AWS --password-stdin "$ECR_REGISTRY"
@@ -56,7 +58,8 @@ services:
     env_file:
       - .env
     volumes:
-      - /opt/app/auth:/app/auth:ro
+      - /opt/app/auth:/app/auth
+      - /opt/app/config:/app/config
     depends_on:
       postgres:
         condition: service_healthy

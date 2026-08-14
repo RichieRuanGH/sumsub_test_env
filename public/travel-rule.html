@@ -898,7 +898,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="info">
       Webhook payload 顶层的 <code>workspaceId</code> 字段决定冻结/解冻时使用哪个 workspace 的 API Key + 私钥。
       在此手动添加每个 workspace 的凭证；未添加的 workspace 收到的 webhook 会在下方以红色提示列出。
-      上传的私钥统一保存为 <code>auth/fireblocks_secret_&lt;workspaceId&gt;.key</code>，文件名与 Workspace ID 一一对应，可在下方列表核对。
+      上传的私钥会加密后存入数据库（与凭证管理里的 Sumsub 私钥同一套加密方案），不再依赖本地文件，重新部署也不会丢失。
     </div>
 
     <div id="fb-ws-alert"></div>

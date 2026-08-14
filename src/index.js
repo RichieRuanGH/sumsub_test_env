@@ -8,6 +8,7 @@ const config  = require('./config');
 const { sumsubGet, sumsubPost } = require('./services/sumsub-client');
 const freezeStore = require('./services/freeze-store');
 const inboundFreezePersist = require('./services/inbound-freeze-persistence-service');
+const fireblocksWorkspaceService = require('./services/fireblocks-workspace-service');
 const { requireAuth, auditLog } = require('./middleware/auth-middleware');
 const authRoutes = require('./routes/auth-routes');
 
@@ -210,8 +211,20 @@ async function rehydrateFreezeStore() {
   if (rows.length) console.log(`[Startup] 已从数据库重新加载 ${rows.length} 条活跃冻结记录`);
 }
 
-rehydrateFreezeStore()
-  .catch((e) => console.warn('[Startup] 重新加载冻结记录失败，继续启动:', e.message))
+Promise.all([
+  rehydrateFreezeStore()
+    .catch((e) => console.warn('[Startup] 重新加载冻结记录失败，继续启动:', e.message)),
+  // 同样在 app.listen 之前 await 完成——Fireblocks Workspace 凭证解析全程是同步调用链
+  // （见 fireblocks-client.js 头部注释），缓存必须在开始接收请求前就绪，否则启动后第一批
+  // webhook/API 请求会短暂查不到刚重启前就已存在的 Workspace 凭证
+  // Also awaited before app.listen — Fireblocks Workspace credential resolution is a fully
+  // synchronous call chain (see the header comment in fireblocks-client.js), so the cache must be
+  // ready before the server starts accepting requests, otherwise the first batch of webhook/API
+  // requests right after a restart could briefly fail to find Workspace credentials that existed
+  // before the restart
+  fireblocksWorkspaceService.reloadCache()
+    .catch((e) => console.warn('[Startup] 加载 Fireblocks Workspace 缓存失败，继续启动:', e.message)),
+])
   .finally(() => {
     app.listen(PORT, () => {
       console.log(`✅ Server: http://localhost:${PORT}`);

@@ -3,23 +3,50 @@
  * Fireblocks 多 Workspace 凭证管理（供 travel-rule.html 前端 Workspace 面板调用）。
  * Fireblocks multi-workspace credential management (used by the Workspace panel in travel-rule.html).
  *
+ * 2026-08-14 改为数据库存储（此前是 auth/ 目录下的 .key 文件 + config/fireblocks-workspaces.json，
+ * 排查远端 EROFS 报错时发现：远端部署脚本把 auth/ 挂载成了只读、config/ 干脆没挂载，导致新增
+ * Workspace 要么直接写入失败，要么写成功了也会在下次重新部署时静默丢失——本质原因是这套"本地文件
+ * 靠 bind mount 续命"的架构在容器化部署下天然脆弱）。现在私钥用 AES-256-GCM 加密后存进
+ * fireblocks_workspaces 表（见 src/services/credential-crypto.js，与 sumsub_credentials 表同一套
+ * 加密方案），彻底不用再关心某个部署环境有没有正确挂载 auth/、config/ 这两个目录。
+ *
  * 新增 workspace 时：
+ *   1. 私钥 PEM 文本加密后写入 fireblocks_workspaces 表（INSERT ... ON CONFLICT DO UPDATE）
+ *   2. 立即更新本模块内的同步内存缓存 workspaceCache（同一进程内马上生效，无需重启——因为
+ *      fireblocks-client.js 的凭证解析全程是同步调用链，见该文件头部注释，缓存必须是同步 Map，
+ *      不能做成每次都 await 查库）
+ *
+ * 兼容性：仍然保留对 config.fireblocks.workspaces（旧的 config/fireblocks-workspaces.json 文件式
+ * 配置）的只读兜底——查找某个 workspaceId 时先查数据库缓存，查不到再退回旧文件配置，不会因为这次
+ * 改造导致尚未迁移进数据库的旧 workspace 突然失效。新增/改名/删除操作只作用于数据库，不再写文件。
+ *
+ * 2026-08-14 switched to database storage (previously .key files under auth/ +
+ * config/fireblocks-workspaces.json — discovered while debugging a remote EROFS error: the remote
+ * deploy script mounted auth/ read-only and never mounted config/ at all, so adding a Workspace
+ * either failed outright or silently succeeded only to be lost on the next redeploy — the root
+ * cause being that this "local file kept alive by a bind mount" architecture is inherently fragile
+ * under containerized deployment). The private key is now AES-256-GCM encrypted and stored in the
+ * fireblocks_workspaces table (see src/services/credential-crypto.js, the same encryption scheme
+ * used by the sumsub_credentials table) — no more depending on whether a given deployment
+ * environment happens to have auth/ and config/ mounted correctly.
+ *
  * When adding a workspace:
- *   1. 把私钥 PEM 文本写入 auth/ 目录下的独立文件
- *      Write the private key PEM text to its own file under auth/
- *   2. 立即更新 config.fireblocks.workspaces（同一进程内马上生效，无需重启）
- *      Immediately update config.fireblocks.workspaces (takes effect within the same process, no restart needed)
- *   3. 落盘到 config/fireblocks-workspaces.json，供下次启动自动加载
- *      Persist to config/fireblocks-workspaces.json, for automatic loading on next startup
+ *   1. The private key PEM text is encrypted and written to the fireblocks_workspaces table
+ *      (INSERT ... ON CONFLICT DO UPDATE)
+ *   2. The in-process synchronous in-memory cache (workspaceCache) is updated immediately (takes
+ *      effect within the same process, no restart needed — fireblocks-client.js's credential
+ *      resolution is a fully synchronous call chain end to end, see its header comment, so the
+ *      cache must stay a plain sync Map rather than an awaited DB query on every call)
+ *
+ * Backward compatibility: a read-only fallback to config.fireblocks.workspaces (the old
+ * config/fireblocks-workspaces.json file-based config) is kept — looking up a workspaceId checks
+ * the database-backed cache first, falling back to the old file config if not found there, so any
+ * workspace not yet migrated into the database doesn't suddenly stop working. Add/rename/delete now
+ * only touch the database, never the file.
  */
-const fs = require('fs');
-const path = require('path');
 const config = require('../config');
-
-const PROJECT_ROOT = path.join(__dirname, '..', '..');
-const CONFIG_PATH = process.env.FIREBLOCKS_WORKSPACES_CONFIG
-                     || path.join(PROJECT_ROOT, 'config', 'fireblocks-workspaces.json');
-const AUTH_DIR = path.join(PROJECT_ROOT, 'auth');
+const dbClient = require('./db-client');
+const credentialCrypto = require('./credential-crypto');
 
 function maskApiKey(key) {
   if (!key) return null;
@@ -27,8 +54,68 @@ function maskApiKey(key) {
   return `${key.slice(0, 4)}...${key.slice(-4)}`;
 }
 
-function sanitizeId(id) {
-  return String(id).replace(/[^a-zA-Z0-9_-]/g, '_');
+// 数据库支持的 workspace 的同步内存缓存：id -> { label, apiKey, privateKey, apiUrl }
+// （privateKey 是解密后的 PEM 原文——fireblocks-client.js 直接把它传给
+// FireblocksAuthModule.forRoot() 的 config.privateKey，该模块本来就同时支持 privateKey 原文
+// 和 privateKeyPath 两种传参方式，见 modules/src/fireblocks-auth/fireblocks-auth.service.js）
+// Synchronous in-memory cache of DB-backed workspaces: id -> { label, apiKey, privateKey, apiUrl }
+// (privateKey is the decrypted PEM text — fireblocks-client.js passes it straight through to
+// FireblocksAuthModule.forRoot()'s config.privateKey, which already supports either raw privateKey
+// text or a privateKeyPath, see modules/src/fireblocks-auth/fireblocks-auth.service.js)
+let workspaceCache = new Map();
+
+/**
+ * 从数据库全量重新加载 workspaceCache。启动时调用一次（见 src/index.js），之后每次
+ * add()/remove()/updateLabel() 成功后增量更新缓存，不需要每次都整表重查——之所以启动时还是选择
+ * "整表加载进同步 Map"而不是照搬 sumsub-client.js 那套"按需异步预热"模式，是因为 Fireblocks
+ * Workspace 数量天然很小（一家公司通常只有几个 Workspace，不是按客户数量增长的多租户凭证），
+ * 全量常驻内存的成本可以忽略，换来的是所有调用方都不需要在每个入口插入 await 预热逻辑
+ * （fireblocks-client.js 现有 13 个业务函数全部是同步调用链，逐个改造成本远高于全量常驻缓存）。
+ *
+ * Fully reloads workspaceCache from the database. Called once at startup (see src/index.js); after
+ * that, every successful add()/remove()/updateLabel() incrementally updates the cache instead of
+ * re-querying the whole table each time. This function still does a startup-time "load the whole
+ * table into a synchronous Map" instead of mirroring sumsub-client.js's "lazy async pre-warm per
+ * request" pattern because Fireblocks Workspace counts are naturally small (a company typically has
+ * only a handful of Workspaces — this isn't a per-customer multi-tenant credential set that grows
+ * unbounded); keeping the whole set resident in memory costs nothing, and in exchange no caller
+ * needs an `await` pre-warm step inserted at every entry point (fireblocks-client.js's 13 existing
+ * business functions are all synchronous call chains — retrofitting each one would cost far more
+ * than just keeping a full in-memory cache).
+ */
+async function reloadCache() {
+  if (!dbClient.isConfigured()) {
+    console.warn('[FB Workspace] 数据库未配置，跳过加载 Workspace 缓存（新增 Workspace 功能将不可用）');
+    return;
+  }
+  const result = await dbClient.query(
+    `SELECT id, label, api_key, secret_key_pem_enc, api_url FROM fireblocks_workspaces`
+  );
+  const next = new Map();
+  for (const row of result.rows) {
+    try {
+      next.set(row.id, {
+        label: row.label || row.id,
+        apiKey: row.api_key,
+        privateKey: credentialCrypto.decrypt(row.secret_key_pem_enc),
+        apiUrl: row.api_url,
+      });
+    } catch (e) {
+      console.error(`[FB Workspace] 解密失败，跳过 (id=${row.id}):`, e.message);
+    }
+  }
+  workspaceCache = next;
+  console.log(`[FB Workspace] 已从数据库加载 ${workspaceCache.size} 个 Workspace`);
+}
+
+/** 同步读取——fireblocks-client.js 用这个而不是直接碰 workspaceCache，保持缓存的实现细节封装在本文件内 */
+/** Synchronous read — fireblocks-client.js uses this instead of touching workspaceCache directly, keeping the cache's implementation details encapsulated in this file */
+function getCachedCreds(id) {
+  return id ? workspaceCache.get(id) || null : null;
+}
+
+function hasCached(id) {
+  return !!(id && workspaceCache.has(id));
 }
 
 /** 列出所有已配置的 workspace（含顶层默认凭证，标记 isDefault），供前端表格渲染 + 判断某 webhook 的 workspaceId 是否已知 */
@@ -40,23 +127,34 @@ function list() {
       id              : '(default)',
       label           : '默认 / 单 Workspace 凭证',
       apiKeyMasked    : maskApiKey(config.fireblocks.apiKey),
-      secretConfigured: fs.existsSync(config.fireblocks.secretKeyPath),
-      secretKeyFile   : path.basename(config.fireblocks.secretKeyPath),
+      secretConfigured: require('fs').existsSync(config.fireblocks.secretKeyPath),
+      secretKeyFile   : require('path').basename(config.fireblocks.secretKeyPath),
       isDefault       : true,
     });
   }
-  for (const [id, ws] of Object.entries(config.fireblocks.workspaces || {})) {
+  for (const [id, ws] of workspaceCache.entries()) {
     items.push({
       id,
       label           : ws.label || id,
       apiKeyMasked    : maskApiKey(ws.apiKey),
-      secretConfigured: fs.existsSync(ws.secretKeyPath),
-      // 文件名已包含 workspaceId（见 add() 中的 fireblocks_secret_<sanitizeId(id)>.key），
-      // 前端据此可直接核对"这个 workspace 用的是哪个私钥文件"
-      // The filename already embeds the workspaceId (see fireblocks_secret_<sanitizeId(id)>.key in
-      // add() below) — the frontend can use this to directly confirm which private key file backs
-      // which workspace
-      secretKeyFile   : path.basename(ws.secretKeyPath),
+      secretConfigured: true,
+      secretKeyFile   : '(已加密存储于数据库)',
+      isDefault       : false,
+    });
+  }
+  // 旧文件式配置里尚未迁移进数据库的 workspace（数据库缓存里没有同 id 的条目才展示，避免同一个
+  // workspace 因为两边都有记录而在列表里重复出现两次）
+  // Workspaces still on the old file-based config that haven't been migrated into the database yet
+  // (only shown when the DB cache has no entry with the same id, to avoid the same workspace
+  // appearing twice in the list because it exists in both places)
+  for (const [id, ws] of Object.entries(config.fireblocks.workspaces || {})) {
+    if (workspaceCache.has(id)) continue;
+    items.push({
+      id,
+      label           : ws.label || id,
+      apiKeyMasked    : maskApiKey(ws.apiKey),
+      secretConfigured: require('fs').existsSync(ws.secretKeyPath),
+      secretKeyFile   : require('path').basename(ws.secretKeyPath) + '（旧版文件存储，建议重新添加迁移到数据库）',
       isDefault       : false,
     });
   }
@@ -65,125 +163,106 @@ function list() {
 
 /** 新增/覆盖一个 workspace 的凭证 */
 /** Adds/overwrites the credentials for one workspace */
-function add({ id, label, apiKey, secretKeyPem }) {
+async function add({ id, label, apiKey, secretKeyPem }) {
   if (!id)      throw new Error('workspaceId is required');
   if (!apiKey)  throw new Error('apiKey is required');
   if (!secretKeyPem || !secretKeyPem.includes('PRIVATE KEY')) {
     throw new Error('secretKeyPem 不是有效的 PEM 私钥内容（应包含 "PRIVATE KEY" 头部）');
   }
+  if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法保存 Workspace 凭证');
 
-  if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
-  const secretKeyPath = path.join(AUTH_DIR, `fireblocks_secret_${sanitizeId(id)}.key`);
-  fs.writeFileSync(secretKeyPath, secretKeyPem, { mode: 0o600 });
+  const resolvedLabel = label || id;
+  const apiUrl = 'https://api.fireblocks.io';
+  const encrypted = credentialCrypto.encrypt(secretKeyPem);
 
-  const entry = { label: label || id, apiKey, secretKeyPath, apiUrl: 'https://api.fireblocks.io' };
+  await dbClient.query(
+    `INSERT INTO fireblocks_workspaces (id, label, api_key, secret_key_pem_enc, api_url, updated_at)
+     VALUES ($1, $2, $3, $4, $5, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       label = EXCLUDED.label, api_key = EXCLUDED.api_key,
+       secret_key_pem_enc = EXCLUDED.secret_key_pem_enc, api_url = EXCLUDED.api_url, updated_at = NOW()`,
+    [id, resolvedLabel, apiKey, encrypted, apiUrl]
+  );
 
-  // 立即在内存中生效：config.fireblocks.workspaces 是所有模块共享的同一个对象引用
-  // Takes effect immediately in memory: config.fireblocks.workspaces is the same object reference shared by all modules
-  config.fireblocks.workspaces[id] = entry;
+  // 立即在内存中生效，同一进程内其它请求马上就能用这个新 workspace，不用等下次 reloadCache()
+  // Takes effect immediately in memory — other requests within the same process can use this new
+  // workspace right away, no need to wait for the next reloadCache()
+  workspaceCache.set(id, { label: resolvedLabel, apiKey, privateKey: secretKeyPem, apiUrl });
 
-  // 落盘持久化，供下次启动自动加载（secretKeyPath 存相对路径，便于迁移部署目录）
-  // Persist to disk for automatic loading on next startup (secretKeyPath is stored as a relative path, to survive moving the deploy directory)
-  let raw = { workspaces: [] };
-  if (fs.existsSync(CONFIG_PATH)) {
-    try { raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch { raw = { workspaces: [] }; }
-  }
-  const persistedList = Array.isArray(raw) ? raw : (raw.workspaces || []);
-  const relSecretPath = path.relative(PROJECT_ROOT, secretKeyPath);
-  const idx = persistedList.findIndex((w) => w.id === id);
-  const persisted = { id, label: entry.label, apiKey, secretKeyPath: relSecretPath };
-  if (idx >= 0) persistedList[idx] = persisted; else persistedList.push(persisted);
+  // 如果这个 id 之前是走旧文件式配置的，数据库里现在有了更新的一份，内存里的旧文件配置条目
+  // 不再需要（列表展示时优先取数据库缓存，见 list()），这里不必特意清理 config.fireblocks.workspaces。
+  // If this id previously lived in the old file-based config, the database now holds a newer copy —
+  // the old in-memory file-config entry no longer needs cleanup here (list() already prefers the DB
+  // cache when displaying), so there's no need to specifically clear config.fireblocks.workspaces.
 
-  const dir = path.dirname(CONFIG_PATH);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ workspaces: persistedList }, null, 2));
-
-  return { id, label: entry.label, apiKeyMasked: maskApiKey(apiKey), secretConfigured: true, isDefault: false };
+  return { id, label: resolvedLabel, apiKeyMasked: maskApiKey(apiKey), secretConfigured: true, isDefault: false };
 }
 
 /**
- * 删除一个 workspace 的凭证：从内存 config、持久化 JSON 文件、私钥文件三处一并移除。
- * 顶层"默认/单 workspace"凭证（id='(default)'）不是这套动态多 workspace 机制管理的对象，
- * 本身就不在 config.fireblocks.workspaces 里，禁止在此删除（要移除只能改 .env）。
+ * 删除一个 workspace 的凭证。顶层"默认/单 workspace"凭证（id='(default)'）不是这套动态多
+ * workspace 机制管理的对象，禁止在此删除（要移除只能改 .env）。
  *
  * 其它数据表（fireblocks_vault_addresses / fireblocks_whitelisted_addresses 地址缓存、
  * fireblocks_workspace_sumsub_bindings 凭证绑定、travel_rule_company_clients.fireblocks_workspace_id）
- * 里的 workspaceId 只是松散字符串引用、没有数据库外键约束（workspaceId 的定义源头就是这份
- * JSON 配置，不是数据库表，见这些表的建表注释），删除这里的凭证后那些引用会变成"指向一个已不存在
- * 凭证的 workspaceId"——不会报错，只是该 workspace 的实时 API 调用会失效、退回中间表缓存或系统
- * 默认凭证的既有兜底路径（与之前从未配置过这个 workspace 时的行为一致）。本函数不去扫描/清理
- * 这些引用，删除操作本身极其轻量（纯文件系统 + 内存操作，不查数据库）。
+ * 里的 workspaceId 只是松散字符串引用、没有数据库外键约束，删除这里的凭证后那些引用会变成
+ * "指向一个已不存在凭证的 workspaceId"——不会报错，只是该 workspace 的实时 API 调用会失效、退回
+ * 中间表缓存或系统默认凭证的既有兜底路径。本函数不去扫描/清理这些引用（路由层
+ * fireblocks-routes.js 的 DELETE /workspaces/:id 会做进一步的关联清理）。
  *
- * Deletes a workspace's credentials: removed from the in-memory config, the persisted JSON file,
- * and the private key file, all at once. The top-level "default/single workspace" credentials
- * (id='(default)') aren't managed by this dynamic multi-workspace mechanism — they're not even
- * present in config.fireblocks.workspaces — deleting them here is disallowed (removing them
- * requires editing .env instead).
+ * Deletes a workspace's credentials. The top-level "default/single workspace" credentials
+ * (id='(default)') aren't managed by this dynamic multi-workspace mechanism — deleting them here is
+ * disallowed (removing them requires editing .env instead).
  *
  * Other tables (the fireblocks_vault_addresses / fireblocks_whitelisted_addresses address caches,
  * fireblocks_workspace_sumsub_bindings credential bindings,
  * travel_rule_company_clients.fireblocks_workspace_id) only hold workspaceId as a loose string
- * reference with no database foreign key (workspaceId's source of truth is this JSON config, not a
- * database table — see the table-creation comments on those tables) — after deleting the
- * credentials here, those references become "pointing at a workspaceId whose credentials no longer
- * exist": not an error, just that workspace's live API calls stop working and fall back to the
- * existing intermediate-table-cache/system-default paths (identical to the behavior before this
- * workspace was ever configured). This function does not scan/clean up those references — deletion
- * itself stays deliberately lightweight (pure filesystem + in-memory operations, no database query).
+ * reference with no database foreign key — after deleting the credentials here, those references
+ * become "pointing at a workspaceId whose credentials no longer exist": not an error, just that
+ * workspace's live API calls stop working and fall back to the existing intermediate-table-cache/
+ * system-default paths. This function does not scan/clean up those references (the route layer's
+ * DELETE /workspaces/:id in fireblocks-routes.js does the further related cleanup).
  */
-function remove(id) {
+async function remove(id) {
   if (!id || id === '(default)') throw new Error('cannot delete the default/single-workspace credentials');
-  const entry = config.fireblocks.workspaces[id];
-  if (!entry) throw new Error(`workspace not found: ${id}`);
 
-  delete config.fireblocks.workspaces[id];
+  const inDb = workspaceCache.has(id);
+  const inLegacyFile = !!config.fireblocks.workspaces[id];
+  if (!inDb && !inLegacyFile) throw new Error(`workspace not found: ${id}`);
 
-  if (entry.secretKeyPath && fs.existsSync(entry.secretKeyPath)) {
-    try { fs.unlinkSync(entry.secretKeyPath); } catch (e) { console.warn(`[Workspace] 删除私钥文件失败 (${entry.secretKeyPath}):`, e.message); }
+  if (inDb) {
+    if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法删除 Workspace 凭证');
+    await dbClient.query(`DELETE FROM fireblocks_workspaces WHERE id = $1`, [id]);
+    workspaceCache.delete(id);
   }
 
-  if (fs.existsSync(CONFIG_PATH)) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-      const persistedList = Array.isArray(raw) ? raw : (raw.workspaces || []);
-      const next = persistedList.filter((w) => w.id !== id);
-      fs.writeFileSync(CONFIG_PATH, JSON.stringify({ workspaces: next }, null, 2));
-    } catch (e) {
-      console.warn(`[Workspace] 更新持久化配置文件失败:`, e.message);
-    }
-  }
+  // 旧文件式配置里的遗留条目一并清理（纯内存操作，不再写回 JSON 文件——文件本身已不是
+  // 持久化的权威来源，留着旧文件不动，仅内存里不再展示/使用这个 id）
+  // Also clean up any leftover entry in the old file-based config (in-memory only, no longer
+  // written back to the JSON file — the file itself is no longer the authoritative persistence
+  // source; it's simply left untouched on disk, this id just stops being shown/used in memory)
+  if (inLegacyFile) delete config.fireblocks.workspaces[id];
 
   return { id, deleted: true };
 }
 
-/** 只改 label，不动凭证本身（apiKey/私钥不变）——凭证轮换必须走 add()，因为私钥文本本身不落库、
- *  无法在只改名字时"保留原值" */
-/** Renames only the label, leaving the credentials themselves untouched (apiKey/private key
- *  unchanged) — rotating credentials must go through add(), since the raw private key text is
- *  never persisted in a form that could be "kept as-is" while only the label changes */
-function updateLabel(id, label) {
+/** 只改 label，不动凭证本身（apiKey/私钥不变）——凭证轮换必须走 add() */
+/** Renames only the label, leaving the credentials themselves untouched (apiKey/private key unchanged) — rotating credentials must go through add() */
+async function updateLabel(id, label) {
   if (!id || id === '(default)') throw new Error('cannot rename the default/single-workspace credentials');
-  const entry = config.fireblocks.workspaces[id];
-  if (!entry) throw new Error(`workspace not found: ${id}`);
   if (!label) throw new Error('label is required');
 
-  entry.label = label;
-
-  if (fs.existsSync(CONFIG_PATH)) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-      const persistedList = Array.isArray(raw) ? raw : (raw.workspaces || []);
-      const idx = persistedList.findIndex((w) => w.id === id);
-      if (idx >= 0) {
-        persistedList[idx].label = label;
-        fs.writeFileSync(CONFIG_PATH, JSON.stringify({ workspaces: persistedList }, null, 2));
-      }
-    } catch (e) {
-      console.warn(`[Workspace] 更新持久化配置文件失败:`, e.message);
-    }
+  const cached = workspaceCache.get(id);
+  if (cached) {
+    if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法更新 Workspace');
+    await dbClient.query(`UPDATE fireblocks_workspaces SET label = $2, updated_at = NOW() WHERE id = $1`, [id, label]);
+    cached.label = label;
+    return { id, label, apiKeyMasked: maskApiKey(cached.apiKey), secretConfigured: true, isDefault: false };
   }
 
-  return { id, label, apiKeyMasked: maskApiKey(entry.apiKey), secretConfigured: true, isDefault: false };
+  const legacyEntry = config.fireblocks.workspaces[id];
+  if (!legacyEntry) throw new Error(`workspace not found: ${id}`);
+  legacyEntry.label = label; // 旧文件式配置只在内存里改名，不再写回 JSON 文件 / old file-based config is renamed in memory only, no longer written back to the JSON file
+  return { id, label, apiKeyMasked: maskApiKey(legacyEntry.apiKey), secretConfigured: true, isDefault: false };
 }
 
-module.exports = { list, add, remove, updateLabel };
+module.exports = { list, add, remove, updateLabel, reloadCache, getCachedCreds, hasCached };

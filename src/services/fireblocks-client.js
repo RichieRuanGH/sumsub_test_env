@@ -15,28 +15,36 @@
  */
 const fs = require('fs');
 const { FireblocksAuthModule } = require('../../modules');
+const workspaceService = require('./fireblocks-workspace-service');
 
 // lazy-load config + service to avoid circular require and to only fail
 // once credentials are actually needed (matches previous behavior)
 //
-// 多 workspace 支持：按 workspaceId 缓存独立的 FireblocksAuthService 实例，
+// 多 workspace 支持：按 apiKey 缓存独立的 FireblocksAuthService 实例，
 // 每个实例持有各自的 apiKey/私钥，互不影响。workspaceId 缺省或未在配置表中
 // 找到匹配项时，回退到 config.fireblocks 顶层的默认凭证（向后兼容单 workspace 部署）。
-// Multi-workspace support: caches a separate FireblocksAuthService instance per workspaceId,
-// each holding its own apiKey/private key. When workspaceId is omitted or has no match in the
-// config table, falls back to the top-level default credentials in config.fireblocks
-// (backward-compatible with single-workspace deployments).
+// 凭证解析优先查 fireblocks-workspace-service.js 的数据库缓存（2026-08-14 起 Workspace 凭证
+// 持久化到数据库，不再依赖 auth/、config/ 目录是否正确挂载，见该文件头部注释），查不到再退回
+// 旧版 config.fireblocks.workspaces（config/fireblocks-workspaces.json 文件式配置）兜底。
+// Multi-workspace support: caches a separate FireblocksAuthService instance per apiKey, each
+// holding its own apiKey/private key. When workspaceId is omitted or has no match anywhere, falls
+// back to the top-level default credentials in config.fireblocks (backward-compatible with
+// single-workspace deployments). Credential resolution first checks
+// fireblocks-workspace-service.js's database-backed cache (Workspace credentials have been
+// persisted to the database since 2026-08-14, no longer depending on whether auth/ and config/ are
+// correctly mounted — see that file's header comment), falling back to the old
+// config.fireblocks.workspaces (config/fireblocks-workspaces.json file-based config) if not found there.
 const _services = new Map();
 
 /** 解析给定 workspaceId 对应的凭证配置（未命中时回退默认凭证） */
 /** Resolves the credential config for a given workspaceId (falls back to default credentials on miss) */
 function resolveCreds(workspaceId) {
   const cfg = require('../config').fireblocks;
-  if (workspaceId && cfg.workspaces?.[workspaceId]) {
-    return cfg.workspaces[workspaceId];
-  }
   if (workspaceId) {
-    console.warn(`[FB API] workspaceId=${workspaceId} 未在 fireblocks-workspaces.json 中配置，回退到默认凭证`);
+    const dbCreds = workspaceService.getCachedCreds(workspaceId);
+    if (dbCreds) return dbCreds; // { label, apiKey, privateKey, apiUrl }
+    if (cfg.workspaces?.[workspaceId]) return cfg.workspaces[workspaceId]; // legacy file-based fallback, { label, apiKey, secretKeyPath, apiUrl }
+    console.warn(`[FB API] workspaceId=${workspaceId} 未在数据库/fireblocks-workspaces.json 中配置，回退到默认凭证`);
   }
   return { apiKey: cfg.apiKey, secretKeyPath: cfg.secretKeyPath, apiUrl: cfg.apiUrl };
 }
@@ -45,9 +53,16 @@ function service(workspaceId) {
   const creds = resolveCreds(workspaceId);
   const cacheKey = creds.apiKey || 'default';
   if (_services.has(cacheKey)) return _services.get(cacheKey);
+  // creds.privateKey（数据库来源，已解密的 PEM 原文）优先于 creds.secretKeyPath（旧文件式配置/
+  // 默认凭证）——FireblocksAuthModule 底层的 FireblocksAuthService 本来就同时支持这两种传参，
+  // 见 modules/src/fireblocks-auth/fireblocks-auth.service.js
+  // creds.privateKey (from the database, already-decrypted PEM text) takes priority over
+  // creds.secretKeyPath (the old file-based config / default credentials) — the underlying
+  // FireblocksAuthService already supports either form of input, see
+  // modules/src/fireblocks-auth/fireblocks-auth.service.js
   const instance = FireblocksAuthModule.forRoot({
     apiKey: creds.apiKey,
-    privateKeyPath: creds.secretKeyPath,
+    ...(creds.privateKey ? { privateKey: creds.privateKey } : { privateKeyPath: creds.secretKeyPath }),
     apiUrl: creds.apiUrl,
   }).service;
   _services.set(cacheKey, instance);
@@ -58,14 +73,16 @@ function service(workspaceId) {
 /** Whether usable Fireblocks API credentials are configured (optionally checked per workspaceId) */
 function isConfigured(workspaceId) {
   const creds = resolveCreds(workspaceId);
-  return !!(creds.apiKey && creds.secretKeyPath && fs.existsSync(creds.secretKeyPath));
+  return !!(creds.apiKey && (creds.privateKey || (creds.secretKeyPath && fs.existsSync(creds.secretKeyPath))));
 }
 
-/** 给定 workspaceId 是否在 fireblocks-workspaces.json 中登记过（不含默认凭证兜底判断） */
-/** Whether the given workspaceId is registered in fireblocks-workspaces.json (does not consider the default-credential fallback) */
+/** 给定 workspaceId 是否已登记过凭证（数据库或旧版文件配置，不含默认凭证兜底判断） */
+/** Whether the given workspaceId has registered credentials (database or the old file-based config, does not consider the default-credential fallback) */
 function isKnownWorkspace(workspaceId) {
+  if (!workspaceId) return false;
+  if (workspaceService.hasCached(workspaceId)) return true;
   const cfg = require('../config').fireblocks;
-  return !!(workspaceId && cfg.workspaces?.[workspaceId]);
+  return !!cfg.workspaces?.[workspaceId];
 }
 
 /**

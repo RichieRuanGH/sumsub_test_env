@@ -1,0 +1,23 @@
+-- 补一条一直缺失的迁移：travel_rule_applicants.info 列是在该表建表次日才补进
+-- docker/init.sql 的 CREATE TABLE 语句里（2026-07-13，建表本身是 2026-07-12），但从未有配套的
+-- docker/migrations/*.sql 把它补给"数据库卷在这一列加进 init.sql 之前就已经初始化过"的部署——
+-- 与 fireblocks_vault_addresses 的 network/bound_external_user_id 是同一类问题，2026-08-14
+-- 排查远端 Vault 地址缓存问题时一并审计全部 9 张基础表发现（其余 8 张表逐一核对过，字段均与
+-- 建表语句在同一次提交里，没有这类风险）。info 存 firstName/lastName/companyName/country 等，由
+-- applicant-persistence-service.js 在写入"审核通过的 Travel Rule Applicant"记录时使用，
+-- 缺这一列会导致该表的写入直接报错。ADD COLUMN IF NOT EXISTS 对已经有这一列的数据库是纯空操作，
+-- 安全重复执行。
+--
+-- Backfills a migration that was always missing: travel_rule_applicants.info was added to
+-- docker/init.sql's CREATE TABLE statement the day after the table itself was created (2026-07-13;
+-- the table itself is 2026-07-12), but no corresponding docker/migrations/*.sql file was ever
+-- written to backfill it onto deployments whose database volume was initialized before this column
+-- was added to init.sql — the same class of issue as fireblocks_vault_addresses's network/
+-- bound_external_user_id columns, found on 2026-08-14 while auditing all 9 base tables during the
+-- remote Vault-address-cache investigation (the other 8 tables were each checked and have every
+-- column landing in the same commit as their CREATE TABLE, no risk there). info stores
+-- firstName/lastName/companyName/country etc., used by applicant-persistence-service.js when
+-- writing "review-approved Travel Rule Applicant" records — missing this column makes any write to
+-- this table fail outright. ADD COLUMN IF NOT EXISTS is a pure no-op on any database that already
+-- has this column, safe to run repeatedly.
+ALTER TABLE travel_rule_applicants ADD COLUMN IF NOT EXISTS info JSONB;

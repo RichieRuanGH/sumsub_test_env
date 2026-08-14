@@ -1,0 +1,24 @@
+-- 补一条一直缺失的迁移：fireblocks_vault_addresses.bound_external_user_id 列（及其索引）是在
+-- 该表建表 3 天后才补进 docker/init.sql 的 CREATE TABLE 语句里（2026-08-08，与 network 列同一次
+-- 提交），但从未有配套的 docker/migrations/*.sql 把它补给"数据库卷在这两列加进 init.sql 之前
+-- 就已经初始化过"的部署——与 028_init_fireblocks_vault_network.sql 是同一类问题，一并排查发现
+-- （2026-08-14）。该列被 company-client-service.js 的 bindVaultAddressesFromCache() 写入，也被
+-- fireblocks-vault-address-service.js 的 list() 查询语句显式 SELECT——同步（INSERT）不涉及这一列
+-- 所以能成功，但列表查询（SELECT）会因为这一列不存在而报错，恰好解释了"同步显示成功、
+-- 但下方列表刷新后什么都不显示"这个现象（SELECT 报错被前端静默吞掉，未展示任何错误提示）。
+-- ADD COLUMN/CREATE INDEX 均 IF NOT EXISTS，对已经有这两者的数据库是纯空操作，安全重复执行。
+--
+-- Backfills a migration that was always missing: fireblocks_vault_addresses.bound_external_user_id
+-- (and its index) was added to docker/init.sql's CREATE TABLE statement 3 days after the table
+-- itself was created (2026-08-08, same commit as the network column), but no corresponding
+-- docker/migrations/*.sql file was ever written to backfill it onto deployments whose database
+-- volume was initialized before these two columns were added to init.sql — the same class of issue
+-- as 028_init_fireblocks_vault_network.sql, found during the same audit (2026-08-14). This column is
+-- written by bindVaultAddressesFromCache() in company-client-service.js and explicitly SELECTed by
+-- list() in fireblocks-vault-address-service.js — sync (INSERT) never references it so it succeeds,
+-- but the list query (SELECT) fails because the column doesn't exist, which exactly explains "sync
+-- reports success, but the list panel shows nothing after refreshing" (the SELECT error is silently
+-- swallowed on the frontend, with no error surfaced). ADD COLUMN/CREATE INDEX both use IF NOT
+-- EXISTS, a pure no-op on any database that already has them, safe to run repeatedly.
+ALTER TABLE fireblocks_vault_addresses ADD COLUMN IF NOT EXISTS bound_external_user_id VARCHAR(255);
+CREATE INDEX IF NOT EXISTS idx_fb_vault_addr_bound_user ON fireblocks_vault_addresses(bound_external_user_id);

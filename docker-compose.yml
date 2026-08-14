@@ -100,6 +100,8 @@ services:
       - ./docker/init_counterparty_capture_pending.sql:/docker-entrypoint-initdb.d/28_init_counterparty_capture_pending.sql
       - ./docker/init_fireblocks_workspaces.sql:/docker-entrypoint-initdb.d/29_init_fireblocks_workspaces.sql
       - ./docker/init_fireblocks_vault_network.sql:/docker-entrypoint-initdb.d/30_init_fireblocks_vault_network.sql
+      - ./docker/init_fireblocks_vault_bound_user.sql:/docker-entrypoint-initdb.d/31_init_fireblocks_vault_bound_user.sql
+      - ./docker/init_travel_rule_applicants_info.sql:/docker-entrypoint-initdb.d/32_init_travel_rule_applicants_info.sql
     networks:
       - sumsub-network
     restart: unless-stopped

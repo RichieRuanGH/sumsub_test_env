@@ -1,0 +1,18 @@
+-- 补一条一直缺失的迁移：fireblocks_vault_addresses.network 列从建表起就写在
+-- docker/init.sql 的 CREATE TABLE 语句里（Fireblocks 资产运行的网络/链，见
+-- fireblocks-vault-address-service.js），但从未有对应的 docker/migrations/*.sql 把它
+-- 补给"数据库卷在这列加进 init.sql 之前就已经初始化过"的部署——导致这些环境的
+-- Vault 地址缓存同步一直报 "column \"network\" of relation \"fireblocks_vault_addresses\"
+-- does not exist"（2026-08-14 排查远端同步报错时发现）。ADD COLUMN IF NOT EXISTS 对已经有
+-- 这一列的数据库（包括所有全新初始化的库）是纯粹的空操作，安全重复执行。
+--
+-- Backfills a migration that was always missing: fireblocks_vault_addresses.network has been part
+-- of the CREATE TABLE statement in docker/init.sql since that table was first defined (the
+-- network/chain a Fireblocks asset runs on, see fireblocks-vault-address-service.js), but no
+-- corresponding docker/migrations/*.sql file was ever written to backfill it onto deployments whose
+-- database volume was initialized before this column was added to init.sql — causing Vault address
+-- cache sync on those environments to fail with "column \"network\" of relation
+-- \"fireblocks_vault_addresses\" does not exist" (discovered 2026-08-14 while debugging a remote
+-- sync error). ADD COLUMN IF NOT EXISTS is a pure no-op on any database that already has this
+-- column (including every freshly-initialized one), safe to run repeatedly.
+ALTER TABLE fireblocks_vault_addresses ADD COLUMN IF NOT EXISTS network VARCHAR(64);

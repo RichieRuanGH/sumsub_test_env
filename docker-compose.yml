@@ -99,6 +99,7 @@ services:
       - ./docker/init_level_settings_completion_email.sql:/docker-entrypoint-initdb.d/27_init_level_settings_completion_email.sql
       - ./docker/init_counterparty_capture_pending.sql:/docker-entrypoint-initdb.d/28_init_counterparty_capture_pending.sql
       - ./docker/init_fireblocks_workspaces.sql:/docker-entrypoint-initdb.d/29_init_fireblocks_workspaces.sql
+      - ./docker/init_fireblocks_vault_network.sql:/docker-entrypoint-initdb.d/30_init_fireblocks_vault_network.sql
     networks:
       - sumsub-network
     restart: unless-stopped

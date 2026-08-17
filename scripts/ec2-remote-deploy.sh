@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs on the Dev EC2 host via SSM (invoked by GitLab deploy job).
 # Required env: AWS_DEFAULT_REGION, ECR_REGISTRY, IMAGE_URI, FIREBLOCKS_PRIVATE_KEY_SECRET
+# Optional: CADDY_DOMAIN (default middle.fabcarlos.work), CADDY_VERSION, APP_PORT, PROJECT, SECRET_PREFIX
 set -euo pipefail
 
 : "${AWS_DEFAULT_REGION:?}"
@@ -113,6 +114,82 @@ docker compose ps
 CID="$(docker compose ps -q app)"
 docker exec "$CID" test -s /app/auth/fireblocks_secret.key
 docker exec "$CID" head -1 /app/auth/fireblocks_secret.key
+
+# ── Host Caddy (Cloudflare Flexible: CF HTTPS → origin HTTP :80 → app :3000) ──
+# Idempotent: install only if missing; rewrite Caddyfile + reload only when changed.
+CADDY_DOMAIN="${CADDY_DOMAIN:-middle.fabcarlos.work}"
+CADDY_VERSION="${CADDY_VERSION:-2.9.1}"
+CADDYFILE=/etc/caddy/Caddyfile
+
+if ! command -v caddy >/dev/null 2>&1; then
+  echo "==> installing caddy ${CADDY_VERSION}"
+  ARCH="$(uname -m)"
+  case "$ARCH" in
+    x86_64) CADDY_ARCH=amd64 ;;
+    aarch64|arm64) CADDY_ARCH=arm64 ;;
+    *) echo "error: unsupported arch for caddy: $ARCH" >&2; exit 1 ;;
+  esac
+  TMP="$(mktemp -d)"
+  curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CADDY_ARCH}.tar.gz" \
+    | tar -xz -C "$TMP" caddy
+  install -m 755 "$TMP/caddy" /usr/local/bin/caddy
+  rm -rf "$TMP"
+
+  if ! id caddy >/dev/null 2>&1; then
+    useradd --system --home /var/lib/caddy --shell /usr/sbin/nologin caddy || true
+  fi
+  mkdir -p /etc/caddy /var/lib/caddy
+  chown -R caddy:caddy /var/lib/caddy 2>/dev/null || true
+
+  cat > /etc/systemd/system/caddy.service <<'UNIT'
+[Unit]
+Description=Caddy
+Documentation=https://caddyserver.com/docs/
+After=network.target network-online.target
+Requires=network-online.target
+
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+ExecStart=/usr/local/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+PrivateTmp=true
+ProtectSystem=full
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+else
+  echo "==> caddy already installed: $(caddy version 2>/dev/null || true)"
+fi
+
+mkdir -p /etc/caddy
+DESIRED_CADDYFILE=$(cat <<EOF
+# Cloudflare orange-cloud + Flexible SSL: origin serves HTTP only.
+# Do not drop the http:// prefix or Caddy will try Let's Encrypt and fail behind CF.
+http://${CADDY_DOMAIN} {
+	reverse_proxy 127.0.0.1:${APP_PORT}
+}
+EOF
+)
+
+if [ ! -f "$CADDYFILE" ] || ! printf '%s\n' "$DESIRED_CADDYFILE" | diff -q - "$CADDYFILE" >/dev/null 2>&1; then
+  echo "==> updating Caddyfile for ${CADDY_DOMAIN} -> 127.0.0.1:${APP_PORT}"
+  printf '%s\n' "$DESIRED_CADDYFILE" > "$CADDYFILE"
+  systemctl enable --now caddy
+  systemctl reload caddy || systemctl restart caddy
+else
+  echo "==> Caddyfile unchanged"
+  systemctl enable --now caddy
+fi
+
+systemctl is-active --quiet caddy && echo "caddy_ok" || { echo "error: caddy not active" >&2; systemctl status caddy --no-pager || true; exit 1; }
 
 echo fireblocks_key_ok
 echo "migration_files:$(ls /opt/app/docker/migrations/*.sql 2>/dev/null | wc -l | tr -d ' ')"

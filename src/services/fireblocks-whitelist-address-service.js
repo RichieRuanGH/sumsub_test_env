@@ -83,10 +83,17 @@ async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env
   const wallets = await listFn(workspaceId);
   let synced = 0;
   const errors = [];
+  // Fireblocks 本次报告的完整 (walletId, assetId) 集合——全量同步天然知道"当前真实存在哪些"，
+  // 同步完成后据此清理缓存/地址簿里不再存在的旧记录，见下面 pruneStaleEntries() 的头部注释。
+  // The complete (walletId, assetId) set Fireblocks reports in this run — a full sync naturally
+  // knows "what currently really exists," used after syncing to prune cache/directory rows that no
+  // longer exist — see pruneStaleEntries()'s header comment below.
+  const seenKeys = new Set();
 
   for (const wallet of wallets || []) {
     for (const asset of wallet.assets || []) {
       if (!asset.address) continue;
+      seenKeys.add(`${String(wallet.id)}::${asset.id}`);
       const network = assetNetworkMap.get(asset.id) || null;
       try {
         await dbClient.query(
@@ -114,6 +121,7 @@ async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env
           currencyCode: asset.id,
           cryptoChain: network,
           fireblocksWorkspaceId: workspaceId || null,
+          walletId: `${walletType}:${wallet.id}`,
           env,
         });
       } catch (e) {
@@ -121,7 +129,68 @@ async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env
       }
     }
   }
-  return { synced, walletCount: (wallets || []).length, errors };
+
+  const removed = await pruneStaleEntries(workspaceId, walletType, seenKeys);
+  return { synced, walletCount: (wallets || []).length, errors, removed };
+}
+
+/**
+ * 清理本次全量同步没有再报告的 (walletId, assetId) 组合——这批地址在 Fireblocks 里已经被取消
+ * 白名单/钱包被删除了，本地缓存表 fireblocks_whitelisted_addresses 和联动写入的地址簿
+ * (travel_rule_counterparty_directory, source='whitelist') 行要跟着一起删，否则会永久留着已经
+ * 不存在的旧数据——这正是本次改动前踩过的坑：2026-08-08/08-17 三次调整地址簿去重键
+ * (client_id/currency_code/wallet_id)，每次旧代数据都变成孤儿、只增不删，最后堆出 19 条
+ * "已录入的对手方" 记录、实际只对应 4 个真实钱包(2026-08-17 手动清理过一次，13 条孤儿)。
+ * 只在全量同步(syncWallets，天然拿得到 Fireblocks 该 workspace+类型下的完整当前列表)里做这个
+ * 清理；webhook 驱动的单条增量更新(upsertFromWalletAssetAddedEvent)不做——那条路径只知道
+ * "新增了一个"，不知道全貌，没有依据判断别的地址是不是也该删，贸然清理反而可能误删还有效的记录。
+ *
+ * Prunes any (walletId, assetId) combination not reported by this full sync run — these addresses
+ * are no longer whitelisted in Fireblocks (de-whitelisted / wallet deleted), so both the local cache
+ * table (fireblocks_whitelisted_addresses) and the linked directory
+ * (travel_rule_counterparty_directory, source='whitelist') rows need to follow suit; otherwise stale
+ * data accumulates forever — exactly the trap hit before this change: three separate widenings of
+ * the directory's dedup key (client_id/currency_code/wallet_id) on 2026-08-08/08-17 each turned the
+ * previous generation of rows into permanent orphans with nothing ever deleting them, eventually
+ * inflating "Entered Counterparties" to 19 rows for what was really only 4 distinct wallets (manually
+ * cleaned up once on 2026-08-17, 13 orphaned rows). Only done inside the full sync (syncWallets,
+ * which naturally has Fireblocks's complete current list for this workspace+type) — the
+ * webhook-driven single-entry update (upsertFromWalletAssetAddedEvent) does not do this, since that
+ * path only knows "one was added," with no basis for judging whether anything else should be
+ * removed — pruning there could wrongly delete still-valid records.
+ */
+async function pruneStaleEntries(workspaceId, walletType, seenKeys) {
+  if (!dbClient.isConfigured()) return 0;
+  try {
+    const clientId = requestContext.getCurrentClientId();
+    const cached = await dbClient.query(
+      `SELECT wallet_id, asset_id FROM fireblocks_whitelisted_addresses
+        WHERE (workspace_id = $1 OR ($1::VARCHAR IS NULL AND workspace_id IS NULL)) AND wallet_type = $2`,
+      [workspaceId || null, walletType]
+    );
+    const stale = cached.rows.filter((row) => !seenKeys.has(`${row.wallet_id}::${row.asset_id}`));
+    if (!stale.length) return 0;
+
+    for (const row of stale) {
+      await dbClient.query(
+        `DELETE FROM fireblocks_whitelisted_addresses
+          WHERE (workspace_id = $1 OR ($1::VARCHAR IS NULL AND workspace_id IS NULL))
+            AND wallet_type = $2 AND wallet_id = $3 AND asset_id = $4`,
+        [workspaceId || null, walletType, row.wallet_id, row.asset_id]
+      );
+      await dbClient.query(
+        `DELETE FROM travel_rule_counterparty_directory
+          WHERE source = 'whitelist' AND wallet_id = $1 AND currency_code = $2
+            AND ($3::VARCHAR IS NULL OR client_id = $3 OR client_id IS NULL)`,
+        [`${walletType}:${row.wallet_id}`, row.asset_id, clientId || null]
+      );
+    }
+    console.log(`[FB Whitelist Addr] workspace=${workspaceId || 'default'} type=${walletType} 清理了 ${stale.length} 条已不在白名单中的旧记录(缓存 + 地址簿)`);
+    return stale.length;
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] 清理过期白名单记录失败 (workspace=${workspaceId || 'default'}, type=${walletType}):`, e.message);
+    return 0;
+  }
 }
 
 /** 同步指定 workspace 的 External Wallet + Internal Wallet 白名单地址 */
@@ -166,9 +235,10 @@ async function syncAddresses(workspaceId) {
   const [ext, intl] = clientId ? await requestContext.runWithClientId(clientId, runSync) : await runSync();
   const synced = ext.synced + intl.synced;
   const errors = [...ext.errors, ...intl.errors];
+  const removed = (ext.removed || 0) + (intl.removed || 0);
 
-  console.log(`[FB Whitelist Addr] workspace=${workspaceId || 'default'} 同步完成: ${synced} 个地址${errors.length ? `，${errors.length} 个失败` : ''}`);
-  return { success: true, synced, walletCount: ext.walletCount + intl.walletCount, errors };
+  console.log(`[FB Whitelist Addr] workspace=${workspaceId || 'default'} 同步完成: ${synced} 个地址${removed ? `，清理 ${removed} 条过期记录` : ''}${errors.length ? `，${errors.length} 个失败` : ''}`);
+  return { success: true, synced, walletCount: ext.walletCount + intl.walletCount, errors, removed };
 }
 
 /**
@@ -244,6 +314,7 @@ async function upsertFromWalletAssetAddedEvent({ workspaceId, walletType, wallet
       currencyCode: assetId,
       cryptoChain: network,
       fireblocksWorkspaceId: workspaceId || null,
+      walletId: `${walletType}:${walletId}`,
       env,
     });
   } catch (e) {
@@ -336,6 +407,18 @@ async function handleWalletAssetAddedWebhook(eventType, data, workspaceId) {
       return { action: 'skipped', reason: 'cache_write_failed', walletType, walletId, assetId };
     }
 
+    // 故意不传 currencyCode——这里要问的是"这个地址，不管哪个资产，是不是已经绑定过本公司客户"，
+    // 不是"这个资产对应的那一条记录绑了没有"。同一地址现在可能因为分资产同步而拆成多条地址簿行
+    // （见 counterparty-directory-service.js 2026-08-17 的资产级去重调整），findEntryByWallet()
+    // 不传 currencyCode 时会用 `company_client_id IS NOT NULL` 这条 ORDER BY 规则把已绑定的行
+    // 排到前面，确保换一个资产同步同一地址时不会漏判已有绑定、重复触发下面的自动关联判定。
+    // Deliberately omits currencyCode — the question here is "is this address, regardless of
+    // asset, already bound to a company client," not "is the row for this specific asset bound."
+    // The same address can now be split across multiple directory rows by asset (see the
+    // 2026-08-17 asset-level dedup change in counterparty-directory-service.js);
+    // findEntryByWallet() without currencyCode falls back to its `company_client_id IS NOT NULL`
+    // ORDER BY rule to surface an already-bound row first, so syncing the same address under a
+    // different asset never misses an existing binding and re-triggers the auto-link decision below.
     const directoryEntry = await counterpartyDirectoryService.findEntryByWallet(address, env);
     if (directoryEntry?.company_client_id) {
       return { action: 'already_bound', clientId: directoryEntry.company_client_id, cached };

@@ -385,7 +385,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     // itself the registry of "known counterparty identities"; a wallet match is sufficient, no
     // additional ownership check needed.
     try {
-      const directoryEntry = await counterpartyDirectory.findEntryByWallet(txnInfo.fromWallet, envName);
+      const directoryEntry = await counterpartyDirectory.findEntryByWallet(txnInfo.fromWallet, envName, { currencyCode: txnInfo.currencyCode });
       if (directoryEntry) {
         console.log(`[FB] 入金：发送方地址命中交易对手地址簿 (entryId=${directoryEntry.id}, label=${directoryEntry.label || directoryEntry.wallet_address})`);
         txnInfo.counterpartyDirectoryEntry = directoryEntry;
@@ -665,6 +665,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     applicantId       : applicant.id,
     counterpartyWallet: txnInfo.toWallet,
     env               : envName,
+    currencyCode      : txnInfo.currencyCode,
   });
   const counterpartyProfile = verifiedEntry ? {
     counterparty_type: verifiedEntry.counterparty_type,

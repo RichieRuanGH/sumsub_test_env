@@ -2943,7 +2943,10 @@ function renderCounterpartyDirectoryList(list, total, page) {
         <th style="padding:6px 4px">名称</th><th style="padding:6px 4px">类型</th>
         <th style="padding:6px 4px">来源</th>
         <th style="padding:6px 4px">CEO</th>
-        <th style="padding:6px 4px">钱包地址</th><th style="padding:6px 4px">Workspace</th>
+        <th style="padding:6px 4px">钱包地址</th>
+        <th style="padding:6px 4px">币种</th>
+        <th style="padding:6px 4px">链</th>
+        <th style="padding:6px 4px">Workspace</th>
         <th style="padding:6px 4px">关联客户</th><th style="padding:6px 4px"></th>
       </tr></thead>
       <tbody>
@@ -2954,6 +2957,8 @@ function renderCounterpartyDirectoryList(list, total, page) {
             <td style="padding:6px 4px">${cpdSourceBadge(e)}</td>
             <td style="padding:6px 4px">${e.ceo_info ? [e.ceo_info.firstName, e.ceo_info.lastName].filter(Boolean).join(' ') : '-'}</td>
             <td style="padding:6px 4px"><code style="font-size:11px;word-break:break-all">${e.wallet_address}</code></td>
+            <td style="padding:6px 4px;white-space:nowrap">${e.currency_code || '-'}</td>
+            <td style="padding:6px 4px;white-space:nowrap">${e.crypto_chain || '-'}</td>
             <td style="padding:6px 4px" title="${e.fireblocks_workspace_id || ''}">${e.fireblocks_workspace_id ? fbWorkspaceLabel(e.fireblocks_workspace_id) : '-'}</td>
             <td style="padding:6px 4px">${e.company_client_id ? '#' + e.company_client_id : '-'}</td>
             <td style="padding:6px 4px;white-space:nowrap">

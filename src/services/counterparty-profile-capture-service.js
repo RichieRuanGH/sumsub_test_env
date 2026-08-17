@@ -39,7 +39,6 @@ const capturePersist  = require('./counterparty-profile-capture-persistence-serv
 const directoryService = require('./counterparty-directory-service');
 const trService       = require('./travel-rule-service');
 const sumsubClient    = require('./sumsub-client');
-const { sumsubGet }   = sumsubClient;
 const requestContext  = require('./sumsub-request-context');
 const { disambiguateCandidates } = require('./pending-store-utils');
 
@@ -72,7 +71,7 @@ async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
   // beneficiary identity into this one's profile (poisoning the counterparty-profile directory —
   // see the header comment in pending-store-utils.js)
   const candidates = await capturePersist.findPendingCandidatesByApplicantId(applicantId);
-  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'Counterparty Capture');
+  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'Counterparty Capture', payload.kytDataTxnId);
   if (!entry) return; // 非本系统待捕获的出金交易，或多条候选无法消歧，忽略 / not an outbound transaction pending capture in this system, or ambiguous candidates that couldn't be resolved, ignore
 
   await capturePersist.updateKytTxnId(entry.fb_txn_id, kytTxnId);
@@ -90,9 +89,23 @@ async function handleApplicantKytTxnApprovedWebhook(payload) {
 
   try {
     if (entry.client_id) await sumsubClient.ensureDynamicCredential(entry.client_id, entry.env);
+    // 之前这里直接拼 GET /resources/kyt/txns/{id}（不带 /one）+ 读 record.counterparty（扁平路径），
+    // 与项目里统一使用的 trService.getKytTransaction()（带 /one，嵌套 data.counterparty，见
+    // sendTrCompletionEmail() 同一份读法）端点和字段路径都对不上，导致 record.counterparty 永远是
+    // undefined——查过日志，3 次触发全部命中"没有 counterparty 字段"分支，这套受益人档案自动学习
+    // 机制实际上从未真正写入过一条 sumsub_verified 记录。改用同一个 getKytTransaction()，字段改读
+    // record.data.counterparty。
+    // This used to build a raw GET /resources/kyt/txns/{id} call (no /one) and read the flat
+    // record.counterparty — mismatched against both the endpoint and field path used everywhere else
+    // in the project via trService.getKytTransaction() (which uses /one and reads the nested
+    // record.data.counterparty, see the same read pattern in sendTrCompletionEmail()), so
+    // record.counterparty was always undefined. Confirmed in the logs: all 3 real triggers hit the
+    // "no counterparty field" branch — this beneficiary-profile auto-capture had never actually
+    // written a single sumsub_verified record. Switched to the same getKytTransaction() helper,
+    // reading record.data.counterparty instead.
     const record = await requestContext.runWithClientId(entry.client_id, () =>
-      sumsubGet(`/resources/kyt/txns/${encodeURIComponent(kytTxnId)}`, entry.env));
-    const counterparty = record?.counterparty;
+      trService.getKytTransaction(kytTxnId, entry.env));
+    const counterparty = record?.data?.counterparty;
     if (!counterparty) {
       console.warn(`[Counterparty Capture] KYT 记录中没有 counterparty 字段 (kytTxnId=${kytTxnId})，跳过保存`);
       return;

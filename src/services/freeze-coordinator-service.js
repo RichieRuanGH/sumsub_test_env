@@ -168,7 +168,7 @@ async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
   if (!applicantId || !kytTxnId) return;
 
   const candidates = freezeStore.findPendingByApplicantId(applicantId);
-  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'Freeze Coordinator');
+  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'Freeze Coordinator', payload.kytDataTxnId);
   if (!entry) return; // 非本系统待处理的入金冻结记录，或多条候选无法消歧，忽略 / not a pending inbound freeze registered by this system, or ambiguous candidates that couldn't be resolved, ignore
 
   entry.kytTxnId = kytTxnId;

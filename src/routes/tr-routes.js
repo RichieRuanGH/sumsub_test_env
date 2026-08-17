@@ -32,6 +32,7 @@ const companyClientPersist = require('../services/company-client-persistence-ser
 const counterpartyDirectory = require('../services/counterparty-directory-service');
 const companyOutboundService = require('../services/company-outbound-service');
 const unhostedWalletService = require('../services/unhosted-wallet-service');
+const fbTxnPersist        = require('../services/fb-transaction-persistence-service');
 const { verifySumsubSignature } = require('../webhooks/sumsub-signature');
 const sumsubCredentialService = require('../services/sumsub-credential-service');
 const credentialResolver = require('../services/sumsub-credential-resolver');
@@ -600,7 +601,7 @@ router.post('/txns/inbound', wrap(async req => {
     // a miss skips the direct API entirely and falls into the WebSDK fallback branch below
     let directoryEntry = null;
     try {
-      directoryEntry = await counterpartyDirectory.findEntryByWallet(fromWallet, resolvedEnv);
+      directoryEntry = await counterpartyDirectory.findEntryByWallet(fromWallet, resolvedEnv, { currencyCode });
     } catch (e) {
       console.warn('[入金检查 Step B] 交易对手地址簿匹配失败，按未登记处理:', e.message);
     }
@@ -1023,6 +1024,31 @@ async function handleTrWebhookPayload(payload, envName) {
     // Outbound automation scenario 1's outcome notification (step 5) — only processed when kytTxnId
     // matches an event registered by this scenario, ignored otherwise
     await companyOutboundService.handleKytOutcome(payload);
+    // 出金交易的 tr_status 回写——freeze-coordinator 的解冻/子状态记录只覆盖 freeze-store.js 里
+    // 登记过的入金记录（见 recordTravelRuleOutcome 头部"出金，或本系统未追踪的记录"注释），出金
+    // 交易（场景1 company_auto_submit + 通用分支1 direct_submit）从来不会进 freeze-store，导致
+    // 前端交易列表的 TR 状态列在审核完成后永远停留在提交时的初始值（甚至一直是空，见
+    // company-outbound-service.js 同批修复的 trTxnId 缺失问题）。这里按 kytTxnId 反查交易行，
+    // 只对 direction='out' 的行回填审核结果，不影响入金已有的 frozen/travel_rule_status 语义。
+    // Outbound tr_status backfill — freeze-coordinator's unfreeze/sub-status recording only covers
+    // inbound records registered in freeze-store.js (see recordTravelRuleOutcome's header comment,
+    // "outbound, or a record this system isn't tracking"); outbound transactions (Scenario 1's
+    // company_auto_submit and the generic Branch 1's direct_submit) never land in freeze-store, so
+    // the frontend transaction list's TR status column stayed stuck at its submission-time initial
+    // value forever after review (or blank outright — see the trTxnId-omission fix landed alongside
+    // this one in company-outbound-service.js). Looks up the transaction row by kytTxnId here and
+    // only backfills the outcome for direction='out' rows, leaving inbound's existing
+    // frozen/travel_rule_status semantics untouched.
+    try {
+      const fbTxn = await fbTxnPersist.findByTrTxnId(payload.kytTxnId);
+      if (fbTxn && fbTxn.direction === 'out') {
+        await fbTxnPersist.updateFreezeState(fbTxn.txn_id, {
+          trStatus: trType === 'applicantKytTxnApproved' ? 'approved' : 'rejected',
+        });
+      }
+    } catch (e) {
+      console.warn('[TR Webhook] 出金 tr_status 回填失败:', e.message);
+    }
     if (trType === 'applicantKytTxnApproved') {
       // 出金分支2（WebSDK）审核通过 → 拉取完整 KYT 记录，捕获受益人身份 + 对方 VASP，
       // Outbound Branch 2 (WebSDK) approved → fetch the full KYT record, capture the beneficiary identity + counterparty VASP,

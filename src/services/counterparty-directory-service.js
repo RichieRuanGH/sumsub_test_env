@@ -16,7 +16,7 @@ const requestContext = require('./sumsub-request-context');
 
 const COLUMNS = `id, label, counterparty_type, counterparty_info, ceo_info, wallet_address,
   currency_code, crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env,
-  client_id, notes, source, applicant_id, sender_wallet_address, created_at, updated_at`;
+  client_id, notes, source, applicant_id, sender_wallet_address, wallet_id, created_at, updated_at`;
 
 /**
  * 校验并规整可选的 CEO 信息（仅 company 类型的对手方有意义）。未填直接返回 null，
@@ -188,27 +188,56 @@ async function deleteEntry(id) {
 
 /**
  * 按钱包地址 + env 查找地址簿条目，最多一条。自 source 字段引入后，同一 (wallet_address, env)
- * 可能对应多条记录（1条人工 manual + N 条不同 applicant 各自捕获的 sumsub_verified），
- * 按 source='manual' 优先、其次按更新时间新的优先排序取第一条——manual 条目是运营主动维护、
- * 代表这个钱包的"канonical"身份，优先级理应高于某一次自动捕获的、绑定特定 applicant 的记录。
- * 传 { manualOnly: true } 时只查 source='manual'（出金全自动流程按 applicantId 精确匹配
- * sumsub_verified 未命中后的兜底场景专用，见 findVerifiedProfile 的调用方——这一步绝不能把
- * "另一个 applicant 那次自动捕获、未经验证与本次交易关系"的记录当成兜底数据使用，只有人工
- * 主动确认过的 manual 数据才适合作为未验证兜底）。
+ * 可能对应多条记录（1条人工 manual + N 条不同 applicant 各自捕获的 sumsub_verified + N 条按
+ * 资产分别同步的 whitelist——同一链上地址常按不同资产/链各自加白，2026-08-17 起地址簿去重
+ * 索引把 currency_code 也纳入，不再把它们合并成一条、互相覆盖，见
+ * docker/init_counterparty_directory_asset_dedup.sql），按 source='manual' 优先、其次按更新
+ * 时间新的优先排序取第一条——manual 条目是运营主动维护、代表这个钱包的"канonical"身份，优先级
+ * 理应高于某一次自动捕获的、绑定特定 applicant 的记录。
+ * 传 { excludeSumsubVerified: true } 时排除 source='sumsub_verified'，只保留 'manual' 和
+ * 'whitelist'（出金全自动流程按 applicantId 精确匹配 sumsub_verified 未命中后的兜底场景专用，
+ * 见 findVerifiedProfile 的调用方——这一步绝不能把"另一个 applicant 那次自动捕获、与本次交易
+ * 无关"的 sumsub_verified 记录当成兜底数据使用；'manual'（人工在地址簿录入）和 'whitelist'
+ * （Fireblocks 白名单自动同步）都属于"未经 Sumsub 验证但已被主动确认/加白"的同一信任档次，
+ * 2026-08-17 之前这里错写成只认 'manual'，导致白名单里已经关联好的对手方钱包一直命不中，
+ * 被迫降级走 WebSDK 人工补全，用户已确认将两者一并纳入兜底范围）。
+ * 传 { currencyCode } 时优先匹配同资产的行（ORDER BY 优先级，不是硬过滤条件——地址对上但资产
+ * 对不上时仍然返回，因为受益人真实身份/VASP 通常与具体资产无关，宁可给一个不完全精确匹配的
+ * 兜底结果，也不要在同一地址明明已有身份数据时因为资产没对上就直接判定"未登记"，白白损失自动化
+ * 覆盖率）；不传时（如白名单 asset.added 自动绑定检查场景，需要判断"这个地址不管哪个资产是否
+ * 已经关联过本公司客户"）该条件退化为对所有资产一视同仁，改由 `company_client_id IS NOT NULL`
+ * 这个 ORDER BY 子句把"已绑定"的行排到前面，保证换一个资产同步同一地址时不会漏判已有绑定。
  * 供入金自动化流程调用：来账的发送方地址命中地址簿时，直接复用已登记的对手方身份
  * （姓名/公司名 + VASP internalId），不要求该条目关联本公司客户（company_client_id 可为空）。
  * 数据库不可用/查询失败时返回 null（等价于"未命中"），绝不抛出——避免打断 Fireblocks webhook 处理链路。
  *
  * Looks up a directory entry by wallet address + env, at most one row. Since the source column was
- * introduced, the same (wallet_address, env) may now match multiple rows (one manual entry plus N
- * sumsub_verified entries each captured for a different applicant); ordered with source='manual'
- * first, then most-recently-updated — a manual entry is actively curated by staff and represents
- * the "canonical" identity for that wallet, which should outrank any single applicant's
- * auto-captured record. Pass { manualOnly: true } to restrict to source='manual' only (used
- * specifically by the outbound fully-automated flow's fallback after an exact applicantId match on
- * a sumsub_verified profile misses — see the callers of findVerifiedProfile: that fallback must
- * never treat "another applicant's unrelated auto-captured record for this transaction" as
- * fallback data; only actively-confirmed manual data is appropriate as an unverified fallback).
+ * introduced, the same (wallet_address, env) may now match multiple rows (a manual entry, N
+ * sumsub_verified entries each captured for a different applicant, and N whitelist entries synced
+ * per-asset — the same on-chain address is commonly whitelisted separately across multiple
+ * assets/chains, and as of 2026-08-17 the directory's dedup index folds in currency_code so these
+ * no longer collapse into one overwriting row, see
+ * docker/init_counterparty_directory_asset_dedup.sql); ordered with source='manual' first, then
+ * most-recently-updated — a manual entry is actively curated by staff and represents the
+ * "canonical" identity for that wallet, which should outrank a whitelist-synced or any single
+ * applicant's auto-captured record. Pass { excludeSumsubVerified: true } to exclude
+ * source='sumsub_verified', keeping 'manual' and 'whitelist' both eligible (used specifically by the
+ * outbound fully-automated flow's fallback after an exact applicantId match on a sumsub_verified
+ * profile misses — see the callers of findVerifiedProfile: that fallback must never treat "another
+ * applicant's unrelated auto-captured record for this transaction" as fallback data; 'manual'
+ * (staff-entered) and 'whitelist' (Fireblocks whitelist auto-sync) both sit at the same "unverified
+ * by Sumsub but actively confirmed/whitelisted" trust tier, so both are appropriate as an unverified
+ * fallback — prior to 2026-08-17 this incorrectly restricted to 'manual' only, causing an
+ * already-whitelisted counterparty wallet to never match here and get needlessly downgraded to the
+ * WebSDK manual-completion path). Pass { currencyCode } to prefer a same-asset row via ORDER BY —
+ * not a hard filter: an address match with no matching asset still returns something, since a
+ * counterparty's real identity/VASP is normally asset-independent, and it's better to return an
+ * imperfect fallback than to declare "unregistered" and lose automation coverage just because the
+ * exact asset hasn't been synced/entered yet; omitting it (e.g. the whitelist asset.added
+ * auto-bind-check scenario, which needs to know "is this address — any asset — already linked to a
+ * company client") degrades to treating every asset equally, with the `company_client_id IS NOT
+ * NULL` ORDER BY clause instead surfacing an already-bound row first, so syncing the same address
+ * under a different asset never misses an existing binding.
  * Called by the inbound automation flow: when an incoming deposit's sender address matches an entry
  * in the directory, its already-registered counterparty identity (name/company name + VASP
  * internalId) is reused directly — the entry does NOT need to be linked to a registered company
@@ -230,19 +259,20 @@ async function deleteEntry(id) {
  * single-tenant deployments), this condition degrades to always-true, unchanged from prior
  * behavior. A row matching the current tenant is ranked ahead of an otherwise-identical untagged row.
  */
-async function findEntryByWallet(walletAddress, env, { manualOnly = false } = {}) {
+async function findEntryByWallet(walletAddress, env, { excludeSumsubVerified = false, currencyCode = null } = {}) {
   if (!dbClient.isConfigured() || !walletAddress) return null;
   try {
     const clientId = requestContext.getCurrentClientId();
-    const sourceClause = manualOnly ? `AND source = 'manual'` : '';
+    const sourceClause = excludeSumsubVerified ? `AND source != 'sumsub_verified'` : '';
     const result = await dbClient.query(
       `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
         WHERE wallet_address = $1 AND env = $2
           AND ($3::VARCHAR IS NULL OR client_id = $3 OR client_id IS NULL)
           ${sourceClause}
-        ORDER BY (client_id = $3) DESC, (source = 'manual') DESC, updated_at DESC
+        ORDER BY (client_id = $3) DESC, (currency_code = $4) DESC,
+                 (company_client_id IS NOT NULL) DESC, (source = 'manual') DESC, updated_at DESC
         LIMIT 1`,
-      [walletAddress, env || 'sandbox', clientId || null]
+      [walletAddress, env || 'sandbox', clientId || null, currencyCode || null]
     );
     return result.rows[0] || null;
   } catch (e) {
@@ -270,8 +300,20 @@ async function findEntryByWallet(walletAddress, env, { manualOnly = false } = {}
  * applicantId is already a Sumsub-global unique ID with a practically negligible cross-tenant
  * collision risk, this is added purely for consistency with the directory's other matching paths,
  * so there's no single matching function left without tenant isolation.
+ *
+ * 2026-08-17 支持按 currencyCode 优先匹配：同一 (applicantId, wallet) 现在可能有多条按资产分开
+ * 的验证档案（upsertVerifiedEntry() 的去重键纳入了 currency_code，见
+ * docker/init_counterparty_directory_asset_dedup.sql），传 currencyCode 时优先选同资产的一条，
+ * 不传或没有同资产记录时退回该 (applicantId, wallet) 下最新的一条——不做硬过滤，语义同
+ * findEntryByWallet() 的 currencyCode 参数。
+ * 2026-08-17 supports preferring a currencyCode match: the same (applicantId, wallet) pair may now
+ * have multiple per-asset verified profiles (upsertVerifiedEntry()'s dedup key now folds in
+ * currency_code, see docker/init_counterparty_directory_asset_dedup.sql) — passing currencyCode
+ * prefers the same-asset row; omitted or no same-asset row falls back to the most recent one for
+ * that (applicantId, wallet) — not a hard filter, same semantics as findEntryByWallet()'s
+ * currencyCode parameter.
  */
-async function findVerifiedProfile({ applicantId, counterpartyWallet, env }) {
+async function findVerifiedProfile({ applicantId, counterpartyWallet, env, currencyCode }) {
   if (!dbClient.isConfigured() || !applicantId || !counterpartyWallet) return null;
   try {
     const clientId = requestContext.getCurrentClientId();
@@ -279,9 +321,9 @@ async function findVerifiedProfile({ applicantId, counterpartyWallet, env }) {
       `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
         WHERE applicant_id = $1 AND wallet_address = $2 AND env = $3 AND source = 'sumsub_verified'
           AND ($4::VARCHAR IS NULL OR client_id = $4 OR client_id IS NULL)
-        ORDER BY (client_id = $4) DESC
+        ORDER BY (client_id = $4) DESC, (currency_code = $5) DESC, updated_at DESC
         LIMIT 1`,
-      [applicantId, counterpartyWallet, env || 'sandbox', clientId || null]
+      [applicantId, counterpartyWallet, env || 'sandbox', clientId || null, currencyCode || null]
     );
     return result.rows[0] || null;
   } catch (e) {
@@ -323,12 +365,11 @@ async function upsertVerifiedEntry({
          (source, applicant_id, client_id, sender_wallet_address, wallet_address, counterparty_type,
           counterparty_info, vasp_internal_id, currency_code, crypto_chain, env)
        VALUES ('sumsub_verified', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, env, source) DO UPDATE SET
+       ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, COALESCE(currency_code, ''), COALESCE(wallet_id, ''), env, source) DO UPDATE SET
          sender_wallet_address = EXCLUDED.sender_wallet_address,
          counterparty_type     = EXCLUDED.counterparty_type,
          counterparty_info     = EXCLUDED.counterparty_info,
          vasp_internal_id      = EXCLUDED.vasp_internal_id,
-         currency_code         = EXCLUDED.currency_code,
          crypto_chain          = EXCLUDED.crypto_chain,
          updated_at             = NOW()`,
       [
@@ -354,10 +395,14 @@ async function upsertVerifiedEntry({
  * Fireblocks 钱包名兜底 fullName——白名单钱包在实践中通常就是对方机构/交易所的名字，比留空更有用；
  * 之后运营发现类型不对可以在编辑表单里手动改成 individual。
  *
- * ON CONFLICT 目标 (COALESCE(applicant_id,''), wallet_address, env, source) 与
- * uq_tr_cp_directory_dedup 索引一致（applicant_id 恒为 NULL，source 恒为 'whitelist'）——
- * 重复同步同一个白名单地址时更新而不是插入新行；不会与同一钱包的人工录入条目（source='manual'）
- * 冲突，两条记录独立共存。
+ * ON CONFLICT 目标同 uq_tr_cp_directory_dedup 索引（applicant_id 恒为 NULL，source 恒为
+ * 'whitelist'）——重复同步同一个 (钱包地址, 资产, Fireblocks wallet_id) 组合时更新而不是插入新行。
+ * 2026-08-17 分两步纳入 currency_code、再纳入 wallet_id：前者解决了"同一地址在 Fireblocks 里按
+ * 不同资产/链分别加白"互相覆盖的问题，后者解决了另一种真实存在的情况——同一地址+同一资产被两个
+ * 不同的 Fireblocks 白名单钱包（不同 wallet_id/不同标签，比如一个叫"External Treasury Wallet"、
+ * 一个叫"Internal Whitelist"）各自加白，此前这种情况一样会互相覆盖（见
+ * docker/init_counterparty_directory_asset_dedup.sql、docker/init_counterparty_directory_wallet_id.sql）。
+ * 不会与同一钱包的人工录入条目（source='manual'）冲突，各记录独立共存。
  *
  * Auto-writes one Fireblocks whitelist cache address (External/Internal Wallet) into the directory
  * (source='whitelist'), called by syncWallets() in fireblocks-whitelist-address-service.js on every
@@ -371,13 +416,19 @@ async function upsertVerifiedEntry({
  * after the counterparty institution/exchange, more useful than leaving it blank; staff can switch
  * it to individual later in the edit form if the type turns out wrong.
  *
- * The ON CONFLICT target (COALESCE(applicant_id,''), wallet_address, env, source) matches the
- * uq_tr_cp_directory_dedup index (applicant_id is always NULL, source is always 'whitelist') — a
- * repeat sync of the same whitelist address updates rather than inserts a new row; it never
- * conflicts with a manual entry (source='manual') for the same wallet — the two rows coexist
- * independently.
+ * The ON CONFLICT target matches the uq_tr_cp_directory_dedup index (applicant_id is always NULL,
+ * source is always 'whitelist') — a repeat sync of the same (wallet address, asset, Fireblocks
+ * wallet_id) combination updates rather than inserts a new row. 2026-08-17 folded in currency_code
+ * and then wallet_id in two steps: the former fixed "the same address whitelisted separately per
+ * asset/chain in Fireblocks" overwriting itself; the latter fixed a second, genuinely-observed case
+ * — the same address+asset whitelisted under two different Fireblocks wallets (different wallet_id
+ * / different labels, e.g. one named "External Treasury Wallet" and another "Internal Whitelist"),
+ * which used to overwrite each other the same way (see
+ * docker/init_counterparty_directory_asset_dedup.sql,
+ * docker/init_counterparty_directory_wallet_id.sql). Never conflicts with a manual entry
+ * (source='manual') for the same wallet — the rows coexist independently.
  */
-async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cryptoChain, fireblocksWorkspaceId, env }) {
+async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cryptoChain, fireblocksWorkspaceId, walletId, env }) {
   if (!dbClient.isConfigured() || !walletAddress) return null;
   try {
     // 调用方（fireblocks-whitelist-address-service.js 的 syncAddresses()/
@@ -391,12 +442,11 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
     const result = await dbClient.query(
       `INSERT INTO travel_rule_counterparty_directory
          (source, label, wallet_address, counterparty_type, counterparty_info,
-          currency_code, crypto_chain, fireblocks_workspace_id, env, client_id)
-       VALUES ('whitelist', $1, $2, 'company', $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, env, source) DO UPDATE SET
+          currency_code, crypto_chain, fireblocks_workspace_id, env, client_id, wallet_id)
+       VALUES ('whitelist', $1, $2, 'company', $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, COALESCE(currency_code, ''), COALESCE(wallet_id, ''), env, source) DO UPDATE SET
          label                   = EXCLUDED.label,
          counterparty_info       = EXCLUDED.counterparty_info,
-         currency_code           = EXCLUDED.currency_code,
          crypto_chain            = EXCLUDED.crypto_chain,
          fireblocks_workspace_id = EXCLUDED.fireblocks_workspace_id,
          updated_at              = NOW()
@@ -405,7 +455,7 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
         walletName || null, walletAddress,
         JSON.stringify({ fullName: walletName || walletAddress }),
         currencyCode || null, cryptoChain || null, fireblocksWorkspaceId || null, env || 'sandbox',
-        clientId || null,
+        clientId || null, walletId || null,
       ]
     );
     return result.rows[0] || null;

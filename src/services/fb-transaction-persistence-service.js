@@ -87,6 +87,7 @@ async function updateFreezeState(txnId, updates = {}) {
   if (updates.trOnHoldAt !== undefined)   push('on_hold_at', updates.trOnHoldAt || null);
   if (updates.complianceFlag !== undefined) push('compliance_flag', !!updates.complianceFlag);
   if (updates.trTxnId !== undefined)      push('tr_txn_id', updates.trTxnId || null);
+  if (updates.trStatus !== undefined)     push('tr_status', updates.trStatus || null);
   if (updates.travelRuleStatus !== undefined) push('travel_rule_status', updates.travelRuleStatus || null);
   if (!fields.length) return;
   fields.push('updated_at = NOW()');
@@ -183,7 +184,7 @@ async function findByTrTxnId(trTxnId) {
   if (!dbClient.isConfigured() || !trTxnId) return null;
   try {
     const result = await dbClient.query(
-      `SELECT txn_id, user_id, user_email, applicant_id, from_wallet, to_wallet, amount, currency_code, env
+      `SELECT txn_id, direction, user_id, user_email, applicant_id, from_wallet, to_wallet, amount, currency_code, env
        FROM travel_rule_fireblocks_transactions WHERE tr_txn_id = $1
        ORDER BY updated_at DESC LIMIT 1`,
       [trTxnId]

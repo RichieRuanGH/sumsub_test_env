@@ -90,7 +90,7 @@ async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
   if (!applicantId || !kytTxnId) return;
 
   const candidates = await pendingPersist.findPendingCandidatesByApplicantId(applicantId);
-  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'TR Hash Sync');
+  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'TR Hash Sync', payload.kytDataTxnId);
   if (!entry) return; // 非本系统登记的待同步交易，或消歧失败，忽略 / not a pending sync entry this system registered, or disambiguation failed — ignore
 
   console.log(`[TR Hash Sync] 已补全 kytTxnId (fbTxnId=${entry.fb_txn_id}, kytTxnId=${kytTxnId})`);

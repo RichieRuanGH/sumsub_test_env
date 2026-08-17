@@ -83,33 +83,38 @@ async function tryHandle(txnInfo, envName) {
   const applicant = toApplicant(client);
 
   // ── 受益人身份匹配：优先查该 applicant 专属的 Sumsub 验证过的自动捕获档案，未命中则回退
-  // 查交易对手地址簿的人工条目(经用户确认，接受其数据未经 Sumsub 验证的风险，以换取更高的
-  // 自动化覆盖率)。两者现已合并存储在 travel_rule_counterparty_directory 一张表里，用 source
-  // 字段区分('sumsub_verified' | 'manual')，此处按 source 分两步查询即对应这两种可信度不同的
-  // 数据来源。findEntryByWallet(..., {manualOnly:true}) 严格只查 source='manual'——不能让"另一个
-  // applicant 那次自动捕获、与本次交易无关"的 sumsub_verified 记录混进兜底结果，只有人工主动
-  // 确认过的 manual 数据才适合作为未验证兜底。
+  // 查交易对手地址簿的人工/白名单条目(经用户确认，接受其数据未经 Sumsub 验证的风险，以换取更高的
+  // 自动化覆盖率)。三者现已合并存储在 travel_rule_counterparty_directory 一张表里，用 source
+  // 字段区分('sumsub_verified' | 'manual' | 'whitelist')，此处按 source 分两步查询即对应这些
+  // 可信度不同的数据来源。findEntryByWallet(..., {excludeSumsubVerified:true}) 排除
+  // source='sumsub_verified'，'manual' 和 'whitelist' 都保留——不能让"另一个 applicant 那次自动
+  // 捕获、与本次交易无关"的 sumsub_verified 记录混进兜底结果，但人工录入和白名单自动同步的条目
+  // 属于同一档次的未验证兜底数据，都可以用(2026-08-17 之前这里错写成 manualOnly，白名单同步的
+  // 对手方钱包一直命不中，被迫降级走 WebSDK 人工补全，已修复)。
   // txnInfo.toWallet 此时已经是 extractTxnInfo() 按 source/destination.type 分派到正确的表
   // (Vault→fireblocks_vault_addresses 或实时 API，Whitelist→fireblocks_whitelisted_addresses 或
   // 实时 API)解析出的真实链上地址，两步查询都按这个已解析地址(而非原始 Fireblocks vault/whitelist
-  // id)去匹配。匹配来源(matchStatus)分别记为 Sumsub 验证过的 'matched_auto_submitted' 与人工兜底的
-  // 'matched_directory_fallback'，在监控面板上分开展示，保留数据可信来源的可追溯性。
+  // id)去匹配。匹配来源(matchStatus)分别记为 Sumsub 验证过的 'matched_auto_submitted' 与人工/白名单
+  // 兜底的 'matched_directory_fallback'，在监控面板上分开展示，保留数据可信来源的可追溯性。
   //
   // Beneficiary identity match: first look up this applicant's own Sumsub-verified auto-captured
-  // profile; on a miss, fall back to a manual entry in the counterparty directory (per user
-  // confirmation, accepting the risk that its data was never verified by Sumsub, in exchange for
-  // higher automation coverage). The two are now merged into a single
+  // profile; on a miss, fall back to a manual or whitelist-synced entry in the counterparty
+  // directory (per user confirmation, accepting the risk that its data was never verified by
+  // Sumsub, in exchange for higher automation coverage). The three are now merged into a single
   // travel_rule_counterparty_directory table, distinguished by the source column
-  // ('sumsub_verified' | 'manual') — the two-step lookup here corresponds to querying those two
-  // trust tiers in order. findEntryByWallet(..., {manualOnly:true}) strictly restricts to
-  // source='manual' — a sumsub_verified record auto-captured for a different, unrelated applicant
-  // must never leak into this fallback result; only actively-confirmed manual data is appropriate
-  // as an unverified fallback. By this point txnInfo.toWallet is already the real on-chain address
+  // ('sumsub_verified' | 'manual' | 'whitelist') — the two-step lookup here corresponds to querying
+  // those trust tiers in order. findEntryByWallet(..., {excludeSumsubVerified:true}) excludes
+  // source='sumsub_verified' — a sumsub_verified record auto-captured for a different, unrelated
+  // applicant must never leak into this fallback result — but staff-entered manual and
+  // whitelist-auto-synced entries sit at the same unverified-fallback trust tier and are both
+  // eligible (prior to 2026-08-17 this was restricted to manual only, so an already-whitelisted
+  // counterparty wallet never matched here and got needlessly downgraded to the WebSDK manual path
+  // — now fixed). By this point txnInfo.toWallet is already the real on-chain address
   // resolved by extractTxnInfo() dispatching by source/destination.type to the correct table
   // (Vault → fireblocks_vault_addresses or the live API, Whitelist →
   // fireblocks_whitelisted_addresses or the live API) — both lookups match against this
   // already-resolved address, not the raw Fireblocks vault/whitelist id. Match source (matchStatus)
-  // is recorded as Sumsub-verified 'matched_auto_submitted' or manual-fallback
+  // is recorded as Sumsub-verified 'matched_auto_submitted' or manual/whitelist-fallback
   // 'matched_directory_fallback' respectively, shown separately on the monitoring panel, preserving
   // traceability of the data's trust source.
   let matchedEntry;
@@ -118,6 +123,7 @@ async function tryHandle(txnInfo, envName) {
       applicantId: client.sumsub_applicant_id,
       counterpartyWallet: txnInfo.toWallet,
       env: envName,
+      currencyCode: txnInfo.currencyCode,
     });
   } catch (e) {
     console.warn(`[Company Outbound] 查询受益人档案失败 (clientId=${client.id}):`, e.message);
@@ -127,7 +133,7 @@ async function tryHandle(txnInfo, envName) {
   const matchedViaDirectory = !matchedEntry;
   if (!matchedEntry) {
     try {
-      matchedEntry = await counterpartyDirectoryService.findEntryByWallet(txnInfo.toWallet, envName, { manualOnly: true });
+      matchedEntry = await counterpartyDirectoryService.findEntryByWallet(txnInfo.toWallet, envName, { excludeSumsubVerified: true, currencyCode: txnInfo.currencyCode });
       if (matchedEntry) {
         console.log(`[Company Outbound] 自动捕获档案未命中，回退地址簿命中 (clientId=${client.id}, directoryEntryId=${matchedEntry.id})`);
       }
@@ -159,7 +165,17 @@ async function tryHandle(txnInfo, envName) {
         sumsubApplicantId: client.sumsub_applicant_id, fromWallet: txnInfo.fromWallet, toWallet: txnInfo.toWallet,
         amount: txnInfo.amount, currencyCode: txnInfo.currencyCode, matchStatus, trTxnId,
       });
-      return { handled: true, action: 'company_auto_submit', applicantId: client.sumsub_applicant_id, result, emailSent: false, txnInfo };
+      // trTxnId 补充在顶层（而不仅仅嵌在 result 里），供 fireblocks-routes.js 的 recordEvent() 落库到
+      // fb_transaction_persistence_service 的 tr_txn_id 列——与 fireblocks-transaction-service.js 里
+      // 通用分支1(direct_submit)的处理方式保持一致，此前这里漏了这一步，导致场景1全自动提交的交易
+      // 即便 Sumsub 已经批准，前端交易列表的 TR 状态列也一直显示为空。
+      // trTxnId is also surfaced at the top level (not just nested in result) so that
+      // fireblocks-routes.js's recordEvent() persists it into fb_transaction_persistence_service's
+      // tr_txn_id column — consistent with the generic Branch 1 (direct_submit) handling in
+      // fireblocks-transaction-service.js. This step was previously missing here, so a Scenario 1
+      // fully-automated submission's TR status column stayed blank on the frontend transaction list
+      // even after Sumsub approved it.
+      return { handled: true, action: 'company_auto_submit', applicantId: client.sumsub_applicant_id, trTxnId, result, emailSent: false, txnInfo };
     } catch (e) {
       console.error(`[Company Outbound] 全自动提交失败 (clientId=${client.id}):`, e?.response?.data || e.message);
       await automationEventPersist.recordEvent({

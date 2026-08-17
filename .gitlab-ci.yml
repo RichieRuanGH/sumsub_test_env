@@ -67,7 +67,11 @@ deploy:
       B64="$(base64 -w0 < "$WRAPPER" 2>/dev/null || base64 < "$WRAPPER" | tr -d '\n')"
       rm -f "$WRAPPER"
       PARAMS="$(mktemp)"
-      printf '{"commands":["echo %s | base64 -d | bash"]}\n' "$B64" > "$PARAMS"
+      # IMPORTANT: decode to a file, then bash the file.
+      # `echo B64 | base64 -d | bash` feeds the script on stdin — later `docker compose`
+      # (and similar) can consume the rest of stdin, so the script silently stops early
+      # (after db-migrate) with exit 0. That skipped Caddy install while CI still went green.
+      printf '{"commands":["echo %s | base64 -d > /tmp/gitlab-ec2-deploy.sh && bash /tmp/gitlab-ec2-deploy.sh"]}\n' "$B64" > "$PARAMS"
       COMMAND_ID=$(aws ssm send-command \
         --region "$AWS_DEFAULT_REGION" \
         --instance-ids "$EC2_INSTANCE_ID" \

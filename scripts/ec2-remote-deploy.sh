@@ -106,12 +106,12 @@ volumes:
   redis_data:
 EOF
 
-docker compose up -d
+docker compose up -d </dev/null
 /opt/app/scripts/db-migrate.sh
-docker compose ps
+docker compose ps </dev/null
 
 # Verify key is visible inside the app container via the volume mount
-CID="$(docker compose ps -q app)"
+CID="$(docker compose ps -q app </dev/null)"
 docker exec "$CID" test -s /app/auth/fireblocks_secret.key
 docker exec "$CID" head -1 /app/auth/fireblocks_secret.key
 

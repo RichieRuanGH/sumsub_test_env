@@ -1024,30 +1024,35 @@ async function handleTrWebhookPayload(payload, envName) {
     // Outbound automation scenario 1's outcome notification (step 5) — only processed when kytTxnId
     // matches an event registered by this scenario, ignored otherwise
     await companyOutboundService.handleKytOutcome(payload);
-    // 出金交易的 tr_status 回写——freeze-coordinator 的解冻/子状态记录只覆盖 freeze-store.js 里
-    // 登记过的入金记录（见 recordTravelRuleOutcome 头部"出金，或本系统未追踪的记录"注释），出金
-    // 交易（场景1 company_auto_submit + 通用分支1 direct_submit）从来不会进 freeze-store，导致
-    // 前端交易列表的 TR 状态列在审核完成后永远停留在提交时的初始值（甚至一直是空，见
-    // company-outbound-service.js 同批修复的 trTxnId 缺失问题）。这里按 kytTxnId 反查交易行，
-    // 只对 direction='out' 的行回填审核结果，不影响入金已有的 frozen/travel_rule_status 语义。
-    // Outbound tr_status backfill — freeze-coordinator's unfreeze/sub-status recording only covers
-    // inbound records registered in freeze-store.js (see recordTravelRuleOutcome's header comment,
-    // "outbound, or a record this system isn't tracking"); outbound transactions (Scenario 1's
-    // company_auto_submit and the generic Branch 1's direct_submit) never land in freeze-store, so
-    // the frontend transaction list's TR status column stayed stuck at its submission-time initial
-    // value forever after review (or blank outright — see the trTxnId-omission fix landed alongside
-    // this one in company-outbound-service.js). Looks up the transaction row by kytTxnId here and
-    // only backfills the outcome for direction='out' rows, leaving inbound's existing
-    // frozen/travel_rule_status semantics untouched.
+    // tr_status 回写——不管出金还是入金，前端交易列表这一列在审核完成后都应该反映真实结果，
+    // 而不是停留在提交时的初始值。出金侧（场景1 company_auto_submit + 通用分支1 direct_submit）
+    // 从来不会进 freeze-coordinator 那套 freeze-store 流程，本来就没人回填；入金侧虽然会走
+    // freeze-coordinator 的解冻/子状态记录，但那条链路只写 frozen/unfrozen_at/travel_rule_status
+    // 这几个字段（见 recordTravelRuleOutcome），从不碰 tr_status 本身——之前这里限定只对
+    // direction='out' 回填，是想着"入金已经有 frozen 状态表达"，但 frozen 只是"有没有解冻"的
+    // 二元状态，不等于 TR 状态列本身，实测入金交易解冻+完成之后 tr_status 依然显示 created，
+    // 跟出金当初的问题是同一类现象。这里按 kytTxnId 反查交易行，不再区分方向，两边都回填。
+    // tr_status backfill — regardless of outbound or inbound, the frontend transaction list's TR
+    // status column should reflect the real review outcome once available, not stay stuck at its
+    // submission-time initial value. The outbound side (Scenario 1's company_auto_submit and the
+    // generic Branch 1's direct_submit) never goes through freeze-coordinator's freeze-store flow at
+    // all, so nothing ever backfilled it there; the inbound side does go through
+    // freeze-coordinator's unfreeze/sub-status recording, but that chain only writes
+    // frozen/unfrozen_at/travel_rule_status (see recordTravelRuleOutcome), never touching tr_status
+    // itself — this used to be restricted to direction='out' on the theory that inbound already had
+    // `frozen` to express state, but `frozen` is just a binary "has it been released" flag, not the
+    // TR status column itself; confirmed in practice that an inbound transaction that unfroze and
+    // completed still showed tr_status=created, the same class of gap outbound originally had. Looks
+    // up the transaction row by kytTxnId here and backfills both directions, no longer direction-gated.
     try {
       const fbTxn = await fbTxnPersist.findByTrTxnId(payload.kytTxnId);
-      if (fbTxn && fbTxn.direction === 'out') {
+      if (fbTxn) {
         await fbTxnPersist.updateFreezeState(fbTxn.txn_id, {
           trStatus: trType === 'applicantKytTxnApproved' ? 'approved' : 'rejected',
         });
       }
     } catch (e) {
-      console.warn('[TR Webhook] 出金 tr_status 回填失败:', e.message);
+      console.warn('[TR Webhook] tr_status 回填失败:', e.message);
     }
     if (trType === 'applicantKytTxnApproved') {
       // 出金分支2（WebSDK）审核通过 → 拉取完整 KYT 记录，捕获受益人身份 + 对方 VASP，

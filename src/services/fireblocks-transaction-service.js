@@ -416,7 +416,75 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
       console.log(`[FB] 入金：已有 TR case (id=${existingIn.txnId})，跳过创建`);
       trTxnId  = existingIn.txnId;
       trStatus = 'existing';
-    } else if (txnInfo.fromWallet && txnInfo.toWallet) {
+    }
+
+    // 步骤2：立即冻结 Fireblocks 入金交易——提前到 TR 提交（下面的步骤2a/2b）之前，而不是像
+    // 此前那样放在提交之后。原来的顺序有一个真实存在的竞态：Sumsub 收到提交请求后可能几乎瞬间
+    // 就完成审核、推 applicantKytTxnApproved webhook 回来（sandbox 环境或配置了自动审核规则时
+    // 很容易发生），如果这个 webhook 比我们自己的冻结 API 调用还快，freeze-coordinator 收到
+    // approved 时 freeze-store 里还没有任何登记记录，会判定"无对应冻结记录,无需操作"直接跳过；
+    // 冻结紧接着才真正发生，但已经没有人会在事后重新触发这次解冻检查了，交易就永久卡在冻结
+    // 状态（实测复现过：TR 创建/批准两个 webhook 均先于冻结 API 调用完成而到达）。把冻结提前到
+    // 这里、在任何会触发 Sumsub webhook 的调用之前完成，从根上消除这个时间窗口——不管 Sumsub
+    // 审核多快，我们自己的 freeze-store 登记（尤其是 'fb:' 前缀 key，见
+    // freeze-coordination.service.js 的匹配优先级调整）在它之前就已经就位。
+    // applicantId/kytTxnId 此时还不知道（要等下面步骤2a/2b 提交成功才知道），先按 null 登记
+    // entry 引用，提交成功后原地补上这两个字段（同一个对象引用，freeze-store 里已经登记的
+    // 'fb:' key 自动跟着更新，不需要重新 set）。
+    //
+    // Step 2: freeze the Fireblocks inbound transaction immediately — moved ahead of TR submission
+    // (steps 2a/2b below) instead of after it, as it used to be. The previous order had a real
+    // race: Sumsub can finish reviewing and push the applicantKytTxnApproved webhook back almost
+    // instantly after receiving the submission (easy to hit in sandbox, or with an auto-review rule
+    // configured); if that webhook beats our own freeze API call, freeze-coordinator finds nothing
+    // registered in freeze-store yet when handling the approval, logs "no matching freeze record,
+    // no action needed" and moves on — the freeze then actually happens moments later, with nothing
+    // left to re-trigger the unfreeze check afterward, leaving the transaction stuck frozen forever
+    // (reproduced in practice: both the Created and Approved webhooks arrived before the freeze API
+    // call even completed). Moving the freeze here, ahead of any call that could trigger a Sumsub
+    // webhook, closes that window at the root — no matter how fast Sumsub reviews, our own
+    // freeze-store registration (particularly the 'fb:'-prefixed key, see the matching-priority
+    // change in freeze-coordination.service.js) is already in place before it. applicantId/kytTxnId
+    // aren't known yet at this point (only known once steps 2a/2b below succeed), registered as null
+    // for now and backfilled onto the same entry object afterward (the 'fb:' key already registered
+    // in freeze-store updates automatically along with it, no re-set needed).
+    let frozen      = false;
+    let frozenAt    = null;
+    let freezeEntry = null;
+    const needsFreeze = !existingIn.found;
+    if (needsFreeze && fbClient.isConfigured(txnInfo.workspaceId)) {
+      try {
+        await fbClient.freezeTransaction(txnInfo.txnId, txnInfo.workspaceId);
+        frozen   = true;
+        frozenAt = new Date().toISOString();
+        freezeEntry = {
+          fbTxnId: txnInfo.txnId, direction: 'in', frozenAt, frozen: true,
+          workspaceId: txnInfo.workspaceId || null,
+          applicantId: null,
+          kytTxnId: null,
+        };
+        freezeStore.set(`fb:${txnInfo.txnId}`, freezeEntry);
+        // 同步持久化到数据库（best-effort，不 await——数据库不可用/写入失败绝不能影响冻结本身
+        // 已经成功这个事实，freeze-store.js 里的内存映射才是当前请求里驱动解冻的真正依据）
+        // Also persisted to the database (best-effort, not awaited — DB unavailability/write
+        // failure must never affect the fact that the freeze itself already succeeded; the
+        // in-memory mapping in freeze-store.js remains the actual source of truth driving
+        // unfreezing within this request)
+        inboundFreezePersist.register({
+          fbTxnId: txnInfo.txnId, kytTxnId: null, applicantId: null,
+          direction: 'in', workspaceId: txnInfo.workspaceId || null, frozenAt,
+        });
+        console.log(`[FB] 入金：交易已冻结 fbTxnId=${txnInfo.txnId}`);
+      } catch (e) {
+        console.warn('[FB] 入金：冻结失败（交易可能已结算或不支持冻结）:', e?.response?.data || e.message);
+      }
+    }
+
+    // existingIn.found 的情况已经在上面处理过（trStatus='existing'），这里不需要再做任何事，
+    // 只有未命中查重时才需要走 TR 提交
+    // The existingIn.found case was already handled above (trStatus='existing') — nothing further
+    // needed here; TR submission only runs on a dedup miss
+    if (!existingIn.found && txnInfo.fromWallet && txnInfo.toWallet) {
       // 步骤2a：优先尝试直接 API（POST /resources/applicants/{applicantId}/kyt/txns/-/data）。
       // Sumsub 返回 2xx（无论业务状态是 created 还是 onHold）都视为成功，不进入下面的 catch、
       // 不触发降级——onHold 是"已提交、等待人工审核"的正常结果，不是失败。
@@ -484,7 +552,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
           trStatus = 'error';
         }
       }
-    } else {
+    } else if (!existingIn.found) {
       console.warn('[FB] 入金：钱包地址不完整，跳过 TR 提交');
       trStatus = 'skipped_no_wallets';
     }
@@ -509,73 +577,27 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
       } catch (_) { /* 静默忽略，不影响主流程返回值 / silently ignore, does not affect the main flow's return value */ }
     }
 
-    // 步骤3：冻结 Fireblocks 入金交易（等待 TR 完成后解冻）
-    // Step 3: freeze the Fireblocks inbound transaction (unfreeze once TR is complete)
-    // 默认冻结：走到这里说明上面已经确认过"对手方没有发起 Incoming Transfer Request 预检"
-    // （否则在本函数更早的地方就已经按预检结果放行/冻结并 return 了，不会执行到这里），
-    // 也就是这笔入金完全没有经过任何事先的合规检查——无论接下来 TR 提交是成功(created)、
-    // 降级为 WebSDK(sdk_created)、报错(error)还是因缺钱包信息被跳过(skipped_no_wallets)，
-    // 都必须先冻结、绝不能放行，否则就是资金已到账但合规检查还没做完/做不了的漏洞。
-    // 唯一的例外是 trStatus==='existing'：查重命中了已有 TR case，说明这笔入金此前已经走过
-    // 一次完整流程（很可能是同一笔 Fireblocks 交易的 webhook 重发），原先该做的冻结/解冻早已
-    // 发生过，这里不需要也不应该重新冻结一次。
-    // Freeze by default: reaching this point means the earlier check already confirmed "the
-    // counterparty did NOT initiate an Incoming Transfer Request precheck" (otherwise this
-    // function would have already released/frozen based on the precheck result and returned
-    // earlier, never reaching here) — i.e. this deposit went through zero prior compliance
-    // checking. Regardless of whether the subsequent TR submission succeeds (created), falls back
-    // to WebSDK (sdk_created), errors out (error), or gets skipped for missing wallet info
-    // (skipped_no_wallets), it must be frozen first and never released — otherwise funds land
-    // while compliance checking is incomplete or impossible, a real gap. The only exception is
-    // trStatus==='existing': the dedup check found a pre-existing TR case, meaning this deposit
-    // already went through the full flow once before (most likely a redelivered webhook for the
-    // same Fireblocks transaction) — whatever freeze/unfreeze needed to happen already happened,
-    // freezing again here is neither necessary nor correct.
-    let frozen   = false;
-    let frozenAt = null;
-    const needsFreeze = trStatus !== 'existing';
-    if (needsFreeze && fbClient.isConfigured(txnInfo.workspaceId)) {
-      try {
-        await fbClient.freezeTransaction(txnInfo.txnId, txnInfo.workspaceId);
-        frozen   = true;
-        frozenAt = new Date().toISOString();
-        // 存储映射：Sumsub TR ID / applicantId → Fireblocks txnId，供 TR 完成时解冻
-        // 同时记下 workspaceId，freeze-coordinator-service 在自动解冻时需要用它选对 API Key/私钥。
-        // entry 上的 applicantId/kytTxnId 字段供 freeze-coordinator-service.js 在收到
-        // applicantKytTxnCreated webhook 时消歧使用（同一 applicantId 下可能有多笔并发的 WebSDK
-        // 降级入金冻结记录，见 freeze-store.js 头部注释）；'fb:' 前缀 key 保证每条 entry 无论
-        // applicantId 兜底 key 是否被同一用户的另一笔交易覆盖，都始终可被枚举到。
-        // Store the mapping: Sumsub TR ID / applicantId → Fireblocks txnId, for unfreezing when TR
-        // completes. Also records workspaceId — freeze-coordinator-service needs it to pick the
-        // right API Key/private key when auto-unfreezing. The entry's applicantId/kytTxnId fields
-        // are used by freeze-coordinator-service.js to disambiguate when the applicantKytTxnCreated
-        // webhook arrives (the same applicantId can have multiple concurrent WebSDK-fallback inbound
-        // freeze records in flight, see the header comment in freeze-store.js); the 'fb:'-prefixed
-        // key guarantees every entry stays enumerable regardless of whether its applicantId fallback
-        // key gets overwritten by another one of the same user's transactions.
-        const entry = {
-          fbTxnId: txnInfo.txnId, direction: 'in', frozenAt, frozen: true,
-          workspaceId: txnInfo.workspaceId || null,
-          applicantId: sumsubApplicantId || null,
-          kytTxnId: trTxnId || null,
-        };
-        freezeStore.set(`fb:${txnInfo.txnId}`, entry);
-        if (trTxnId)           freezeStore.set(trTxnId,              entry);
-        if (sumsubApplicantId) freezeStore.set(`app:${sumsubApplicantId}`, entry);
-        // 同步持久化到数据库（best-effort，不 await——数据库不可用/写入失败绝不能影响冻结本身
-        // 已经成功这个事实，freeze-store.js 里的内存映射才是当前请求里驱动解冻的真正依据）
-        // Also persisted to the database (best-effort, not awaited — DB unavailability/write
-        // failure must never affect the fact that the freeze itself already succeeded; the
-        // in-memory mapping in freeze-store.js remains the actual source of truth driving
-        // unfreezing within this request)
-        inboundFreezePersist.register({
-          fbTxnId: txnInfo.txnId, kytTxnId: trTxnId, applicantId: sumsubApplicantId,
-          direction: 'in', workspaceId: txnInfo.workspaceId || null, frozenAt,
-        });
-        console.log(`[FB] 入金：交易已冻结 fbTxnId=${txnInfo.txnId}`);
-      } catch (e) {
-        console.warn('[FB] 入金：冻结失败（交易可能已结算或不支持冻结）:', e?.response?.data || e.message);
-      }
+    // 步骤3：补全冻结记录里的 applicantId/kytTxnId——冻结本身已经在步骤2（提交之前）完成过了，
+    // 这里只是把刚刚提交成功后才知道的这两个值，原地写回同一个 entry 对象（freeze-store 里
+    // 已经登记的 'fb:' key 引用的就是这个对象，字段更新后自动跟着生效，不需要重新 set），并
+    // 补注册 trTxnId/'app:'两个 key，供其它仍然依赖这两个 key 查找的路径使用（即便现在 'fb:'
+    // 已经是最可靠的主路径，多注册几个 key 也是无害的冗余，不会互相覆盖出错）。
+    // Step 3: backfill applicantId/kytTxnId onto the freeze record — the freeze itself already
+    // happened in step 2 (before submission); this just writes the two values, only known now that
+    // submission has succeeded, back onto the same entry object (the 'fb:' key already registered
+    // in freeze-store references this same object, so the field update takes effect automatically,
+    // no re-set needed), and additionally registers the trTxnId/'app:' keys for any other path that
+    // still relies on them (harmless redundancy even though 'fb:' is now the primary reliable path —
+    // they don't conflict with each other).
+    if (freezeEntry) {
+      freezeEntry.applicantId = sumsubApplicantId || null;
+      freezeEntry.kytTxnId    = trTxnId || null;
+      if (trTxnId)           freezeStore.set(trTxnId, freezeEntry);
+      if (sumsubApplicantId) freezeStore.set(`app:${sumsubApplicantId}`, freezeEntry);
+      inboundFreezePersist.register({
+        fbTxnId: txnInfo.txnId, kytTxnId: trTxnId || null, applicantId: sumsubApplicantId || null,
+        direction: 'in', workspaceId: txnInfo.workspaceId || null, frozenAt,
+      });
     }
 
     // 步骤4：仅在这一步已经拿到真实 SDK 链接（trStatus==='sdk_created'，即直接 API 同步失败、

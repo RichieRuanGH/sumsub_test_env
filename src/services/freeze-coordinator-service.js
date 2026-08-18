@@ -117,7 +117,16 @@ async function recordTravelRuleOutcome(payload, envName) {
   const kytTxnId = payload.kytTxnId;
   if (!kytTxnId) return;
 
-  const entry = freezeStore.get(kytTxnId) || (payload.applicantId && freezeStore.get(`app:${payload.applicantId}`));
+  // 匹配优先级与 freeze-coordination.service.js 的 handleTrStatusChange() 保持一致：kytDataTxnId
+  // （等价于我方 fbTxnId）直查 'fb:' key 最可靠，其次是已绑定的 kytTxnId key，最后才是可能被
+  // 同一 applicantId 下别的交易覆盖的 'app:' 兜底 key。
+  // Matching priority mirrors handleTrStatusChange() in freeze-coordination.service.js: a direct
+  // lookup by kytDataTxnId (our own fbTxnId) against the 'fb:' key is most reliable, then the
+  // already-bound kytTxnId key, and only last the 'app:' fallback key that another transaction
+  // under the same applicantId could have clobbered.
+  const entry = (payload.kytDataTxnId && freezeStore.get(`fb:${payload.kytDataTxnId}`))
+    || freezeStore.get(kytTxnId)
+    || (payload.applicantId && freezeStore.get(`app:${payload.applicantId}`));
   if (!entry) return; // 出金，或本系统未追踪的记录 / outbound, or a record this system isn't tracking
 
   try {

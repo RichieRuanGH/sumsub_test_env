@@ -62,24 +62,29 @@ function extractEchoedTxnId(detail) {
 /**
  * 从一组已经收集好的候选条目中，解析出这次 applicantKytTxnCreated webhook 应该绑定的那一条。
  * 0 条候选 → 返回 null(非本系统登记的交易，忽略)；
- * 1 条候选 → 直接返回(唯一解，无需额外查询)；
- * ≥2 条候选 → 优先用 webhook payload 自带的 kytDataTxnId（echoedTxnIdHint，即 applicantKytTxnCreated
- *   事件本身携带的 data.txnId 回显字段，与 getKytTransaction 详情接口里的值是同一个，无需再发一次
- *   请求去问同一个答案）在本地精确匹配；缺失或匹配不上时才回退调用 getKytTransaction(kytTxnId, envName)
- *   取回详情重新比对——匹配失败则打印错误日志、返回 null，不做任何自动绑定(宁可要求人工核对，也不去猜
- *   错一笔真实资金)。
+ * 有 echoedTxnIdHint（webhook payload 自带的 kytDataTxnId）时优先在候选列表里精确比对
+ * fbTxnId——不管候选是 1 条还是多条都先走这条路径，命中直接采用，不需要再发一次请求去问同一个
+ * 答案；hint 缺失、或者 hint 给了但候选列表里找不到对应的 fbTxnId（比如候选池数据有问题，
+ * hint 本身没错但本地记录对不上），则不再无条件信任"只有 1 条候选就默认是它"，而是回退调用
+ * getKytTransaction(kytTxnId, envName) 取回详情、用其中真正回显的外部 txnId 重新核实一遍——
+ * 哪怕候选只有 1 条，也要经过这层核实才采用，避免 hint 异常时把 kytTxnId 错绑到唯一候选上。
+ * 两条路径最终都匹配不上则打印错误日志、返回 null，不做任何自动绑定(宁可要求人工核对，也不去猜
+ * 错一笔真实资金)。
  *
  * Resolves, from an already-gathered set of candidates, which one this applicantKytTxnCreated
  * webhook should bind to.
  *   0 candidates → returns null (not a transaction registered by this system, ignore)
- *   1 candidate  → returned directly (unambiguous, no extra query needed)
- *   2+ candidates → first tries an exact local match against echoedTxnIdHint (the webhook payload's
- *     own kytDataTxnId field — the same data.txnId value the detail endpoint would return, so there's
- *     no need to make an extra call just to ask for the same answer again); only falls back to
- *     calling getKytTransaction(kytTxnId, envName) and re-matching against its detail when the hint
- *     is missing or doesn't match any candidate. On failure to match, logs an error and returns
- *     null — no automatic binding is attempted (better to require manual reconciliation than
- *     misdirect a real transaction).
+ *   When echoedTxnIdHint (the webhook payload's own kytDataTxnId) is given, it's tried first
+ *     against the candidate list — regardless of whether there are 1 or several candidates — and
+ *     used directly on a match, with no extra request needed to ask for the same answer again. When
+ *     the hint is missing, or given but doesn't match any candidate (e.g. the candidate pool itself
+ *     is off even though the hint is correct), this no longer unconditionally trusts "only 1
+ *     candidate means it must be that one" — it falls back to calling
+ *     getKytTransaction(kytTxnId, envName) and re-verifying against the detail's actual echoed
+ *     external txnId, even with just 1 candidate, so a bad hint can't get a kytTxnId wrongly bound
+ *     to the sole candidate. If neither path matches, logs an error and returns null — no automatic
+ *     binding is attempted (better to require manual reconciliation than misdirect a real
+ *     transaction).
  *
  * @param {object[]} candidates - 每个元素须有 fbTxnId 字段 / each element must have an fbTxnId field
  * @param {string} kytTxnId
@@ -91,24 +96,29 @@ function extractEchoedTxnId(detail) {
  */
 async function disambiguateCandidates(candidates, kytTxnId, getKytTransaction, envName, logLabel = 'Pending Store', echoedTxnIdHint = null) {
   if (candidates.length === 0) return null;
-  if (candidates.length === 1) return candidates[0];
 
-  console.warn(`[${logLabel}] 有 ${candidates.length} 条并发待定记录 (fbTxnId=[${candidates.map(c => c.fbTxnId).join(', ')}])，尝试用外部 txnId 消歧 (kytTxnId=${kytTxnId})`);
-
-  let echoedTxnId = echoedTxnIdHint && candidates.some(c => c.fbTxnId === echoedTxnIdHint) ? echoedTxnIdHint : null;
-  if (echoedTxnId) {
-    console.log(`[${logLabel}] 使用 webhook payload 自带的 kytDataTxnId 消歧，跳过详情查询 (kytTxnId=${kytTxnId})`);
-  } else {
-    let detail;
-    try {
-      detail = await getKytTransaction(kytTxnId, envName);
-    } catch (e) {
-      console.error(`[${logLabel}] 消歧查询交易详情失败，放弃自动绑定，需人工核对 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
-      return null;
+  if (echoedTxnIdHint) {
+    const hinted = candidates.find(c => c.fbTxnId === echoedTxnIdHint);
+    if (hinted) {
+      if (candidates.length > 1) {
+        console.log(`[${logLabel}] 使用 webhook payload 自带的 kytDataTxnId 消歧，跳过详情查询 (kytTxnId=${kytTxnId})`);
+      }
+      return hinted;
     }
-    echoedTxnId = extractEchoedTxnId(detail);
+    console.warn(`[${logLabel}] webhook payload 的 kytDataTxnId=${echoedTxnIdHint} 未匹配到候选列表 fbTxnId=[${candidates.map(c => c.fbTxnId).join(', ')}]，回退查详情核实 (kytTxnId=${kytTxnId})`);
+  } else if (candidates.length === 1) {
+    return candidates[0]; // 没给 hint 时，唯一候选沿用原有的直接信任逻辑，无需额外查询
   }
 
+  console.warn(`[${logLabel}] 有 ${candidates.length} 条候选 (fbTxnId=[${candidates.map(c => c.fbTxnId).join(', ')}])，查详情核实外部 txnId (kytTxnId=${kytTxnId})`);
+  let detail;
+  try {
+    detail = await getKytTransaction(kytTxnId, envName);
+  } catch (e) {
+    console.error(`[${logLabel}] 消歧查询交易详情失败，放弃自动绑定，需人工核对 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+    return null;
+  }
+  const echoedTxnId = extractEchoedTxnId(detail);
   const match = echoedTxnId ? candidates.find(c => c.fbTxnId === echoedTxnId) : null;
   if (match) {
     console.log(`[${logLabel}] 消歧成功 (kytTxnId=${kytTxnId} → fbTxnId=${match.fbTxnId})`);

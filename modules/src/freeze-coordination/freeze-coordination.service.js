@@ -45,12 +45,35 @@ class FreezeCoordinationService {
   async handleTrStatusChange(payload) {
     const kytTxnId = payload.kytTxnId || null;
     const applicantId = payload.applicantId || null;
+    const kytDataTxnId = payload.kytDataTxnId || null;
     const type = payload.type;
     const approved = type === 'applicantKytTxnApproved';
     const onHold = type === 'applicantKytOnHold';
     const label = approved ? '✅ 批准' : onHold ? '⏸️ 待人工审核' : '❌ 拒绝';
 
-    const entry = (kytTxnId && this.store.get(kytTxnId))
+    // 优先用 payload 自带的 kytDataTxnId（等价于我方提交时的 fbTxnId）直查 'fb:' 前缀 key——
+    // 这个 key 在冻结登记那一刻就无条件立即写入（见 fireblocks-transaction-service.js），不像
+    // kytTxnId 这个 key 要等 applicantKytTxnCreated webhook 到达、消歧绑定成功才会有，也不像
+    // 'app:' 兜底 key 会被同一 applicantId 下后到的另一笔交易覆盖——是三条路径里最可靠的一条。
+    // 保险起见同时也查一次 kytTxnId，两者都查到但指向不同记录时打日志报警（数据不一致，需要人工
+    // 核实），但仍以 kytDataTxnId 直查结果为准，因为它是最原始、最不会受并发覆盖影响的信息源。
+    // Prefers a direct lookup by the payload's own kytDataTxnId (equivalent to our fbTxnId) against
+    // the 'fb:'-prefixed key — that key is written unconditionally the moment the freeze is
+    // registered (see fireblocks-transaction-service.js), unlike the kytTxnId key (only appears
+    // after the applicantKytTxnCreated webhook arrives and disambiguation-binding succeeds) or the
+    // 'app:' fallback key (can be clobbered by a later transaction under the same applicantId) — the
+    // most reliable of the three paths. As a safety net, also looks up by kytTxnId; if both resolve
+    // but point to different entries, logs a warning (a data inconsistency needing manual review)
+    // but still trusts the kytDataTxnId lookup, since it's the most original signal, least exposed
+    // to overwrite races.
+    const byFbTxnId = kytDataTxnId ? (this.store.get(`fb:${kytDataTxnId}`) || null) : null;
+    const byKytTxnId = kytTxnId ? (this.store.get(kytTxnId) || null) : null;
+    if (byFbTxnId && byKytTxnId && byFbTxnId.fbTxnId !== byKytTxnId.fbTxnId) {
+      console.warn(`[FreezeCoordinationModule] 匹配结果不一致：kytDataTxnId=${kytDataTxnId} 直查得到 fbTxnId=${byFbTxnId.fbTxnId}，kytTxnId=${kytTxnId} 直查得到 fbTxnId=${byKytTxnId.fbTxnId}，以前者为准，请人工核实`);
+    }
+
+    const entry = byFbTxnId
+      || byKytTxnId
       || (applicantId && this.store.get(`app:${applicantId}`))
       || null;
 
@@ -58,6 +81,14 @@ class FreezeCoordinationService {
       console.log(`[FreezeCoordinationModule] TR ${label} (kytTxnId=${kytTxnId}) 无对应冻结记录,无需操作`);
       return;
     }
+
+    // 命中但 kytTxnId 这个 key 还没绑定过（说明走的是 kytDataTxnId/app: 兜底路径）——顺手补上，
+    // 保证 Sumsub 重推同一个 webhook、或后续 onHold/rejected 事件到达时能直接命中，不用每次都
+    // 重新走一遍兜底查找。
+    // Found via a path other than the kytTxnId key (kytDataTxnId or the app: fallback) — backfill
+    // the kytTxnId key onto the store so a Sumsub webhook redelivery, or a later onHold/rejected
+    // event, can hit it directly next time instead of re-walking the fallback chain.
+    if (kytTxnId && !byKytTxnId) this.store.set(kytTxnId, entry);
 
     if (!entry.frozen) {
       console.log(`[FreezeCoordinationModule] TR ${label} (fbTxnId=${entry.fbTxnId}) 已不在冻结状态,跳过`);

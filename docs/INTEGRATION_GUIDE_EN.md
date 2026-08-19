@@ -324,18 +324,18 @@ trService.queryInboundTxns({ paymentTxnId, beneficiaryWallet, counterpartyWallet
   // the raw candidate-record array (not a single found boolean) — a different-purpose sibling of
   // findInboundTxn: the latter backs automated dedup (deliberately strict, to avoid a false match
   // causing a missed freeze), the former backs human judgment
-trService.createInboundTravelRule(txnInfo, env)  // Direct API creation of inbound TR (requires Dashboard rule pack)
+trService.createInboundTravelRule(applicant, txnInfo, env)  // Direct API inbound TR (POST /resources/applicants/{id}/kyt/txns/-/data; no Dashboard enablement needed)
 trService.initInboundWebSDK(txnInfo, env)        // WebSDK fallback (direction=in)
 
 // On-chain hash sync
 trService.updateTravelRuleHash(kytTxnId, txnHash, env)
-  // PATCH /resources/kyt/txns/{kytTxnId}/data, called by tr-hash-sync-service.js once the outbound
+  // PATCH /resources/kyt/txns/{kytTxnId}/data/info, called by tr-hash-sync-service.js once the outbound
   // transaction confirms on-chain
 ```
 
 > **v2.3 change note**: the old Branch 1 (`findExistingCase` + `submitTravelRuleDirect`, which decided based on "does this wallet already have a KYT record" and submitted a flat request body) has been fully removed and replaced with `submitTravelRuleAutomated` above — the new logic instead decides based on "has a counterparty identity + VASP profile already been persisted" (see Section 3.16, `counterparty-profile-service.js`), and the submission endpoint/request-body shape now follows the fully-automated scheme described in Sumsub's official documentation (nested `applicant`/`counterparty` objects + `institutionInfo.internalId`). Branch 2 (WebSDK collection) itself is unaffected.
 >
-> **New in v2.4**: the "Inbound" tab in `travel-rule.html` gained a "🔍 Inbound Check" card, for manual review + manually initiating the After Deposit flow when the counterparty didn't proactively provide a `beneficiaryTxnId` — Step A calls `GET /api/tr/txns/query-inbound` (`queryInboundTxns()`) to check for an existing record, Step B calls `POST /api/tr/txns/inbound` (`createInboundTravelRule()`) to manually create one once confirmed absent. **Known limitation**: `POST /resources/kyt/txns` returns `404` on this sandbox account (the rule pack isn't enabled in the Dashboard) — the same limitation F-03's automated flow hits; confirm the account-side configuration with the Sumsub customer success team before going to production (see the Section 9 checklist).
+> **New in v2.4**: the "Inbound" tab in `travel-rule.html` gained a "🔍 Inbound Check" card, for manual review + manually initiating the After Deposit flow when the counterparty didn't proactively provide a `beneficiaryTxnId` — Step A calls `GET /api/tr/txns/query-inbound` (`queryInboundTxns()`) to check for an existing record, Step B calls `POST /api/tr/txns/inbound` (`createInboundTravelRule()`) to manually create one once confirmed absent. **✅ Corrected 2026-08-08 (the former "Known limitation" was a misdiagnosis)**: the `404` from `POST /resources/kyt/txns` was **not** caused by a disabled rule pack — that bare endpoint and its flat body simply do not match the official [After Deposit: Create Incoming Data Exchange](https://docs.sumsub.com/docs/after-deposit-create-incoming-data-exchange) contract (it was the legacy shape already superseded on the outbound side). Corrected to `POST /resources/applicants/{applicantId}/kyt/txns/-/data` — the same Submit Transaction interface used by outbound Branch 1, requiring an applicant to be resolved/created first, with `info.paymentTxnId` (the on-chain hash) as a mandatory field. Verified against a real sandbox account; **no Sumsub-side enablement is required**. F-03's automated flow uses the identical corrected call.
 
 ### 3.4.1 Known Gotcha: Sumsub's `POST /resources/applicants/{applicantId}/kyt/txns/-/data`
 
@@ -576,7 +576,7 @@ If the database is unavailable, the KYT record has no `counterparty` field, or t
 
 **File**: [src/services/tr-hash-sync-store.js](../src/services/tr-hash-sync-store.js), [src/services/tr-hash-sync-service.js](../src/services/tr-hash-sync-service.js)
 
-Once an outbound transaction confirms on-chain, its blockchain transaction hash is sent back to Sumsub via `PATCH /resources/kyt/txns/{kytTxnId}/data`, which requires waiting for two async conditions to both be met:
+Once an outbound transaction confirms on-chain, its blockchain transaction hash is sent back to Sumsub via `PATCH /resources/kyt/txns/{kytTxnId}/data/info` (body `{ paymentTxnId }`), which requires waiting for two async conditions to both be met:
 
 ```javascript
 const trHashSync = require('./services/tr-hash-sync-service');
@@ -588,7 +588,9 @@ trHashSync.handleTransactionCompleted(fbTxnId, txnHash)      // Triggered by the
 ```
 Once neither field is `null`, `trService.updateTravelRuleHash()` is called automatically and the entry is cleared. **Known limitation**: this is a plain in-memory `Map` and is wiped on restart — if a transaction straddles a restart window, the sync will be missed and needs to be patched manually via `POST /api/tr/proxy` (same usage as Section 5.4).
 
-> **Known Sumsub-side limitation**: even when passing a genuinely existing `kytTxnId`, `PATCH /resources/kyt/txns/{kytTxnId}/data` currently returns `404` on this sandbox account. This is suspected to require a Sumsub-side feature toggle for the account (similar to how the direct inbound-API path needs the Dashboard → Rules Library rule pack enabled). The code path itself has been verified correct (correct path/method/body) — if you hit the same issue, confirm the account-side configuration with the Sumsub customer success team.
+> **✅ Corrected 2026-08-08 (previously recorded as a "Sumsub-side limitation" — it was a misdiagnosis)**: the permanent `404` from `PATCH /resources/kyt/txns/{kytTxnId}/data` was **not** an account-permission issue — **both the path and the field name were wrong**. The official field is `info.paymentTxnId` (the same field used when creating the TR record), and the corresponding endpoint is `PATCH .../data/info`. Corrected to `PATCH /resources/kyt/txns/{kytTxnId}/data/info` with body `{ paymentTxnId: <txHash> }` (commit `26359ec`), matching the manual backfill endpoint `PATCH /api/tr/txns/:txnId/hash` that had always worked. No Sumsub-side enablement is required.
+>
+> This was the **same class of misdiagnosis** as the inbound direct-API "404 = rule pack not enabled" note in Section 3.16: in both cases a wrong endpoint/body shape was mistaken for an account configuration problem.
 
 ### 3.18 services/pending-store-utils.js — Shared "Pending Correlation" Lookup Helper
 
@@ -1313,7 +1315,7 @@ Complete all of the following steps before the system runs in production.
 - [ ] Webhook event history (`fb-event-log.js`/`tr-event-log.js`) is still an in-memory ring buffer — persist it separately if needed
 - [ ] Configure a database backup strategy
 - [ ] Enable Redis persistence (AOF mode) to prevent cache loss on restart
-- [ ] **Confirm the `PATCH /resources/kyt/txns/{kytTxnId}/data` on-chain hash sync endpoint works on the production account**: on this sandbox account it still returns `404` for a genuinely existing `kytTxnId`, suspected to need a Sumsub-side feature toggle per account — confirm with the Sumsub customer success team before going live (see Section 3.17)
+- [x] ~~**Confirm the `PATCH /resources/kyt/txns/{kytTxnId}/data` on-chain hash sync endpoint works on the production account**~~ — ✅ **Obsolete**: that 404 was a misdiagnosis caused by a wrong path and field name; corrected 2026-08-08 to `PATCH .../data/info` + `{ paymentTxnId }`. No Sumsub-side enablement required (see Section 3.17)
 
 ### 9.7 Monitoring & Alerting
 

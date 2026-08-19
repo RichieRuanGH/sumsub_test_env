@@ -952,13 +952,36 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         .filter(Boolean);
       const uniqueSecrets = [...new Set(candidateSecrets)];
 
-      if (uniqueSecrets.length && sig) {
+      // 只要配置了任意一个 webhookSecret，就必须带签名头且验签通过。
+      // 2026-08-19 安全修复：此前的判断是 `if (uniqueSecrets.length && sig)`，缺少
+      // x-payload-digest 头时整段校验被跳过、请求照常进入下面的业务处理——本路径又在
+      // auth-middleware.js 的 EXEMPT_PATHS 里免登录，等于任何人都能伪造
+      // applicantKytTxnApproved 触发 freeze-coordinator-service.js 的自动解冻。
+      // 现在缺签名头与验签失败同等对待，均返回 403（见 webhooks/sumsub-signature.js 头部注释）。
+      // Whenever any webhookSecret is configured, the request must carry a signature header AND pass
+      // verification. Security fix 2026-08-19: the condition used to be
+      // `if (uniqueSecrets.length && sig)`, so a missing x-payload-digest header skipped the whole
+      // check and the request proceeded into the business logic below — and since this path is
+      // login-exempt via EXEMPT_PATHS in auth-middleware.js, that let anyone forge an
+      // applicantKytTxnApproved and trigger the automatic unfreeze in freeze-coordinator-service.js.
+      // A missing signature header is now treated the same as a failed verification — both 403
+      // (see the header comment in webhooks/sumsub-signature.js).
+      if (uniqueSecrets.length) {
+        if (!sig) {
+          console.warn('[TR Webhook] 缺少 x-payload-digest 签名头，拒绝处理');
+          return res.status(403).json({ error: 'Missing signature' });
+        }
         const verified = uniqueSecrets.some(secret => verifySumsubSignature(rawBody, sig, secret));
         if (!verified) {
           console.warn('[TR Webhook] 签名验证失败');
           return res.status(403).json({ error: 'Invalid signature' });
         }
         console.log('[TR Webhook] 签名验证通过（全局兜底）✅');
+      } else {
+        // 沙盒/本地开发场景：两个全局 secret 都没配置，无从校验，保持原有放行行为但打醒目告警
+        // Sandbox/local-dev case: neither global secret is configured, so there is nothing to verify
+        // against — preserves the previous pass-through behavior but logs a prominent warning
+        console.warn('[TR Webhook] ⚠️ 未配置任何 webhookSecret，跳过签名校验（仅限本地开发；生产环境必须配置）');
       }
     }
 

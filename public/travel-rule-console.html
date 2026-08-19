@@ -1046,58 +1046,6 @@ nav.sidebar button.on{background:rgba(109,123,255,.16);color:#8b96ff}
     </div>
   </div>
 
-  <!-- 模拟出金 -->
-  <div class="card">
-    <div class="ctitle">🔼 模拟出金交易（Outbound）</div>
-    <div class="info">
-      <strong>分支判断逻辑：</strong>若发送方钱包在 Sumsub 已有 TR 记录（分支1）→ 直接提交；否则（分支2）→ 创建 applicant、生成 WebSDK、<strong>自动发送邮件</strong>。
-    </div>
-    <div class="row">
-      <div class="col" style="flex:2"><label>发送方钱包（留空 → 随机新钱包，触发分支2）</label><input id="fb-from" placeholder="0x...（已有 KYT 记录的钱包触发分支1）"/></div>
-      <div class="col" style="flex:2"><label>接收方钱包</label><input id="fb-to" placeholder="0xCounterparty...（留空随机）"/></div>
-    </div>
-    <div class="row">
-      <div class="col"><label>金额</label><input id="fb-amt" value="1.0"/></div>
-      <div class="col"><label>币种</label><input id="fb-asset" value="ETH"/></div>
-    </div>
-    <div class="row">
-      <div class="col" style="flex:2"><label>邮箱（接收 SDK 链接邮件）</label><input id="fb-email" type="email" placeholder="customer@example.com"/></div>
-      <div class="col"><label>姓名</label><input id="fb-name" placeholder="张三"/></div>
-    </div>
-    <div class="row">
-      <button class="btn p" onclick="sendMockTxn('out')">🚀 发送模拟出金事件</button>
-    </div>
-    <div class="res" id="fb-res-out"></div>
-  </div>
-
-  <!-- 模拟入金 -->
-  <div class="card">
-    <div class="ctitle">🔽 模拟入金交易（Inbound）</div>
-    <div class="info">
-      <strong>入金处理逻辑（After Deposit）：</strong>
-      检测到我方钱包为接收方时，系统将执行三步操作：
-      ① 查重——按 txnId + 收款钱包查询 Sumsub 是否已有入金 TR 记录；
-      ② 提交——若无记录，调用 <code>POST /resources/kyt/txns</code> 创建 <code>type=travelRule</code>、<code>direction=in</code> 的事后核查交换，由 Sumsub 自动联系发送方 VASP 补交数据；
-      ③ 通知——向指定邮箱发送入金通知邮件。
-    </div>
-    <div class="row">
-      <div class="col" style="flex:2"><label>外部发送方钱包</label><input id="fbi-from" placeholder="0xExternalSender...（留空随机）"/></div>
-      <div class="col" style="flex:2"><label>我方接收钱包（Vault）</label><input id="fbi-to" placeholder="0xOurVaultAddress（留空使用默认）"/></div>
-    </div>
-    <div class="row">
-      <div class="col"><label>金额</label><input id="fbi-amt" value="5.0"/></div>
-      <div class="col"><label>币种</label><input id="fbi-asset" value="ETH"/></div>
-    </div>
-    <div class="row">
-      <div class="col" style="flex:2"><label>通知邮箱（接收入金通知邮件）</label><input id="fbi-email" type="email" placeholder="customer@example.com"/></div>
-      <div class="col"><label>姓名</label><input id="fbi-name" placeholder="张三"/></div>
-    </div>
-    <div class="row">
-      <button class="btn s" onclick="sendMockTxn('in')">🚀 发送模拟入金事件</button>
-    </div>
-    <div class="res" id="fb-res-in"></div>
-  </div>
-
 </div>
 
 <!-- ══ 公司出金自动化（场景1：本公司客户 → 外公司客户） ══════ -->

@@ -142,33 +142,72 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
     const envName   = boundCred ? boundCred.env : config.sumsub.defaultEnv;
 
-    // 签名校验：production 环境强制要求有效签名，缺失/无效一律拒绝处理，不允许"测试模式"放行——
+    // ── 签名校验策略（2026-08-19 安全修复，见 docs/COMPLIANCE_REVIEW.md C-02）──────────────
     // 这是唯一对外暴露、无需登录即可访问的接口，一旦被伪造 payload 命中就会触发真实的自动化
     // TR 提交/发邮件/冻结解冻联动（分支1/场景1本身就是全自动、跳过人工 WebSDK 确认）。
-    // sandbox（或未绑定、回退默认）环境保留原有的宽松行为：有签名就验，没签名当测试模式放行，
-    // 方便本地/沙盒联调无需为每次测试都配置真实签名。
-    // Signature verification: production requires a valid signature — missing/invalid is always
-    // rejected outright, no "test mode" pass-through. This is the only endpoint exposed publicly
-    // without auth; a forged payload hitting it would trigger real automated TR submission/emails/
-    // freeze-unfreeze (Branch 1/Scenario 1 is fully automated, skipping human WebSDK confirmation).
-    // sandbox (or unbound/falling back to the default) keeps the previous lenient behavior: verify
-    // when a signature is present, treat a missing one as "test mode" and proceed — so local/sandbox
-    // integration testing doesn't need a real signature for every test call.
+    //
+    // 判据从「是 production 才严格」反转为「**只有能明确解析出一条 active 的 sandbox 凭证**
+    // 才宽松」，其余情况一律强制验签。
+    //
+    // 修复前的问题：宽松/严格取决于 envName，而 envName = boundCred ? boundCred.env :
+    // config.sumsub.defaultEnv，且 defaultEnv 默认就是 'sandbox'。resolveForWorkspace() 在
+    // 以下任一情况返回 null，都会回退成 'sandbox' 而走宽松分支：
+    //   1. payload 未携带 workspaceId —— 该字段完全由请求方提供，攻击者只要不带它，
+    //      就必然落到 defaultEnv='sandbox'，**从而完全跳过签名校验**（这是主要绕过路径）
+    //   2. 该 workspace 未绑定 Sumsub 凭证
+    //   3. 绑定的凭证被停用（查询带 c.is_active = true 过滤）—— 实测中 CloudTech-Staging
+    //      绑的是 production 凭证但该凭证 is_active=false，因而被当作 sandbox 宽松处理
+    //   4. 数据库未配置/不可用
+    // 即：一个安全控制的强度，取决于一张业务配置表是否被正确填写。反转后，"解析不出来"
+    // 一律视为"无法确认安全"→ 从严，而不是"当作 sandbox"→ 放行。
+    //
+    // Signature verification policy (security fix 2026-08-19, see docs/COMPLIANCE_REVIEW.md C-02).
+    // This is the only publicly exposed, auth-free endpoint; a forged payload reaching it triggers
+    // real automated TR submission/emails/freeze-unfreeze (Branch 1/Scenario 1 is fully automated,
+    // skipping human WebSDK confirmation).
+    //
+    // The test is inverted from "strict only when production" to "lenient **only** when an active
+    // sandbox credential positively resolves"; everything else requires a valid signature.
+    //
+    // The bug being fixed: leniency hinged on envName, where envName = boundCred ? boundCred.env :
+    // config.sumsub.defaultEnv — and defaultEnv is 'sandbox' by default. resolveForWorkspace()
+    // returns null in any of these cases, each falling back to 'sandbox' and thus the lenient branch:
+    //   1. the payload carries no workspaceId — a caller-controlled field, so simply omitting it
+    //      always landed on defaultEnv='sandbox' and **skipped signature verification entirely**
+    //      (the primary bypass)
+    //   2. the workspace has no bound Sumsub credential
+    //   3. the bound credential is deactivated (the query filters on c.is_active = true) — observed
+    //      in practice: CloudTech-Staging is bound to a production credential whose is_active is
+    //      false, so it was being handled leniently as sandbox
+    //   4. the database is unconfigured/unavailable
+    // In short: the strength of a security control depended on a business configuration table being
+    // filled in correctly. After the inversion, "cannot resolve" means "cannot confirm it is safe"
+    // → strict, rather than "assume sandbox" → pass.
+    const isKnownSandbox = !!boundCred && boundCred.env === 'sandbox';
     const signatureValid = signature ? verifyFireblocksSignature(rawStr, signature) : false;
-    if (envName === 'production') {
+
+    // 观测日志：把每次校验的输入与判定结果完整记一行，供上生产前确认真实 webhook 是否携带签名
+    // （容器日志会滚动，此前查不到历史；这行是后续排查"严格模式会不会挡住真实流量"的唯一依据）。
+    // Observability: logs the full input and outcome of every check, so that before going to
+    // production it can be confirmed whether real webhooks actually carry a signature (container
+    // logs roll over and no history was available; this line is the sole basis for later judging
+    // whether strict mode would block genuine traffic).
+    console.log(`[FB] 签名校验 | workspaceId=${workspaceId || '(none)'} | boundCred=${boundCred ? `${boundCred.clientId}/${boundCred.env}` : '(unresolved)'} | mode=${isKnownSandbox ? 'lenient(sandbox)' : 'strict'} | signature=${signature ? (signatureValid ? 'valid' : 'invalid') : 'absent'}`);
+
+    if (!isKnownSandbox) {
       if (!signatureValid) {
-        console.error(`[FB] 🚨 production 环境 webhook 签名缺失或无效，拒绝处理 (workspaceId=${workspaceId || '-'}, clientId=${boundCred?.clientId || '-'})`);
+        console.error(`[FB] 🚨 签名缺失或无效，拒绝处理 (workspaceId=${workspaceId || '-'}, clientId=${boundCred?.clientId || '-'}, env=${envName})`);
         return;
       }
-      console.log('[FB] 签名验证通过 ✅ (production)');
+      console.log('[FB] 签名验证通过 ✅ (strict)');
     } else if (signature) {
       if (!signatureValid) {
         console.warn('[FB] 签名无效，忽略本次请求');
         return;
       }
-      console.log('[FB] 签名验证通过 ✅');
+      console.log('[FB] 签名验证通过 ✅ (sandbox)');
     } else {
-      console.warn('[FB] 无签名头（测试模式，仅限非 production 环境）');
+      console.warn('[FB] 无签名头 —— sandbox 宽松模式放行（仅当已绑定 active sandbox 凭证时可达）');
     }
 
     console.log(`[FB] 收到事件: ${eventType} | resourceId=${resourceId || '-'} | id=${data?.id || '-'} | workspaceId=${workspaceId || '-'}`);
@@ -181,8 +220,9 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     // 直接跳过。eventKey 按事件语义（不是原始 payload 字符串）+ 资源 ID 拼接，新旧两种 payload
     // 格式（transaction.created / TRANSACTION_CREATED）会折叠成同一个 key，不会被误判成两个不同
     // 事件。放在签名校验通过之后才做，避免未认证请求恶意抢占一个真实 eventKey、导致后续真正的
-    // 重发被误判为重复而被吞掉。只对真实 webhook 生效，不影响 /test/outbound、/test/inbound
-    // 两个手动模拟测试端点——那两个端点本来就是设计给运营重复点击测试用的。
+    // 重发被误判为重复而被吞掉。
+    // （2026-08-19：此处原先说明"不影响 /test/outbound、/test/inbound 两个手动模拟端点"，
+    //   那两个端点已随本次安全整改删除，见文件末尾的说明。）
     // Webhook dedup claim: Fireblocks may redeliver the same historical event on timeout or a manual
     // operator resend (sequential redelivery), and two copies of the same event may also arrive
     // nearly simultaneously (concurrent duplicate delivery) — the latter defeats a "check state then
@@ -194,8 +234,10 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     // TRANSACTION_CREATED) collapse into the same key instead of being misread as two different
     // events. Placed after signature verification passes, so an unauthenticated request can't
     // maliciously pre-claim a real eventKey and cause a later genuine redelivery to be mistaken for a
-    // duplicate and dropped. Only applies to the real webhook — never the /test/outbound,
-    // /test/inbound mock endpoints, which are deliberately meant to be re-clicked repeatedly for testing.
+    // duplicate and dropped.
+    // (2026-08-19: this note previously carved out the /test/outbound and /test/inbound mock
+    //  endpoints; both were removed as part of this security cleanup — see the note at the end of
+    //  this file.)
     let eventKey = null, eventCategory = null;
     if (isCreate)                { eventCategory = 'create';       eventKey = `create:${resourceId || data.id}`; }
     else if (isCompleted)        { eventCategory = 'completed';    eventKey = `completed:${resourceId || data.id}`; }
@@ -276,139 +318,23 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       if (eventKey) await webhookEventPersist.markDone(eventKey);
     } catch (dispatchErr) {
       // 标记为 error 而不是删除认领记录——此时已经给 Fireblocks 回过 200，它不会因为这里失败而
-      // 重发；保留这行记录供运营排查，需要重跑就用已有的 /test/outbound、/test/inbound 手动模拟，
-      // 与 tr-hash-sync-persistence-service.js 的 markFailed() 是同一套"失败不删、不自动重试"的约定。
+      // 重发；保留这行记录供运营排查，与 tr-hash-sync-persistence-service.js 的 markFailed() 是
+      // 同一套"失败不删、不自动重试"的约定。
+      // （2026-08-19：此处原先建议"需要重跑就用 /test/outbound、/test/inbound 手动模拟"，那两个
+      //   端点已删除，见文件末尾说明；现在需要重跑请让 Fireblocks 侧重发该 webhook，
+      //   或直接用 /api/tr/proxy 手工补提交。）
       // Marked as error rather than deleted — we've already returned 200 to Fireblocks by this point,
-      // so it won't redeliver because of a failure here; the row is kept for ops troubleshooting, and
-      // a manual rerun uses the existing /test/outbound, /test/inbound mocks — the same "keep failures
-      // around, don't auto-retry" convention as tr-hash-sync-persistence-service.js's markFailed().
+      // so it won't redeliver because of a failure here; the row is kept for ops troubleshooting —
+      // the same "keep failures around, don't auto-retry" convention as
+      // tr-hash-sync-persistence-service.js's markFailed().
+      // (2026-08-19: this previously pointed at the /test/outbound and /test/inbound mocks for a
+      //  manual rerun; both were removed — see the note at the end of this file. To rerun now, have
+      //  Fireblocks redeliver the webhook, or submit manually via /api/tr/proxy.)
       if (eventKey) await webhookEventPersist.markError(eventKey, dispatchErr.message);
       throw dispatchErr;
     }
   } catch (e) {
     console.error('[FB] Webhook 处理异常:', e.message, e.stack?.split('\n')[1] || '');
-  }
-});
-
-// ════════════════════════════════════════════════════════
-// 路由：模拟测试接口（开发调试用）
-// Routes: mock test endpoints (for dev/debug use)
-// ════════════════════════════════════════════════════════
-
-// ── 模拟出金 ────────────────────────────────────────────
-// Mock outbound
-router.post('/test/outbound', async (req, res) => {
-  try {
-    const mockData = {
-      id          : req.body.txnId       || `test_out_${Date.now()}`,
-      operation   : 'TRANSFER',
-      source      : {
-        type         : 'VAULT_ACCOUNT',
-        id           : req.body.userId || 'test_sender_001',
-        customerRefId: req.body.email  || null,
-        name         : req.body.name,
-      },
-      destination : { type: 'ONE_TIME_ADDRESS', id: 'test_receiver_001' },
-      sourceAddress     : req.body.fromWallet  || '0xSenderWallet',
-      destinationAddress: req.body.toWallet    || '0xReceiverWallet',
-      amount            : req.body.amount      || '10',
-      assetId           : req.body.asset       || 'ETH',
-      cryptoChain       : req.body.cryptoChain || req.body.asset || 'ETH',
-      customerRefId     : req.body.email       || null,
-    };
-
-    const params = new URLSearchParams({
-      userId    : mockData.source.id,
-      fromWallet: mockData.sourceAddress,
-      toWallet  : mockData.destinationAddress,
-      amount    : mockData.amount,
-      currency  : mockData.assetId,
-      txnId     : mockData.id,
-      direction : 'out',
-    });
-    if (req.body.email) params.set('email', req.body.email);
-    if (req.body.name)  params.set('name',  req.body.name);
-    const redirectUrl = `${config.app.baseUrl}/travel-rule.html?${params.toString()}`;
-
-    checkKnownWorkspace(req.body.workspaceId, { eventType: 'test.outbound', txnId: mockData.id, source: 'mock' });
-    // 2026-08-08 修复：此前直接用 req.body.env 调用 handleTransactionCreated，完全没有走真实
-    // webhook 处理器（isCreate 分支）已有的 workspaceId → 绑定凭证解析 + runWithClientId 包裹，
-    // 导致这个模拟面板测出来的行为和真实 webhook 不一致——workspace 绑定了凭证也不会用上，
-    // 静默落到静态 .env 默认凭证。现在复用同一套解析逻辑，让模拟结果真正代表真实 webhook 的行为。
-    // Fixed 2026-08-08: this previously called handleTransactionCreated with req.body.env directly,
-    // entirely bypassing the workspaceId -> bound-credential resolution + runWithClientId wrapping
-    // that the real webhook handler (the isCreate branch) already has — meaning this simulation
-    // panel's behavior diverged from the real webhook: a workspace-bound credential would silently
-    // never get used, falling through to the static .env default instead. Now reuses the same
-    // resolution logic so simulated results actually represent real webhook behavior.
-    const boundCred = await sumsubCredentialService.resolveForWorkspace(req.body.workspaceId);
-    const envName = boundCred ? boundCred.env : (req.body.env || config.sumsub.defaultEnv);
-    const runMock = async () => {
-      const result = await txnService.handleTransactionCreated(mockData, envName, null, req.body.workspaceId || null);
-      recordEvent(result, envName, 'mock');
-      res.json({ success: true, result: { ...result, txnInfo: undefined }, redirectUrl });
-    };
-    if (boundCred) {
-      await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
-      await requestContext.runWithClientId(boundCred.clientId, runMock);
-    } else {
-      await runMock();
-    }
-    return;
-  } catch (e) {
-    console.error('[FB Test Outbound]', e.message);
-    res.status(500).json({ success: false, error: e?.response?.data || e.message });
-  }
-});
-
-// ── 模拟入金 ────────────────────────────────────────────
-// Mock inbound
-router.post('/test/inbound', async (req, res) => {
-  try {
-    const mockData = {
-      id          : req.body.txnId     || `test_in_${Date.now()}`,
-      operation   : 'TRANSFER',
-      source      : {
-        type         : 'ONE_TIME_ADDRESS',
-        id           : 'external_sender',
-        customerRefId: req.body.email  || null,
-        name         : req.body.name,
-      },
-      destination : {
-        type: 'VAULT_ACCOUNT',
-        id  : req.body.userId || 'vault_001',
-      },
-      sourceAddress     : req.body.fromWallet || `0xExternalSender_${Date.now().toString().slice(-8)}`,
-      destinationAddress: req.body.toWallet   || '0xOurVaultAddress',
-      amount            : req.body.amount     || '5.0',
-      assetId           : req.body.asset      || 'ETH',
-      cryptoChain       : req.body.cryptoChain || req.body.asset || 'ETH',
-      customerRefId     : req.body.email      || null,
-    };
-
-    checkKnownWorkspace(req.body.workspaceId, { eventType: 'test.inbound', txnId: mockData.id, source: 'mock' });
-    // 2026-08-08 修复：与 /test/outbound 同一个问题，见该路由的注释——此前未走 workspaceId →
-    // 绑定凭证解析，模拟结果和真实 webhook 行为不一致。
-    // Fixed 2026-08-08: same issue as /test/outbound, see that route's comment — previously skipped
-    // the workspaceId -> bound-credential resolution, so the simulated result diverged from real
-    // webhook behavior.
-    const boundCred = await sumsubCredentialService.resolveForWorkspace(req.body.workspaceId);
-    const envName = boundCred ? boundCred.env : (req.body.env || config.sumsub.defaultEnv);
-    const runMock = async () => {
-      const result = await txnService.handleTransactionCreated(mockData, envName, null, req.body.workspaceId || null);
-      recordEvent(result, envName, 'mock');
-      res.json({ success: true, result: { ...result, txnInfo: undefined } });
-    };
-    if (boundCred) {
-      await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
-      await requestContext.runWithClientId(boundCred.clientId, runMock);
-    } else {
-      await runMock();
-    }
-    return;
-  } catch (e) {
-    console.error('[FB Test Inbound]', e.message);
-    res.status(500).json({ success: false, error: e?.response?.data || e.message });
   }
 });
 
@@ -963,5 +889,51 @@ router.post('/incoming-requests/:kytTxnId/ownership', async (req, res) => {
     res.status(500).json({ success: false, error: e?.response?.data || e.message });
   }
 });
+
+// ════════════════════════════════════════════════════════
+// 已移除：POST /test/outbound、POST /test/inbound（2026-08-19 安全整改）
+// Removed: POST /test/outbound, POST /test/inbound (security cleanup, 2026-08-19)
+// ════════════════════════════════════════════════════════
+// 这两个端点名为"模拟测试"，但调用的是与真实 webhook 完全相同的 handleTransactionCreated()，
+// 且 mockData 的每个字段都直接取自 req.body，因此产生的全部是真实副作用：
+//   • 用真实凭证在 Sumsub 创建 Travel Rule 记录（workspace 绑定 production 凭证时即写入生产账号）
+//   • 调用真实的 Fireblocks 冻结 API——且交易 ID 来自 req.body.txnId，
+//     意味着调用方可以指定任意一笔真实客户交易将其冻结
+//   • 向 req.body.email 指定的任意地址发送含 Sumsub WebSDK 链接的邮件
+// PRD 风险表长期把"生产环境禁止测试接口"列为缓解措施，但代码中从未实现该判断，仅靠登录墙保护。
+//
+// 移除时已确认无任何存活调用方：前端 travel-rule-console.html 上的两个按钮调用的
+// sendMockTxn() 在整个仓库中从未被定义（点击即 ReferenceError），已一并删除；
+// 唯一的真实调用方 scripts/test-mock-tr.js（npm run test:mock 系列）也已随本次整改删除。
+//
+// 如需在不依赖真实 Fireblocks 交易的情况下验证流程，请改用：
+//   • Fireblocks 侧重发 webhook（保留完整签名校验路径，最接近真实）
+//   • POST /api/tr/direct-submit（手动出金直接提交）
+//   • POST /api/tr/txns/inbound（手动入金检查 Step B）
+// 这三条路径都不会绕过签名校验，也不接受调用方指定任意 Fireblocks 交易 ID。
+//
+// These two endpoints were named "mock tests" but invoked the exact same
+// handleTransactionCreated() as the real webhook, with every mockData field taken straight from
+// req.body — so all of their side effects were real:
+//   • created Travel Rule records in Sumsub with real credentials (writing to the production
+//     account whenever the workspace was bound to a production credential)
+//   • called the real Fireblocks freeze API — with the transaction ID coming from req.body.txnId,
+//     meaning a caller could name any real customer transaction and freeze it
+//   • emailed a Sumsub WebSDK link to any address given in req.body.email
+// The PRD risk table long listed "disable test endpoints in production" as a mitigation, but that
+// check was never implemented in code; only the login wall stood in front of them.
+//
+// No live callers existed at removal time: the two buttons in travel-rule-console.html called
+// sendMockTxn(), which was never defined anywhere in the repository (clicking threw a
+// ReferenceError) and has been removed too; the one real caller, scripts/test-mock-tr.js
+// (the npm run test:mock family), was removed in the same change.
+//
+// To exercise the flow without a real Fireblocks transaction, use instead:
+//   • a webhook redelivery from the Fireblocks side (keeps the full signature-verification path —
+//     closest to production reality)
+//   • POST /api/tr/direct-submit (manual outbound direct submission)
+//   • POST /api/tr/txns/inbound (manual inbound check, Step B)
+// None of these bypass signature verification, and none accept a caller-supplied Fireblocks
+// transaction ID.
 
 module.exports = router;

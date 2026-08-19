@@ -1,10 +1,27 @@
 # Product Requirements Document (PRD)
 
 **Project**: Fireblocks × Sumsub Travel Rule Compliance Integration Platform
-**Document Version**: v2.3
+**Document Version**: v2.5
 **Date**: 2026-07-13
+**Last Updated**: 2026-08-19 (v2.5: added F-19–F-27, corrected the stale go-live checklist items and the Use Case B freeze ordering, expanded the data model to 28 tables)
 **Status**: Draft
 **Owner**: Richie Ruan
+
+> **v2.5 Revision Summary** (2026-08-19, fully re-verified against code baseline `f214a4b`)
+>
+> This revision follows a full code-vs-documentation consistency review (see
+> `docs/COMPLIANCE_REVIEW.md`). It corrects two descriptions that **directly misled compliance
+> assessment**:
+> 1. Section 9 previously listed freeze state / hash sync / counterparty capture as "pure in-memory
+>    `Map`s that MUST be moved to durable storage before go-live" — in reality all three were
+>    persisted long ago and are reloaded during startup. The old text would lead a reader to the
+>    incorrect conclusion that the system is not yet fit to launch.
+> 2. Section 2.2's Use Case B recorded the inbound steps as "submit TR → freeze". The 2026-08-18
+>    race-condition fix moved the freeze to **before** TR submission; the old ordering describes
+>    precisely the flow that was known to be defective.
+>
+> Also adds F-19–F-27 (8 previously undocumented capabilities), expands the data model from 8 to 28
+> tables, and the API reference from ~40 to ~90 endpoints.
 
 ---
 
@@ -101,26 +118,66 @@ Fireblocks receives an external inbound transaction
        ↓
 System identifies direction as inbound (external address → our Vault)
        ↓
-Step 1: Dedup check — if paymentTxnId is known, query Sumsub by it alone
-        (the reliable unique key); otherwise require both the sender and
+Step 0: Counterparty precheck match (see F-19) — look up
+        travel_rule_incoming_requests for an Incoming Transfer Request the
+        counterparty VASP initiated BEFORE the on-chain transfer
+        ├─ matched, ownership confirmed + approved → compliance check already
+        │    completed before funds arrived → release, no freeze, no submission
+        ├─ matched but unconfirmed/rejected/pending → the counterparty sent funds
+        │    despite a failed check → freeze immediately + compliance_flag, escalate
+        └─ no match → fall through to the After Deposit self-initiated flow below
+       ↓
+Step 0b: Company client / counterparty directory match (see F-16, F-18)
+  Recipient address matches a registered company client (KYB approved)
+    → reuse its already-reviewed identity instead of a new anonymous Applicant
+  Sender address matches the counterparty address book
+    → attach the registered counterparty identity + VASP internalId
+       ↓
+Step 1: Dedup check — if the on-chain hash (txHash) is known, query Sumsub by it
+        alone (the reliable unique key); otherwise require both the sender and
         beneficiary wallet plus the amount (±1 tolerance) to check for an
         existing inbound TR record
        ↓ not found
-Step 2a: Attempt direct API creation (POST /resources/kyt/txns,
-         type=travelRule, direction=in)
-       ↓ 404 (rule pack not enabled in Dashboard)
+Step 2: ⚠️ Freeze the Fireblocks transaction FIRST
+        (POST /v1/transactions/{txId}/freeze) — the freeze must happen before any
+        call that could trigger a Sumsub webhook, see "Freeze ordering" below
+       ↓
+Step 2a: Attempt direct API creation
+         (POST /resources/applicants/{applicantId}/kyt/txns/-/data,
+          type=travelRule, direction=in)
+       ↓ failure (missing on-chain hash / KYB not passed / other HTTP error)
 Step 2b: Fall back to WebSDK — check/create Applicant + generate
          inbound WebSDK Token
        ↓
-Step 3: Freeze the Fireblocks transaction
-        (POST /v1/transactions/{txId}/freeze)
+Step 3: Backfill the applicantId / kytTxnId — only known after submission —
+        onto the freeze record already registered in Step 2
        ↓
-Step 4: Send notification email (with confirmation link if WebSDK)
+Step 4: Send an email only when a real SDK link was produced (sdk_created).
+        A successful direct API submission (created) no longer sends a
+        content-free "received/processing" notice (changed 2026-08-10)
        ↓
 Sumsub completes the compliance review and pushes a webhook:
   applicantKytTxnApproved → automatically unfreeze the transaction
   applicantKytTxnRejected → keep frozen, flag for manual handling
+  applicantKytOnHold      → keep frozen; if it is an Unhosted Wallet case,
+                            send a separate verification link (see F-17)
 ```
+
+**⚠️ Freeze ordering (2026-08-18 race-condition fix, corrected in v2.5)**
+
+The freeze **must** complete before TR submission. Both the documentation and the implementation
+through v2.4 did the reverse — submit first, freeze after — which contained a race that was
+reproduced in practice: Sumsub can finish reviewing and push `applicantKytTxnApproved` back almost
+instantly after receiving a submission (easy to hit in sandbox, or with an auto-review rule
+configured). If that webhook beats our own freeze API call, `freeze-coordinator-service.js` finds
+nothing registered in `freeze-store` yet, logs "no matching freeze record, no action needed", and
+moves on. The freeze then actually takes effect moments later, with no subsequent event left to
+re-trigger the unfreeze check — **leaving the transaction frozen permanently**.
+
+The current implementation moves the freeze ahead of every call that could trigger a Sumsub webhook
+and uses the `fb:{fbTxnId}` prefix key as the most reliable matching path, closing the window at the
+root: no matter how fast Sumsub reviews, our own `freeze-store` registration is already in place.
+Implemented in `services/fireblocks-transaction-service.js`, Step 2.
 
 #### Use Case C: Applicant Check/Create (KYC/KYB)
 
@@ -144,7 +201,9 @@ This Applicant record is subsequently forced to be reused by the outbound Travel
 
 #### Use Case D: Manual Test Trigger
 
-- Developers can simulate Webhook events via `/api/fireblocks/test/outbound` and `/api/fireblocks/test/inbound` without relying on real Fireblocks transactions
+- ~~Developers can simulate Webhook events via `/api/fireblocks/test/outbound` and `/api/fireblocks/test/inbound`~~
+- **⚠️ Changed in v2.5: both mock endpoints were removed on 2026-08-19** (along with the `npm run test:mock` CLI). They invoked the exact same processing chain as the real webhook, with the transaction ID, recipient email and other fields supplied entirely by the caller — able to freeze any real transaction, email a WebSDK link to any address, and write compliance records into the production Sumsub account; meanwhile the "prohibit test endpoints in production" mitigation the risk table long promised was never implemented in code. See `COMPLIANCE_REVIEW.md` C-03
+- **Use instead**: a webhook redelivery from the Fireblocks side (keeps full signature verification — closest to production), `POST /api/tr/direct-submit` (manual outbound direct submission), `POST /api/tr/txns/inbound` (manual inbound check, Step B)
 
 ---
 
@@ -251,10 +310,10 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 |------|------|----------|
 | API Tester | `/api-tester.html` | Visual interface to call all backend APIs; view request/response |
 | Test Cases | `/test-cases.html` | Pre-built test scenarios; one-click execution with result validation |
-| Simulate Outbound | `POST /api/fireblocks/test/outbound` | Construct an outbound Webhook to trigger the full flow |
-| Simulate Inbound | `POST /api/fireblocks/test/inbound` | Construct an inbound Webhook to trigger the After Deposit flow |
+| ~~Simulate Outbound~~ | ~~`POST /api/fireblocks/test/outbound`~~ | **Removed 2026-08-19**, see the note below this table |
+| ~~Simulate Inbound~~ | ~~`POST /api/fireblocks/test/inbound`~~ | **Removed 2026-08-19**, see the note below this table |
 | Freeze record recovery | `POST /api/fireblocks/freeze/register` | Manually re-register a freeze entry after a service restart wipes in-memory state, so unfreeze can still be driven by later Sumsub webhooks |
-| CLI Test Script | `npm run test:mock` | One-command CLI test; supports Branch 1 / Branch 2 |
+| ~~CLI Test Script~~ | ~~`npm run test:mock`~~ | **Removed 2026-08-19** alongside the endpoints above (`scripts/test-mock-tr.js`) |
 
 ### 3.2 Supporting Features
 
@@ -279,9 +338,10 @@ As the beneficiary VASP, when an on-chain deposit arrives without an accompanyin
 Once an outbound transaction confirms on-chain, its blockchain transaction hash is synced back to the corresponding Sumsub Travel Rule record, closing the compliance loop of "submit TR → user confirms → on-chain execution → hash sync-back":
 
 - After a successful Branch 1 or Branch 2 submission, a pending sync entry is registered (Branch 1 already knows the Sumsub record ID at this point; Branch 2 needs to wait for the `applicantKytTxnCreated` webhook to fill it in)
-- Once Fireblocks pushes a `TRANSACTION_STATUS_UPDATED` (`status=COMPLETED`) event, the on-chain hash is extracted and `PATCH /resources/kyt/txns/{kytTxnId}/data` is called to sync it back
+- Once Fireblocks pushes a `TRANSACTION_STATUS_UPDATED` (`status=COMPLETED`) event, the on-chain hash is extracted and `PATCH /resources/kyt/txns/{kytTxnId}/data/info` (body `{ paymentTxnId: <txHash> }`) is called to sync it back
 - The sync only fires once both async conditions are met (Sumsub record ID known + on-chain hash known); this is a plain in-memory map, so a service restart requires manually patching the record via `POST /api/tr/proxy`
-- **Known limitation**: this PATCH endpoint currently returns 404 for existing records on the sandbox account — suspected to require a Sumsub-side feature toggle for the account, to be confirmed with the Sumsub customer success team before going live
+- **✅ Corrected in v2.5: the previously recorded "PATCH returns 404, suspected to need account-side enablement" was a misdiagnosis and no longer applies.** The old implementation called `PATCH /resources/kyt/txns/{id}/data` with body `{ txnHash }` — **both the path and the field name were wrong**: the official field is `info.paymentTxnId` (the same field used when creating the record) and the endpoint is `PATCH .../data/info`. Fixed 2026-08-08 (commit `26359ec`); no Sumsub-side enablement is or ever was required
+- **Failure handling**: on any sync failure the `travel_rule_hash_sync_pending` row is marked `status='failed'` with `last_error`, **kept rather than deleted, and never automatically retried**; the TR record itself is unaffected. **⚠️ Note: the completion notification email (F-25) sits inside the same try-block, after the sync, so a sync failure silently suppresses it too** — compliance operations receive no signal at all. Manual recovery via `PATCH /api/tr/txns/:txnId/hash`
 
 #### F-13: Automatic Outbound Counterparty Profile Capture (Supports F-03 Branch 1, New in v2.3)
 
@@ -344,6 +404,176 @@ Manually maintains frequently-used counterparties' identity info, wallet address
   - Direct-submit: two new dropdowns — "select sender from company clients" (reuses F-16's existing `/api/company-clients` endpoint, auto-fills all Applicant fields + the linked Vault wallet address) and "select beneficiary from directory" (auto-fills all Counterparty fields, including the VASP internalId) — both update the scenario type (`ds-scenario`) accordingly
   - Inbound check Step B: a new "select sender from directory" dropdown auto-fills `fromWallet`
 - Verified against a real sandbox account: a Direct-submit request assembled from directory/company-client selections is accepted by Sumsub and produces a real Travel Rule record
+
+#### F-19: Inbound Counterparty Precheck (Incoming Transfer Request, documented in v2.5)
+
+Implements Sumsub's official "Check Travel Rule Transactions Sent by Counterparty VASPs" flow. This
+and F-04's "After Deposit self-initiated submission" are **two parallel inbound paths**: F-04 is us
+proactively opening a check after funds have landed, whereas this one is the counterparty VASP
+proactively initiating a data exchange over the Sumsub network **before** the on-chain transfer — we
+confirm wallet ownership, then Sumsub performs the data cross-check and returns approved/rejected.
+
+- **Path discrimination**: when `applicantKytTxnCreated` arrives, first determine via
+  `freeze-store.js` whether this `kytTxnId` is a record we created ourselves (self-initiated inbound
+  freezes register the same entry under both the `trTxnId` and `app:{applicantId}` keys). A hit means
+  the event belongs to the existing F-04 flow and this module stays out of it; only a miss is treated
+  as a counterparty-initiated precheck.
+- **Ownership confirmation**: `POST /api/fireblocks/incoming-requests/:kytTxnId/ownership` lets
+  compliance staff confirm/deny that the recipient wallet is ours; the record's `needMasking` field
+  determines whether beneficiary data must be returned masked.
+- **Reconciliation against the real deposit**: when the real inbound webhook arrives, it is matched
+  against registered precheck records by sender wallet + recipient wallet:
+  - ownership confirmed + approved → **release, no freeze** (the compliance check completed before
+    the funds arrived)
+  - matched but unconfirmed / rejected / still pending → the counterparty sent funds despite a failed
+    check, exactly the "must not be credited" scenario the official docs warn about →
+    **freeze immediately + `compliance_flag`**, escalate for manual adjudication
+  - no match at all → fall back to the F-04 After Deposit self-initiated flow (behavior unchanged)
+- **Table**: `travel_rule_incoming_requests`; **panel**: `GET /api/fireblocks/incoming-requests`
+
+#### F-20: Skip TR for Internal Vault Transfers Under the Same Client (documented in v2.5)
+
+When both ends of a transfer are `VAULT_ACCOUNT`s within the same workspace and
+`findClientByVaultOrAddress()` resolves **both sides to the same registered company client**, the
+transfer is judged to be that client's own internal fund shuffling rather than a transfer between two
+distinct entities — outside Travel Rule's scope (submitting it would only produce a meaningless
+self-verification request, and could even be rejected by Sumsub for sender == beneficiary).
+
+- The entire TR submission (outbound Branch 1/2, inbound After Deposit) is skipped, and **inbound is
+  not frozen either**
+- A record is still written to `travel_rule_fireblocks_transactions` with
+  `action='internal_transfer_no_tr'`, preserving traceability
+- A distinct action value (not `'skipped'`) is used so `fireblocks-routes.js`'s `recordEvent()`
+  doesn't skip persistence outright on seeing `'skipped'`
+
+#### F-21: Sumsub Multi-Tenant Credential Management (documented in v2.5)
+
+Originally two static `.env` credential sets (sandbox/production); now any number of credentials can
+be registered per `(clientId, env)`, letting multiple Sumsub tenants share one deployment.
+
+- **Table**: `sumsub_credentials` — `secret_key_enc` / `webhook_secret_enc` are encrypted with
+  **AES-256-GCM** before storage (see `services/credential-crypto.js`); when
+  `CREDENTIAL_ENCRYPTION_KEY` is unset, encrypt/decrypt **throw outright — plaintext fallback storage
+  is not permitted**
+- **Endpoints**: `GET|POST /api/tr/credentials`, `PATCH|DELETE /api/tr/credentials/:id`,
+  `POST /api/tr/credentials/test-connectivity`
+- **Exact webhook matching**: the Sumsub webhook payload carries `clientId` + a `sandboxMode` boolean,
+  so exactly one credential is located by `(clientId, sandboxMode→env)` for verification. The earlier
+  approach — trying every credential's `webhookSecret` under that `clientId` to guess the environment
+  — has been retired (user-confirmed rule, 2026-08-08).
+- **Credential resolution priority**: manual/page-driven operations are always governed by the page's
+  top-bar credential selection (`topBarCredentialId`), see `services/sumsub-credential-resolver.js`
+- **Fail-fast convention**: deliberately **the opposite** of the fail-open convention used by other
+  `*-persistence-service.js` files — read methods return empty and write methods throw when the DB is
+  unavailable. Rationale: credentials are a required input for the main flow to resolve Sumsub
+  identity, so silently skipping would risk **using the wrong credential**, which is worse than
+  failing outright.
+
+#### F-22: Fireblocks Multi-Workspace Credentials in the Database (documented in v2.5)
+
+Migrated on 2026-08-14 from "`.key` files under `auth/` + `config/fireblocks-workspaces.json`" to
+database storage. The trigger was a remote EROFS error: the deploy script mounted `auth/` read-only
+and never mounted `config/` at all, so adding a Workspace either failed outright or silently
+succeeded only to be lost on the next redeploy.
+
+- **Tables**: `fireblocks_workspaces` (`secret_key_pem_enc`, also AES-256-GCM encrypted),
+  `fireblocks_workspace_sumsub_bindings` (Workspace ↔ Sumsub credential binding — determines which
+  Sumsub environment that Workspace's events belong to)
+- **Endpoints**: `GET|POST /api/fireblocks/workspaces`, `PATCH|DELETE /api/fireblocks/workspaces/:id`,
+  `POST /api/fireblocks/workspaces/:id/test-connectivity`,
+  `PUT /api/fireblocks/workspaces/:workspaceId/sumsub-binding`
+- **Synchronous cache**: credential resolution in `fireblocks-client.js` is a fully synchronous call
+  chain, so the cache is a synchronous `Map`, awaited via `reloadCache()` in `src/index.js` before the
+  server starts accepting requests
+- **Backward compatibility**: lookups check the database cache first and fall back to the legacy file
+  config on a miss; create/rename/delete operations only affect the database
+
+#### F-23: Login Gate & Operation Audit Log (documented in v2.5, see `docs/AUTH_AND_AUDIT_LOG.md`)
+
+- **Login wall**: enabled when `AUTH_ENABLED=true`, built on `express-session` +
+  `connect-pg-simple` (`session` table); passwords are stored as one-way **bcryptjs** hashes in
+  `app_users.password_hash`. The middleware is mounted before `express.static`, so static pages
+  (`travel-rule.html`, etc.) are covered too — not just `/api/*`.
+- **Login-exempt allowlist**: `/health`, `/login.html`, `/auth/*`, and the two external webhooks
+  (which authenticate by signature rather than session, and can't carry a browser session cookie
+  anyway)
+- **Idle logout**: `rolling: true` + `SESSION_IDLE_TIMEOUT_MINS` (default 5 minutes; 10 in the current
+  deployment)
+- **Audit log**: `app_audit_log` records every POST/PUT/PATCH/DELETE under `/api/*` (excluding the two
+  webhooks, which have their own event tables; excluding GET, to avoid the table being flooded by
+  high-frequency list-page reads). Request bodies are **recursively redacted** before storage (a
+  `SENSITIVE_KEYS` denylist). Written asynchronously on `res.on('finish')` so it never slows the
+  response.
+- **Endpoints**: `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `GET /api/audit-log`
+- **CLI**: `scripts/create-admin-user.js`, `scripts/change-password.js`
+
+#### F-24: Runtime Configuration for Mail Mode and Levels (documented in v2.5)
+
+Both previously required editing `.env` and restarting the process; now they are single-row database
+tables plus a page toggle, taking effect immediately.
+
+| Capability | Table | Endpoints | Notes |
+|------------|-------|-----------|-------|
+| Mail mode | `app_mail_settings` | `GET` / `PUT /api/mail-settings`, `PUT /api/mail-settings/real-transport` | `mode`: `mailtrap` (sandbox interception, never really delivered) or `real` (actual delivery); in `real` mode, further choose `smtp` or `graph` |
+| Level config | `app_level_settings` | `GET` / `PUT /api/level-settings` | `kycLevelIndividual` / `kycLevelCompany` / `trLevelNames` (comma-separated, first entry is the active default) / `completionNotifyEmail` |
+
+- **Graph delivery**: once a company M365 tenant disables SMTP AUTH, nodemailer's SMTP protocol simply
+  can't get through; the replacement is Microsoft Graph API's `sendMail` (HTTPS + OAuth2 client
+  credentials) — see `modules/src/notification/graph-mail-transport.js`
+- The same-named fields in `config.js` are retained **only as fallback defaults when the database is
+  unavailable**; business logic no longer reads them directly
+
+#### F-25: Outbound Travel Rule Completion Notification Email (documented in v2.5)
+
+Once the on-chain hash has been successfully synced/backfilled to Sumsub, a "Outbound Travel Rule
+completed" notification is sent, closing the final link in the compliance loop.
+
+- **Recipient**: `app_level_settings.completion_notify_email` — a fixed internal ops/compliance
+  mailbox, **not a customer address**. When unset, sending is skipped and that is not an error
+  condition.
+- **Triggers**: after an automated sync-back succeeds in `tr-hash-sync-service.js`, or after a manual
+  backfill via `PATCH /api/tr/txns/:txnId/hash` succeeds
+- **Filter**: only fires for `direction === 'out'`
+- **Implementation**: `services/tr-completion-notify-service.js` → `notification.service.js`'s
+  `sendTrCompletionEmail()`
+
+#### F-26: Fireblocks Asset-Added Monitoring & Address Intermediate Tables (documented in v2.5)
+
+Fireblocks auto-attaches an asset the first time a Vault account / whitelisted wallet receives a given
+currency, and emits an event. This system listens for both and maintains local address intermediate
+tables, so wallet-address resolution on webhook arrival hits the local database rather than a live API.
+
+- **Events monitored**: `vault_account.asset.added`, and `asset.added` for whitelisted wallets (the
+  payload carries no chain/network info, so `GET /v1/assets/{assetId}` is called separately to fill
+  it in)
+- **Tables**: `fireblocks_vault_addresses`, `fireblocks_whitelisted_addresses`
+- **Resolution order** (switched to **cache-first** on 2026-08-08): query the local intermediate table
+  first (a pure local read, immune to Fireblocks rate limiting/network jitter); only on a miss fall
+  back to the live API, dispatched by entity type (`VAULT_ACCOUNT` / `EXTERNAL_WALLET` /
+  `INTERNAL_WALLET` each use a different endpoint)
+- **Endpoints**: `POST /api/fireblocks/vault-addresses/sync`, `GET /api/fireblocks/vault-addresses`,
+  `POST /api/fireblocks/vault-addresses/:id/unbind`, `POST /api/fireblocks/whitelist-addresses/sync`,
+  `GET /api/fireblocks/whitelist-addresses`, `GET /api/fireblocks/vault-asset-events`,
+  `GET /api/fireblocks/whitelist-wallet-events`
+- **Auto-binding**: newly added asset addresses can be automatically linked to a registered company
+  client / counterparty directory entry
+
+#### F-27: Webhook Idempotent Claiming (documented in v2.5)
+
+Fireblocks may redeliver the same event on timeout or manual operator resend (sequential redelivery),
+and may also deliver two copies nearly simultaneously (concurrent duplicate delivery) — the latter
+defeats a naive "check state then process" approach, since both requests can read "not yet processed"
+before either writes back.
+
+- A single atomic `INSERT ... ON CONFLICT DO NOTHING` **claims** the event
+  (`fireblocks_webhook_events` table): whichever insert succeeds processes it, a failed insert
+  (meaning it was already claimed) skips outright — guarding against both cases at once
+- The `eventKey` is built from the event's semantic category: `create:{id}` / `completed:{id}` /
+  `vault_asset:{acct}:{asset}` / `wallet_asset:{wallet}:{asset}`
+- **Applies to the real webhook only** (the previously carved-out `/test/outbound` and
+  `/test/inbound` mock endpoints were removed on 2026-08-19, see F-09)
+- Failures are marked `error` rather than deleted (a 200 has already been returned to Fireblocks, so
+  it won't redeliver on failure), keeping the row for ops troubleshooting, with no automatic retry
 
 ---
 
@@ -421,9 +651,11 @@ Manually maintains frequently-used counterparties' identity info, wallet address
 | Runtime | Node.js 20 |
 | Web Framework | Express 4 |
 | HTTP Client | Axios |
-| Email | Nodemailer + Mailtrap (dev) / SMTP (production) |
-| Database | PostgreSQL 15 (three tables now wired up: KYC Applicants / outbound counterparty profiles / VASP cache — all optional, degrade gracefully when unconfigured; webhook event history is still in-memory only, not yet persisted) |
-| Cache | Redis 7 (reserved) |
+| Email | Nodemailer (Mailtrap sandbox / real SMTP) + Microsoft Graph API (when M365 disables SMTP AUTH), switchable at runtime |
+| Database | PostgreSQL 15, 28 tables / 32 migrations (see Section 6.1 and `docs/DATABASE_MIGRATIONS.md`). **A de facto required dependency as of v2.5** — login/audit, multi-tenant credentials, Workspace credentials, runtime configuration, and freeze-state persistence all depend on it |
+| Authentication | express-session + connect-pg-simple (`session` table); passwords hashed with bcryptjs |
+| Cryptography | AES-256-GCM (credential encryption at rest), HMAC-SHA256 (Sumsub verification), RSA-SHA512 (Fireblocks verification), RS256 JWT (Fireblocks API auth) |
+| Cache | Redis 7 (still reserved, not wired into business logic) |
 | Containerization | Docker + Docker Compose |
 | Public Tunneling | ngrok (development only) |
 | Frontend SDK | Sumsub Web SDK (CDN-loaded) |
@@ -500,6 +732,63 @@ All three new tables follow the same fail-open convention: when the database is 
 
 Same fail-open convention: reads on the main-flow side (`fireblocks-transaction-service.js` client matching) degrade silently to "no match" on failure, falling back to the existing Branch 1/2 flow; writes on the admin side (`company-client-routes.js`) return a normal 5xx on failure, surfaced by the frontend management panel.
 
+#### v2.5 addendum: complete table inventory
+
+As of baseline `f214a4b` the database has **28 tables / 32 migration files**
+(`docker/migrations/001~032`; see `docs/DATABASE_MIGRATIONS.md` for the migration mechanism). Tables
+already detailed above are not repeated here.
+
+**A. Persistent shadow tables for in-memory state** (landed progressively since v2.4;
+**these supersede Section 9's former "pure in-memory, must be persisted before go-live" text**)
+
+| Table | Key fields | Notes |
+|-------|-----------|-------|
+| `travel_rule_inbound_freezes` | `fb_txn_id`, `kyt_txn_id`, `applicant_id`, `direction`, `workspace_id`, `frozen`, `frozen_at`, `unfrozen_at`, `tr_on_hold_at`, `tr_rejected_at` | Persistent shadow of `freeze-store.js`'s in-memory map — the **active freeze work queue**. Reloaded into memory by `rehydrateFreezeStore()` at startup in `src/index.js`, so freeze mappings survive restarts. Writes are best-effort and not awaited (see `COMPLIANCE_REVIEW.md` D-03) |
+| `travel_rule_hash_sync_pending` | `fb_txn_id` (PK), `applicant_id`, `kyt_txn_id`, `txn_hash`, `env`, `status` | Pending queue for F-12 on-chain hash sync. **Shared by inbound and outbound as of v2.5** (keyed by `fb_txn_id`, direction-agnostic) |
+| `travel_rule_counterparty_capture_pending` | `fb_txn_id`, `applicant_id`, `sender_wallet`, `counterparty_wallet`, `currency_code`, `crypto_chain`, `env`, `kyt_txn_id` | Pending queue for F-13 counterparty profile capture |
+
+**B. Compliance trail and business history tables**
+
+| Table | Key fields | Notes |
+|-------|-----------|-------|
+| `travel_rule_fireblocks_transactions` | `fb_txn_id`, `tr_txn_id`, `direction`, `action`, `tr_status`, `frozen`, `user_email`, `workspace_id` | Full historical snapshot per Fireblocks transaction — the **audit table shared by every automation branch** |
+| `travel_rule_status_events` | `kyt_txn_id`, `txn_id`, `env`, `event_type` (`webhook`/`status_query`/`approve`/`reject`/`websdk_link`), `payload` | Per-transaction, retraceable **status change history**. Complements `tr-event-log.js` (last 50 webhooks in memory, not scoped per transaction, lost on restart) |
+| `travel_rule_incoming_requests` | `kyt_txn_id`, `need_masking`, `destination_wallet`, `origin_wallet`, `ownership_status`, `tr_status`, `matched_fb_txn_id`, `counterparty_info` | F-19 counterparty precheck records |
+| `travel_rule_direct_submissions` | request/response bodies, sender and beneficiary identity, `success` | Manual outbound direct-submit history, powering the frontend's "history" auto-fill dropdown |
+| `travel_rule_inbound_check_submissions` | same (symmetric inbound implementation) | Manual inbound check Step B submission history |
+| `fireblocks_webhook_events` | `event_key` (unique), `event_category`, `resource_id`, `status` | F-27 idempotent claim table |
+
+**C. Credential and configuration tables**
+
+| Table | Key fields | Notes |
+|-------|-----------|-------|
+| `sumsub_credentials` | `client_id`, `env`, `app_token`, **`secret_key_enc`**, **`webhook_secret_enc`**, `is_default`, `is_active` | F-21 multi-tenant credentials; key columns AES-256-GCM encrypted |
+| `fireblocks_workspaces` | `id`, `label`, `api_key`, **`secret_key_pem_enc`**, `api_url` | F-22 multi-workspace credentials; private key AES-256-GCM encrypted |
+| `fireblocks_workspace_sumsub_bindings` | Workspace ↔ Sumsub credential binding | Determines which Sumsub environment a Workspace's events belong to (**and therefore the webhook signature enforcement policy** — see `COMPLIANCE_REVIEW.md` C-02) |
+| `app_mail_settings` | single row: `mode`, `real_transport` | F-24 mail mode runtime toggle |
+| `app_level_settings` | single row: `kyc_level_individual`, `kyc_level_company`, `tr_level_names`, `completion_notify_email` | F-24 Level runtime configuration |
+
+**D. Authentication and audit tables**
+
+| Table | Key fields | Notes |
+|-------|-----------|-------|
+| `app_users` | `username`, **`password_hash`** (bcryptjs), `display_name`, `status`, `last_login_at` | F-23 admin accounts |
+| `session` | `sid`, `sess`, `expire` | `connect-pg-simple` session table |
+| `app_audit_log` | `user_id`, `username`, `method`, `path`, `status_code`, `duration_ms`, `request_body` (**redacted**), `ip` | F-23 operation audit |
+
+**E. Fireblocks address intermediate tables**
+
+| Table | Key fields | Notes |
+|-------|-----------|-------|
+| `fireblocks_vault_addresses` | `workspace_id`, `vault_account_id`, `asset_id`, `address`, `network`, `bound_user` | F-26 Vault address cache |
+| `fireblocks_whitelisted_addresses` | `workspace_id`, `wallet_type`, `wallet_id`, `asset_id`, `address`, `network` | F-26 whitelist address cache |
+
+> **Note**: the read path for `travel_rule_counterparty_profiles` (F-13) has been merged into
+> `travel_rule_counterparty_directory` — outbound Branch 1 now queries `findVerifiedProfile()`, which
+> **only trusts entries with `source='sumsub_verified'`**. Manually maintained directory entries do
+> **not** participate in Branch 1's automated compliance decision; this risk boundary is explicitly
+> documented in comments in `fireblocks-transaction-service.js`.
+
 ### 6.2 In-Memory Data Structures
 
 **fbWebhookStore** (most recent 20 Fireblocks events, `src/services/fb-event-log.js`)
@@ -534,7 +823,17 @@ Same fail-open convention: reads on the main-flow side (`fireblocks-transaction-
 }
 ```
 
-**freezeStore** (freeze state map, `src/services/freeze-store.js`, in-process `Map`, lost on restart)
+**freezeStore** (freeze state map, `src/services/freeze-store.js`, in-process `Map`)
+
+> **⚠️ v2.5 correction**: this was previously annotated "lost on restart", which is no longer
+> accurate. The map now has a persistent shadow table, `travel_rule_inbound_freezes`, reloaded during
+> startup by `rehydrateFreezeStore()` in `src/index.js`. The in-memory map remains the **authoritative
+> source driving unfreezing within a request** (shadow-table writes are best-effort and not awaited),
+> but the mapping itself now survives restarts.
+>
+> On reload, three keys are registered per record: `fb:{fbTxnId}` (**most reliable** — guarantees
+> every record under the same applicantId stays enumerable via `findPendingByApplicantId()` without
+> clobbering one another), `kytTxnId`, and `app:{applicantId}` (fallback).
 
 ```
 key: sumsub_trTxnId  or  'app:' + sumsub_applicantId   (both keys may point to the same entry object)
@@ -548,7 +847,14 @@ value: {
 }
 ```
 
-**trHashSyncStore / counterpartyCaptureStore** (new in v2.3, back F-12 on-chain hash sync and F-13 counterparty profile capture respectively; `src/services/tr-hash-sync-store.js` / `counterparty-profile-capture-store.js`, both in-process `Map`s lost on restart)
+**trHashSyncStore / counterpartyCaptureStore** (new in v2.3, back F-12 on-chain hash sync and F-13 counterparty profile capture respectively)
+
+> **⚠️ v2.5 correction**: both were previously in-process `Map`s lost on restart; they are now
+> **database-persisted** — via `tr-hash-sync-persistence-service.js` →
+> `travel_rule_hash_sync_pending` and `counterparty-profile-capture-persistence-service.js` →
+> `travel_rule_counterparty_capture_pending` respectively. The data structure below is retained as a
+> field reference. Additionally, F-12's hash sync queue is **shared by inbound and outbound** as of
+> v2.5 (the table is keyed by `fb_txn_id` and doesn't care about direction).
 
 ```
 key: Fireblocks transaction ID (fbTxnId)
@@ -576,8 +882,8 @@ Every table below includes a **File** column pointing to the route file that imp
 | Method | Path | Description | File |
 |--------|------|-------------|------|
 | POST | `/api/fireblocks/webhook` | Receive real Fireblocks Webhook | `routes/fireblocks-routes.js` |
-| POST | `/api/fireblocks/test/outbound` | Simulate outbound transaction test | `routes/fireblocks-routes.js` |
-| POST | `/api/fireblocks/test/inbound` | Simulate inbound transaction test (triggers the After Deposit flow) | `routes/fireblocks-routes.js` |
+| ~~POST~~ | ~~`/api/fireblocks/test/outbound`~~ | **Removed 2026-08-19** (security cleanup, see F-09) | — |
+| ~~POST~~ | ~~`/api/fireblocks/test/inbound`~~ | **Removed 2026-08-19** (security cleanup, see F-09) | — |
 | POST | `/api/fireblocks/resend-email` | Resend TR/KYC confirmation email | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/freeze/register` | Manually restore a freeze record (used after a service restart) | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/webhook/recent` | Retrieve recent Webhook events | `routes/fireblocks-routes.js` |
@@ -600,7 +906,7 @@ Every table below includes a **File** column pointing to the route file that imp
 | POST | `/api/tr/vasps/refresh` | **(New in v2.3)** Refresh the local VASP directory cache (backs F-15) | `routes/tr-routes.js` |
 | GET | `/api/tr/vasps` | **(New in v2.3)** Fuzzy name search against the cached VASP list | `routes/tr-routes.js` |
 | GET | `/api/tr/txns/query-inbound` | **(New in v2.4)** Flexible inbound Travel Rule transaction lookup (backs the "inbound check" panel's manual review, any combination of paymentTxnId/wallet/currency/chain/amount range/date range filters) | `routes/tr-routes.js` |
-| POST | `/api/tr/txns/inbound` | **(New in v2.4)** Manually creates an inbound Travel Rule transaction (the "After Deposit" direct API, `direction=in`, maps to `POST /resources/kyt/txns`) | `routes/tr-routes.js` |
+| POST | `/api/tr/txns/inbound` | **(New in v2.4)** Manually creates an inbound Travel Rule transaction (the "After Deposit" direct API, `direction=in`, maps to `POST /resources/applicants/{applicantId}/kyt/txns/-/data`) | `routes/tr-routes.js` |
 
 ### 7.3 Wallet Address Whitelist (New in v2.3, standalone `/api/wallet` prefix, backs F-14)
 
@@ -644,6 +950,75 @@ Every table below includes a **File** column pointing to the route file that imp
 | PATCH | `/api/counterparties/:id` | Edit | `routes/counterparty-directory-routes.js` |
 | DELETE | `/api/counterparties/:id` | Delete | `routes/counterparty-directory-routes.js` |
 
+### 7.7 Authentication & Audit (documented in v2.5, backs F-23)
+
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| POST | `/auth/login` | Log in (bcryptjs verification, establishes a session) | `routes/auth-routes.js` |
+| POST | `/auth/logout` | Log out | `routes/auth-routes.js` |
+| GET | `/auth/me` | Query current login state (returns `data:null` when logged out rather than redirecting) | `routes/auth-routes.js` |
+| GET | `/api/audit-log` | Query the operation audit log (supports `userId`/`path`/`limit` filters) | `routes/audit-log-routes.js` |
+
+### 7.8 Runtime Configuration (documented in v2.5, backs F-24)
+
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| GET | `/api/mail-settings` | Query the current mail mode and real delivery method | `routes/mail-settings-routes.js` |
+| PUT | `/api/mail-settings` | Switch between `mailtrap` / `real` | `routes/mail-settings-routes.js` |
+| PUT | `/api/mail-settings/real-transport` | Switch the real-mode delivery method (`smtp` / `graph`) | `routes/mail-settings-routes.js` |
+| GET | `/api/level-settings` | Query KYC/KYB/TR Levels and the completion notification mailbox | `routes/level-settings-routes.js` |
+| PUT | `/api/level-settings` | Update the above (effective immediately, no restart) | `routes/level-settings-routes.js` |
+
+### 7.9 Sumsub Multi-Tenant Credentials (documented in v2.5, backs F-21)
+
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| GET | `/api/tr/credentials` | Credential list (`appToken`/`secretKey` returned masked) | `routes/tr-routes.js` |
+| POST | `/api/tr/credentials` | Create a credential (key columns encrypted at rest) | `routes/tr-routes.js` |
+| PATCH | `/api/tr/credentials/:id` | Update (leaving `secretKey`/`webhookSecret` empty means "unchanged") | `routes/tr-routes.js` |
+| DELETE | `/api/tr/credentials/:id` | Delete | `routes/tr-routes.js` |
+| POST | `/api/tr/credentials/test-connectivity` | Connectivity test | `routes/tr-routes.js` |
+
+### 7.10 Fireblocks Workspaces / Address Tables / Precheck (documented in v2.5, backs F-19, F-22, F-26)
+
+| Method | Path | Description | File |
+|--------|------|-------------|------|
+| GET | `/api/fireblocks/workspaces` | Workspace list | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/workspaces` | Create a Workspace (private key encrypted at rest) | `routes/fireblocks-routes.js` |
+| PATCH \| DELETE | `/api/fireblocks/workspaces/:id` | Update / delete | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/workspaces/:id/test-connectivity` | Connectivity test | `routes/fireblocks-routes.js` |
+| PUT | `/api/fireblocks/workspaces/:workspaceId/sumsub-binding` | Bind the Sumsub credential this Workspace uses | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/workspaces/alerts` | Workspace alert list | `routes/fireblocks-routes.js` |
+| POST \| GET | `/api/fireblocks/vault-addresses/sync` \| `/vault-addresses` | Sync / query the Vault address table | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/vault-addresses/:id/unbind` | Unbind an address from a client | `routes/fireblocks-routes.js` |
+| POST \| GET | `/api/fireblocks/whitelist-addresses/sync` \| `/whitelist-addresses` | Sync / query the whitelist address table | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/vault-asset-events` | Vault `asset.added` event list | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/whitelist-wallet-events` | Whitelisted-wallet `asset.added` event list | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/incoming-requests` | F-19 counterparty precheck record list | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/incoming-requests/:kytTxnId/ownership` | Confirm / deny wallet ownership | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/transaction/:txId` | Query a single Fireblocks transaction | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/freeze` \| `/unfreeze` | Manual freeze / unfreeze | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/transactions` | Persisted transaction record list | `routes/fireblocks-routes.js` |
+
+### 7.11 v2.5 addendum: new `/api/tr` and `/api/company-clients` endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/api/tr/direct-submit` | Manual outbound direct submission (`/resources/applicants/-/kyt/txns/-/data`; no pre-created Applicant needed, `levelName` must be passed explicitly) |
+| GET | `/api/tr/direct-submit/history` | Manual outbound submission history (powers form auto-fill) |
+| GET | `/api/tr/txns/inbound/history` | Manual inbound check submission history |
+| POST | `/api/tr/txns/:txnId/approve` \| `/reject` | Manual approval (GREEN) / rejection (RED) |
+| POST | `/api/tr/txns/:txnId/websdk-link` | Generate a WebSDK verification link (F-17 Unhosted Wallet and similar cases) |
+| GET | `/api/tr/txns/:txnId/status-history` | Full status change history for the transaction (`travel_rule_status_events`) |
+| POST | `/api/tr/txns/:txnId/cancel` | Cancel the transaction |
+| PATCH | `/api/tr/txns/:txnId/hash` | Manually backfill the on-chain hash (success triggers the F-25 completion email) |
+| POST | `/api/company-clients/import` | **Import an existing KYB-approved Sumsub Applicant** as a company client (skips the "call Sumsub to create an applicant" step) |
+| GET | `/api/company-clients/lookup/:applicantId` | Pre-import preview/confirmation (read-only, writes nothing) |
+| POST | `/api/company-clients/ingest` | Bulk import |
+| POST | `/api/company-clients/websdk-link` | Generate a KYB WebSDK link |
+| POST | `/api/company-clients/:id/refresh-kyb` | Actively refresh that client's KYB review status |
+| POST | `/api/company-clients/:id/vaults/bind-from-cache` | Bulk-bind Vaults/addresses from the address intermediate table (F-26) |
+
 ---
 
 ## 8. Environment Configuration Requirements
@@ -659,33 +1034,69 @@ Every table below includes a **File** column pointing to the route file that imp
 
 ### 8.2 Applicant KYC/KYB Level Configuration (New)
 
+> **⚠️ Changed in v2.5**: these are now **runtime database configuration** (the `app_level_settings`
+> table, read/written from the Travel Rule page's "TR Environment Config → Level Config", effective
+> immediately with no restart). The variables below serve **only as fallback defaults when the
+> database is unavailable**; business logic no longer reads them directly. See F-24.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `KYC_LEVEL_INDIVIDUAL` | `Level 1: OTC_MS 10.07.26` | KYC Level used when creating an individual customer's Applicant |
-| `KYC_LEVEL_COMPANY` | `basic-kyb-level OTC` | KYB Level used when creating a company customer's Applicant |
+| `KYC_LEVEL_INDIVIDUAL` | `Level 1: OTC_MS 10.07.26` | KYC Level used when creating an individual customer's Applicant (fallback) |
+| `KYC_LEVEL_COMPANY` | `basic-kyb-level OTC` | KYB Level used when creating a company customer's Applicant (fallback) |
+| `TR_LEVEL_NAME(S)` | — | Travel Rule WebSDK Level candidate list (fallback) |
 
 ### 8.3 Email Notification
 
+> **⚠️ Changed in v2.5**: the mail mode (`mailtrap` / `real`) and the real-mode delivery method
+> (`smtp` / `graph`) are now a **runtime database toggle** (the `app_mail_settings` table, switched
+> via "📧 Mail Mode" at the top of the Travel Rule page). The variables below only supply
+> **credentials**; they no longer decide which set is active. See F-24.
+
+**Test mode (Mailtrap sandbox — every email is intercepted into a virtual inbox, never really delivered)**
+
 | Variable | Description |
 |----------|-------------|
-| `MAILTRAP_HOST` | SMTP server address |
-| `MAILTRAP_PORT` | SMTP port |
-| `MAILTRAP_USER` | SMTP username |
-| `MAILTRAP_PASS` | SMTP password |
+| `MAILTRAP_HOST` / `MAILTRAP_PORT` / `MAILTRAP_USER` / `MAILTRAP_PASS` | Mailtrap sandbox SMTP credentials |
+| `EMAIL_FROM_NAME` / `EMAIL_FROM_ADDRESS` | Sender display name / address |
 | `DEFAULT_NOTIFY_EMAIL` | Default notification recipient |
+
+**Real mode · SMTP delivery**
+
+| Variable | Description |
+|----------|-------------|
+| `REAL_SMTP_HOST` / `REAL_SMTP_PORT` / `REAL_SMTP_USER` / `REAL_SMTP_PASS` / `REAL_SMTP_SECURE` | Real SMTP credentials (actually delivers to the recipient's mailbox) |
+| `REAL_EMAIL_FROM_NAME` / `REAL_EMAIL_FROM_ADDRESS` | Real-mode sender |
+| `REAL_MAIL_TRANSPORT` | Fallback delivery method when the database is unavailable (`smtp` / `graph`) |
+
+**Real mode · Microsoft Graph delivery** (for when a company M365 tenant disables SMTP AUTH)
+
+| Variable | Description |
+|----------|-------------|
+| `GRAPH_TENANT_ID` / `GRAPH_CLIENT_ID` / `GRAPH_CLIENT_SECRET` | Azure AD App Registration (requires the Graph `Mail.Send` application permission + admin consent) |
+| `GRAPH_SENDER_MAILBOX` | Sending mailbox (Graph's sender identity is fixed to this mailbox, unlike SMTP's freely-settable `from`); defaults to reusing `REAL_EMAIL_FROM_ADDRESS` |
 
 ### 8.4 Fireblocks
 
 | Variable | Description |
 |----------|-------------|
 | `FIREBLOCKS_API_KEY` | Fireblocks REST API Key (used for both wallet address lookup and freeze/unfreeze calls) |
-| `auth/fireblocks_secret.key` | Fireblocks RSA private key file (PEM format) |
+| `auth/fireblocks_secret.key` | Fireblocks RSA private key file (PEM format) — **legacy path**; as of v2.5, multi-workspace credentials are stored encrypted in the database instead, see F-22 |
 
-### 8.5 Database Configuration (No Longer Purely Reserved as of v2.3 — Recommended)
+### 8.5 Database Configuration
 
 | Variable | Description |
 |----------|-------------|
-| `DATABASE_URL` | PostgreSQL connection string; when unset, KYC persistence (F-11), automatic counterparty profile capture (F-13, which in turn determines whether F-03 Branch 1 can ever fire), and the VASP directory cache (F-15) all degrade automatically to unavailable — no other core compliance flow is affected |
+| `DATABASE_URL` | PostgreSQL connection string. **Upgraded from "recommended" to de facto required as of v2.5**: login/audit (F-23), multi-tenant credentials (F-21), Workspace credentials (F-22), runtime configuration (F-24), and freeze-state persistence all depend on the database. Most side-path services still degrade fail-open, but **credential services do the opposite — write methods throw outright** (silently skipping would risk using the wrong credential, which is more dangerous than failing) |
+
+### 8.5b Authentication & Credential Encryption (New in v2.5, backs F-21–F-23)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AUTH_ENABLED` | `false` | **⚠️ Off by default; production MUST set it to `true`**, otherwise the entire site is open (including credential management and unfreeze endpoints). See the Section 9 checklist |
+| `SESSION_SECRET` | — | express-session signing secret; must be configured and kept secret |
+| `SESSION_IDLE_TIMEOUT_MINS` | `5` | Idle auto-logout in minutes (`rolling: true`, refreshed on every request) |
+| `BEHIND_REVERSE_PROXY` | `false` | Whether the app sits behind a reverse proxy; also drives `trust proxy` and the session cookie's `secure` attribute |
+| `CREDENTIAL_ENCRYPTION_KEY` | — | **32-byte hex (64 chars)**, used for AES-256-GCM encryption of the key columns in `sumsub_credentials` and `fireblocks_workspaces`. **Losing it makes every stored credential undecryptable — back it up carefully.** Encrypt/decrypt throw when unset (no plaintext fallback), which is intended |
 
 ### 8.6 Production-Only
 
@@ -704,10 +1115,15 @@ Every table below includes a **File** column pointing to the route file that imp
 | Replace Webhook Public Key | Production Fireblocks uses a different public key. It **must** be configured via the `FIREBLOCKS_PUBLIC_KEY` environment variable to override the sandbox default in `config.js` |
 | Replace SMTP Service | Replace Mailtrap with a production SMTP provider (e.g. SendGrid, AWS SES) |
 | Remove ngrok | Use a real domain in production; remove the ngrok container from docker-compose |
-| Database persistence | The KYC Applicant (F-11), counterparty profile (F-13), and VASP cache (F-15) tables are built and wired into the business flow; webhook event history (`fb-event-log.js`/`tr-event-log.js`) is still an in-memory cache and needs separate persistence if required |
-| **Freeze-state persistence** | `services/freeze-store.js` is currently a pure in-memory `Map` and is wiped on every service restart; before going to production this **must** be migrated to durable storage (SQLite/PostgreSQL/Redis), otherwise already-frozen transactions cannot be auto-unfrozen by a later Sumsub webhook after a restart and require manual intervention |
-| **Persist the on-chain hash sync / counterparty capture in-memory maps** | `tr-hash-sync-store.js` and `counterparty-profile-capture-store.js` (F-12/F-13) are likewise pure in-memory `Map`s and lose any pending entries on restart; as with freeze state, evaluate whether production needs durable storage for these |
-| **Confirm the on-chain hash sync endpoint works on the production account** | `PATCH /resources/kyt/txns/{kytTxnId}/data` (F-12) still returns 404 for existing records on the current sandbox account, suspected to need a Sumsub-side feature toggle for the account — confirm with the Sumsub customer success team before going live |
+| Database persistence | All core business tables are built and wired in (28 total, see Section 6.1). Only webhook event history (`fb-event-log.js`/`tr-event-log.js`) remains an in-memory cache — but per-transaction retraceable status history is already covered by the `travel_rule_status_events` table, so the in-memory cache now only serves the frontend's live panel |
+| ~~**Freeze-state persistence**~~ | ✅ **Completed in v2.5; this item is obsolete.** Freeze state is persisted to `travel_rule_inbound_freezes` and reloaded into `freeze-store.js`'s in-memory map by `rehydrateFreezeStore()` during startup in `src/index.js`, so the mapping survives restarts. **Residual concern**: shadow-table writes are best-effort and not awaited, so "DB write failure + process restart" together can still lose the record (funds stay frozen on the Fireblocks side, but this system loses track of them) — `POST /api/fireblocks/freeze/register` is the manual-recovery mitigation. See `COMPLIANCE_REVIEW.md` D-03 |
+| ~~**Persist the on-chain hash sync / counterparty capture in-memory maps**~~ | ✅ **Completed in v2.5; this item is obsolete.** Persisted to `travel_rule_hash_sync_pending` and `travel_rule_counterparty_capture_pending` respectively (F-12's hash sync queue is shared by inbound and outbound as of v2.5) |
+| **🔴 Sumsub webhook secret is mandatory** | `WEBHOOK_SECRET` / `WEBHOOK_SECRET_PRODUCTION` **must** be configured in production. A fail-open gap in signature verification was fixed on 2026-08-19 (a missing `x-payload-digest` header skipped verification entirely — see `COMPLIANCE_REVIEW.md` C-01). After the fix, if neither secret is configured the system still passes requests through with a prominent warning (preserving local-dev convenience), so this must be verified before go-live |
+| ~~**🟠 Disable test endpoints in production**~~ | ✅ **Addressed 2026-08-19; this item is obsolete**: both endpoints and the `npm run test:mock` CLI were removed outright, so no environment switch is needed. No live callers existed at removal time (the frontend buttons' `sendMockTxn` handler was never defined anywhere in the repository). Alternatives are listed under F-09 (`COMPLIANCE_REVIEW.md` C-03) |
+| **🟠 `AUTH_ENABLED` must be explicitly enabled** | Defaults to `false` (`config.js:206` tests `=== 'true'`); omitting it leaves the entire site open, including credential management and unfreeze endpoints. Verify `AUTH_ENABLED=true` is set in `.env` before go-live (`COMPLIANCE_REVIEW.md` C-04) |
+| **🟠 Credential encryption key** | `CREDENTIAL_ENCRYPTION_KEY` (32-byte hex) must be configured and **backed up carefully** — it encrypts the key columns of both `sumsub_credentials` and `fireblocks_workspaces`; losing it makes every stored credential undecryptable. Encrypt/decrypt throw when it is unset (no plaintext fallback), which is intended behavior |
+| **🟠 nodemailer high-severity advisory** | The current 6.10.1 has a HIGH-severity advisory (email may be delivered to an unintended domain). This system emails TR confirmation links containing customer information, so evaluate upgrading to 9.x before go-live (a major-version bump; requires regression across the Mailtrap / Mailgun SMTP / Graph delivery paths) |
+| ~~**Confirm the on-chain hash sync endpoint works on the production account**~~ | ✅ **Obsolete as of v2.5**: that 404 was a misdiagnosis caused by a wrong path and field name; corrected 2026-08-08 to `PATCH .../data/info` + `{ paymentTxnId }`. No Sumsub-side enablement required. See F-12 |
 | **Confirm wallet-whitelist prerequisites** | F-14's wallet address import/linking requires the account already be registered as a VASP with Sumsub, and Automated validation enabled under Dashboard → Travel Rule Settings — both are Sumsub-side dashboard configuration; confirm before going live |
 | Redis integration | Redis is included in docker-compose but unused; wire it in if session management or distributed caching is needed |
 | Travel Rule Level confirmation | Confirm the TR Level Name with Sumsub for the production environment; configure via `TR_LEVEL_NAME` |
@@ -721,16 +1137,23 @@ Every table below includes a **File** column pointing to the route file that imp
 
 | Risk | Impact | Mitigation |
 |------|--------|-----------|
-| Webhook signature bypass | Forged transaction events trigger compliance flow | RSA-SHA512 / HMAC-SHA256 enforced verification; disable test endpoints in production |
+| **Sumsub webhook signature fail-open** (🔴 fixed) | A request that simply **omitted** the `x-payload-digest` header skipped verification entirely; the endpoint is login-exempt, so `applicantKytTxnApproved` could be forged to trigger the **automatic unfreezing** of frozen inbound funds | ✅ Fixed 2026-08-19: with a secret configured, a missing signature header is now a 403; the HMAC comparison uses `crypto.timingSafeEqual()`. When neither secret is configured, requests still pass but with a prominent warning. See `COMPLIANCE_REVIEW.md` C-01 |
+| Webhook signature bypass (general) | Forged transaction events trigger compliance flow | Fireblocks side, RSA-SHA512: enforced in production, lenient in sandbox. Sumsub side, HMAC-SHA256: enforced (above). **⚠️ Note**: the "disable test endpoints in production" mitigation is **not yet implemented**, see C-03 |
+| **Fireblocks signature enforcement depends on business config** (🟠 fixed) | Enforcement hinged on the `envName` resolved from the `workspaceId → credential binding`; any resolution failure fell back to `defaultEnv=sandbox` and the lenient branch. Since **`workspaceId` is a caller-supplied payload field**, omitting it bypassed signature verification entirely, allowing a forged `transaction.created` to trigger real TR submission, freezes and emails. The same fallback also silently downgraded a real workspace bound to a deactivated production credential | ✅ Fixed 2026-08-19: the test is inverted to "**lenient only when an active sandbox credential positively resolves**"; everything else (no workspaceId / unbound / deactivated credential / database unavailable) requires a valid signature. Added signature-check observability logging. Confirmed zero impact on the active integration workspace. See `COMPLIANCE_REVIEW.md` C-02 |
+| **`AUTH_ENABLED` defaults to off** (🟠, risk accepted + detection added) | Omitting it leaves the whole site open, including credential management, Workspace private keys, manual unfreeze, and the audit log itself. **The degradation path is two stacked fail-opens**: `render-env-from-secrets.sh:98` renders `false` when the key is absent from Secrets, and `config.js:206` then treats anything not exactly `'true'` as `false` — neither errors out | ⚠️ 2026-08-19 decision: **do not invert the default** (inverting would break startup for any environment that doesn't declare the variable, and `app_users` has no default account, risking a silent lockout where the login wall is active but no account can log in). Added **detection** instead: a prominent startup warning when the login wall is off, and `authEnabled` exposed on `/health` for monitoring. **Residual risk**: a misconfiguration still leaves the site open — it is simply no longer silent. See the C-04 disposition record in `COMPLIANCE_REVIEW.md` |
+| **Audit log redaction gap** (🟠 fixed) | `SENSITIVE_KEYS` lacked `apptoken`, so the Sumsub App Token landed in `app_audit_log.request_body` in plaintext (while the same field was masked in API responses) | ✅ Fixed 2026-08-19: added `apptoken`/`apitoken`/`sessionsecret`/`credentialencryptionkey`. **Residual**: a denylist is easy to miss again — recommend an allowlist for credential endpoints. See D-01 |
+| **nodemailer high-severity advisory** (🟠) | The current 6.10.1 carries a HIGH advisory, "email may be delivered to an unintended domain"; this system emails TR confirmation links containing customer PII | Upgrade to 9.x (major version bump); requires regression across the Mailtrap / Mailgun SMTP / Graph delivery paths. See D-02 |
 | SDK Token leakage | Anyone with the token can access the user's TR/KYC confirmation page | Token has a TTL and auto-expires; link is delivered via single-recipient email |
-| **In-memory freeze state loss** | Service restart wipes `freezeStore`, so an already-frozen transaction can no longer be auto-unfrozen by a later Sumsub webhook | `POST /api/fireblocks/freeze/register` provides a manual-recovery stopgap; durable persistence is mandatory before production (see Section 9) |
+| **Freeze shadow-table write failure + restart** (🟡) | Shadow-table writes are best-effort and not awaited; combined, the two can make a freeze record vanish from the system's view — funds remain frozen on the Fireblocks side but this system no longer tracks them, so a later approval webhook finds no record and the transaction stays frozen indefinitely | `POST /api/fireblocks/freeze/register` provides a manual-recovery stopgap; recommend adding an explicit alerting channel for write failures plus an "in-memory map vs shadow table" consistency metric. See D-03 |
+| No brute-force protection on login (🟡) | `/auth/login` has no rate limiting, failure counting, or account lockout | Passwords are correctly stored as bcryptjs hashes, limiting exposure to online brute force; recommend `express-rate-limit` + lockout after consecutive failures. See C-05 |
 | In-memory event cache loss | Service restart causes Webhook history to be lost | Integrate PostgreSQL for persistence in production |
 | Email not configured | TR email cannot be sent for outbound/inbound transactions | System logs a warning and continues; set up monitoring alerts |
 | Fireblocks API rate limits | Wallet address lookup and freeze/unfreeze call frequency may be throttled | Cache address lookup results locally (current implementation re-queries each time; optimization possible) |
 | **Sumsub query-parameter signature mismatch** | Strings containing parentheses `()` (e.g. Level names) can be encoded differently than the server's normalization, causing `401 app-token-signature-mismatch` | `strictEncode()` in `services/sumsub-client.js` percent-encodes `( ) ! * '` explicitly, matching Sumsub's server-side normalization |
 | **Sandbox mock document overwrites real info** | A tester who clicks the "generate test document" shortcut during the WebSDK document-capture step ends up with a review result name that doesn't match the `info` submitted at Applicant creation | Upload a real/custom document image manually instead; or submit the document image directly via API to avoid triggering the Sandbox shortcut |
 | **Branch 1 fully-automated submission uses a stale/incorrect counterparty profile** | If the counterparty's real-world identity or wallet changes (e.g. reassigned to a different entity) but the cached `travel_rule_counterparty_profiles` row isn't updated, Branch 1 will submit counterparty information that no longer matches reality | Profiles are keyed uniquely on "sender Applicant + counterparty wallet address," so a wallet change is treated as a brand-new pairing and won't hit the stale row; if the counterparty's identity changes without the wallet changing, that row needs manual update/removal |
-| **On-chain hash sync endpoint returns 404** | `PATCH /resources/kyt/txns/{kytTxnId}/data` returns 404 for existing records on the sandbox account; if production has the same restriction, the hash simply never syncs back (the TR record itself, already submitted/approved, is unaffected) | The code path itself has been verified correct; confirm with the Sumsub customer success team whether the account needs a separate feature toggle (see Section 9) |
+| ~~**On-chain hash sync endpoint returns 404**~~ (resolved) | Long recorded as "needs Sumsub account-side enablement"; actually a permanent 404 caused by both a wrong path and a wrong field name (`.../data` + `{txnHash}`) | ✅ Corrected 2026-08-08 to `PATCH .../data/info` + `{ paymentTxnId }` (commit `26359ec`), matching the manual backfill endpoint `PATCH /api/tr/txns/:txnId/hash` that had always worked |
+| **A failed hash sync silently swallows the completion email** (🟡) | `notifyIfOutboundCompleted()` sits in the same try-block as, and after, `updateTravelRuleHash()` — so when the sync fails the F-25 completion email is skipped too. Compliance operations get no signal; only a `failed` row appears in `travel_rule_hash_sync_pending` | The failed row retains `last_error` for troubleshooting; recommend moving the notification out of that try-block, or adding an alert/retry channel for `status='failed'` rows |
 | **Counterparty profile capture depends on webhook arrival order** | Capture requires the `applicantKytTxnCreated` and `applicantKytTxnApproved` webhooks to arrive in order; if Sumsub never sends the former, or the order is unusual, this transaction's counterparty profile simply won't be captured (the current transaction's own TR submission is unaffected — only whether the *next* transfer can hit Branch 1) | Shares the same webhook-reception infrastructure (signature verification/retry semantics) as freeze/unfreeze coordination; a missed capture just falls back to Branch 2 next time, without interrupting the flow |
 
 ---

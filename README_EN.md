@@ -118,18 +118,25 @@ Paste the resulting URL back into `.env`'s `APP_BASE_URL`, and configure it as t
 ## Common Commands
 
 ```bash
-# CLI test script (goes through the HTTP API, simulates an outbound transaction)
-npm run test:mock
-npm run test:mock:email      # also sends an email
-npm run test:mock:branch1    # tests the fully-automated submission branch (requires a pre-existing counterparty profile)
-
-# Custom parameters
-node scripts/test-mock-tr.js --email=you@example.com --amount=5 --asset=BTC
-
 # Lint / unit tests
 npm run lint
 npm test
+
+# Database migrations
+npm run db:migrate
 ```
+
+> **`npm run test:mock` was removed on 2026-08-19**, along with the
+> `POST /api/fireblocks/test/outbound` and `/test/inbound` endpoints. Despite the "mock test" name,
+> they invoked the exact same processing chain as the real webhook, with the transaction ID,
+> recipient email and other fields supplied entirely by the caller — meaning they could freeze any
+> real transaction, email a WebSDK link to any address, and write compliance records into the
+> production Sumsub account. See `docs/COMPLIANCE_REVIEW.md` C-03.
+>
+> To exercise the flow without a real Fireblocks transaction, use instead:
+> - a webhook redelivery from the Fireblocks side (keeps full signature verification — closest to production)
+> - `POST /api/tr/direct-submit` (manual outbound direct submission)
+> - `POST /api/tr/txns/inbound` (manual inbound check, Step B)
 
 A few visual debugging pages are also served locally (static, no build step required):
 

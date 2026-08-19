@@ -20,9 +20,19 @@
  */
 const dbClient = require('./db-client');
 
+// 2026-08-19 补充 apptoken/apitoken/sessionsecret/credentialencryptionkey：
+// POST/PATCH /api/tr/credentials 的请求体字段名是 appToken（见 sumsub-credential-service.js），
+// 之前不在这张表里，导致 Sumsub App Token 明文落进 app_audit_log.request_body——而同一字段在
+// 接口返回值里是走 credential-crypto.js 的 mask() 掩码的，两边对"是否敏感"的判断本来就该一致。
+// Added apptoken/apitoken/sessionsecret/credentialencryptionkey on 2026-08-19: the request body
+// field for POST/PATCH /api/tr/credentials is appToken (see sumsub-credential-service.js), which
+// wasn't in this set, so the Sumsub App Token was landing in app_audit_log.request_body in
+// plaintext — even though the same field is mask()-ed via credential-crypto.js in API responses.
+// Both sides should agree on what counts as sensitive.
 const SENSITIVE_KEYS = new Set([
   'password', 'newpassword', 'pass', 'secretkey', 'secretkeypem', 'privatekey',
   'apikey', 'clientsecret', 'webhooksecret', 'token', 'accesstoken', 'secret',
+  'apptoken', 'apitoken', 'sessionsecret', 'credentialencryptionkey',
 ]);
 
 /** 递归脱敏：已知敏感字段（大小写不敏感）替换成 "***"，其余原样保留 */

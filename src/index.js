@@ -60,6 +60,41 @@ if (config.auth.enabled) {
     },
   }));
   app.use('/auth', authRoutes);
+} else {
+  // 登录墙关闭时打醒目告警——这是"检测"而非"防护"，不改变任何行为（默认值仍为关闭，
+  // 见 config.js 里 auth.enabled 的注释），只是不让它继续静默降级。
+  //
+  // 背景（2026-08-19 审查）：AUTH_ENABLED 的取值链路上有两处 fail-open 叠加——
+  //   1. scripts/render-env-from-secrets.sh:98 `AUTH_ENABLED="${AUTH_ENABLED:-false}"`
+  //      Secrets 的 APP_SETTINGS JSON 里缺这个键、键名拼错、或该机器上没有 jq
+  //      （json_get 的 2>/dev/null 会吞掉错误并返回空串）时，一律渲染成 false
+  //   2. config.js 的 `process.env.AUTH_ENABLED === 'true'`，非精确 'true' 一律为 false
+  // 两处都不报错，结果是"Secrets 少一个键 → 整站匿名开放，且服务照常启动、webhook 照常工作、
+  // 页面照常打开"，没有任何迹象。这段日志就是唯一的迹象。
+  //
+  // Prints a prominent warning when the login wall is off — this is *detection*, not protection:
+  // it changes no behavior (the default is still off, see the comment on auth.enabled in
+  // config.js), it only stops the degradation from being silent.
+  //
+  // Background (2026-08-19 review): the AUTH_ENABLED resolution chain has two stacked fail-opens —
+  //   1. scripts/render-env-from-secrets.sh:98 `AUTH_ENABLED="${AUTH_ENABLED:-false}"` renders
+  //      false whenever the APP_SETTINGS secret JSON is missing the key, has it misspelled, or jq
+  //      is absent on the machine (json_get's 2>/dev/null swallows the error and returns an empty
+  //      string)
+  //   2. config.js's `process.env.AUTH_ENABLED === 'true'` — anything not exactly 'true' is false
+  // Neither errors out, so "one missing key in Secrets" silently means "the whole site is
+  // anonymously accessible", while the service still starts, webhooks still work, and pages still
+  // load. This log is the only signal that it happened.
+  console.warn('🚨 ══════════════════════════════════════════════════════════');
+  console.warn('🚨  AUTH_ENABLED 未开启 —— 登录墙已关闭');
+  console.warn('🚨  所有 /api/* 与静态页面均可匿名访问，包括：');
+  console.warn('🚨    • POST /api/tr/credentials        (Sumsub 凭证增删改)');
+  console.warn('🚨    • POST /api/fireblocks/workspaces (Fireblocks 私钥增删改)');
+  console.warn('🚨    • POST /api/fireblocks/unfreeze   (解冻任意交易)');
+  console.warn('🚨    • GET  /api/audit-log             (审计日志本身)');
+  console.warn('🚨  若非本地开发，这是配置事故：请检查 Secrets 的');
+  console.warn('🚨  APP_SETTINGS.AUTH_ENABLED，以及部署机上 jq 是否可用');
+  console.warn('🚨 ══════════════════════════════════════════════════════════');
 }
 app.use(requireAuth);
 app.use(auditLog);
@@ -97,6 +132,16 @@ app.get('/health', (req, res) => {
       apiUrl          : config.sumsub.apiUrl,
       tokenConfigured : !!config.sumsub.appToken,
       secretConfigured: !!config.sumsub.secretKey,
+      // 供监控探测登录墙是否意外关闭（见上方 else 分支的告警说明）。/health 本身在
+      // auth-middleware.js 的 EXEMPT_PATHS 里免登录开放，但这个字段不构成额外信息泄露：
+      // 登录墙一旦关闭，攻击者直接请求任意 /api/* 端点就能立刻发现，无需靠这里探知；
+      // 而它带来的收益是监控可以主动告警，不必等人去翻启动日志。
+      // Lets monitoring detect an unintentionally disabled login wall (see the warning in the else
+      // branch above). /health is itself login-exempt via EXEMPT_PATHS in auth-middleware.js, but
+      // this field leaks nothing extra: once the login wall is off, an attacker learns the same
+      // thing by simply hitting any /api/* endpoint — while the upside is that monitoring can alert
+      // proactively instead of someone having to read startup logs.
+      authEnabled     : config.auth.enabled,
     },
   });
 });

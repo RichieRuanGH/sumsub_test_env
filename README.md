@@ -118,18 +118,23 @@ curl http://localhost:3000/api/ngrok-url
 ## 常用命令
 
 ```bash
-# CLI 测试脚本（走 HTTP API，模拟一笔出金交易）
-npm run test:mock
-npm run test:mock:email      # 同时发送邮件
-npm run test:mock:branch1    # 测试全自动提交分支（需要预先有对方身份档案）
-
-# 自定义参数
-node scripts/test-mock-tr.js --email=you@example.com --amount=5 --asset=BTC
-
 # Lint / 单元测试
 npm run lint
 npm test
+
+# 数据库迁移
+npm run db:migrate
 ```
+
+> **`npm run test:mock` 已于 2026-08-19 移除**（连同 `POST /api/fireblocks/test/outbound`、
+> `/test/inbound` 两个端点）。它们名为"模拟测试"，实际调用的是与真实 webhook 完全相同的处理链路，
+> 且交易 ID、收件邮箱等字段全部由调用方指定——可以冻结任意一笔真实交易、向任意地址发送含
+> WebSDK 链接的邮件、在生产 Sumsub 账号写入合规记录。详见 `docs/COMPLIANCE_REVIEW.md` C-03。
+>
+> 现在要在不依赖真实 Fireblocks 交易的情况下验证流程，请改用：
+> - 从 Fireblocks 侧重发 webhook（保留完整签名校验，最贴近真实）
+> - `POST /api/tr/direct-submit`（手动出金直接提交）
+> - `POST /api/tr/txns/inbound`（手动入金检查 Step B）
 
 本地还有几个可视化调试页面（Express 静态托管，无需构建）：
 

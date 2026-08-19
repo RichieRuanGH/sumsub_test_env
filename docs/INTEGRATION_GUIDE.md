@@ -319,12 +319,12 @@ trService.queryInboundTxns({ paymentTxnId, beneficiaryWallet, counterpartyWallet
   // （v2.4 新增）灵活查询，供「入金检查」面板人工核对：只按调用方实际提供的字段组合查询，
   // 不要求任何字段齐全，返回原始候选记录数组（而非单条 found 布尔值）——与 findInboundTxn
   // 是两个不同用途的函数：后者服务自动化查重（故意严格，避免误判漏冻结），前者服务人工判断
-trService.createInboundTravelRule(txnInfo, env)  // 直接 API 创建入金 TR（需 Dashboard 规则包）
+trService.createInboundTravelRule(applicant, txnInfo, env)  // 直接 API 创建入金 TR（POST /resources/applicants/{id}/kyt/txns/-/data，无需任何 Dashboard 开通）
 trService.initInboundWebSDK(txnInfo, env)        // WebSDK 降级方案（direction=in）
 
 // 链上哈希回传
 trService.updateTravelRuleHash(kytTxnId, txnHash, env)
-  // PATCH /resources/kyt/txns/{kytTxnId}/data，出金交易链上确认后由 tr-hash-sync-service.js 调用
+  // PATCH /resources/kyt/txns/{kytTxnId}/data/info，出金交易链上确认后由 tr-hash-sync-service.js 调用
 ```
 
 > **v2.3 变更说明**：原分支1（`findExistingCase` + `submitTravelRuleDirect`，按“钱包在 KYT 里是否已有记录”判断、提交扁平请求体）已完全删除并替换为上面的 `submitTravelRuleAutomated`——新逻辑改为按“是否已持久化受益人身份+VASP 档案”判断（见 3.16 节 `counterparty-profile-service.js`），提交端点、请求体结构也随之改为 Sumsub 官方文档描述的全自动方案（`applicant`/`counterparty` 嵌套对象 + `institutionInfo.internalId`）。分支2（WebSDK 收集）本身的逻辑未受影响。
@@ -571,7 +571,7 @@ fireblocks-transaction-service.js 分支2提交后
 
 **文件路径**：[src/services/tr-hash-sync-store.js](../src/services/tr-hash-sync-store.js)、[src/services/tr-hash-sync-service.js](../src/services/tr-hash-sync-service.js)
 
-出金交易在链上确认完成后，把区块链交易哈希通过 `PATCH /resources/kyt/txns/{kytTxnId}/data` 回传给 Sumsub 对应的 Travel Rule 记录，需要等待两个异步条件都满足：
+出金交易在链上确认完成后，把区块链交易哈希通过 `PATCH /resources/kyt/txns/{kytTxnId}/data/info`（请求体 `{ paymentTxnId }`）回传给 Sumsub 对应的 Travel Rule 记录，需要等待两个异步条件都满足：
 
 ```javascript
 const trHashSync = require('./services/tr-hash-sync-service');
@@ -582,7 +582,9 @@ trHashSync.handleTransactionCompleted(fbTxnId, txnHash)      // Fireblocks 交�
 ```
 两个字段都不为 `null` 时自动调用 `trService.updateTravelRuleHash()` 并清除该条目。**已知限制**：纯内存 `Map`，服务重启即丢失——如果交易在重启前后跨越了这段窗口，回传会漏掉，需要人工通过 `POST /api/tr/proxy` 手动 PATCH 补齐（用法同 5.4 节）。
 
-> **已知的 Sumsub 侧限制**：即使传入真实存在的 `kytTxnId`，`PATCH /resources/kyt/txns/{kytTxnId}/data` 目前在本沙盒账号上返回 `404`，怀疑是该端点需要 Sumsub 后台针对账号单独开启（类似入金直接 API 需要 Dashboard → Rules Library 启用规则包）。代码路径本身已核实正确（路径/方法/请求体均正确），如遇到同样情况，请联系 Sumsub 客户成功团队确认账号侧配置。
+> **✅ 2026-08-08 更正（此前记为"Sumsub 侧限制"，实为误诊）**：`PATCH /resources/kyt/txns/{kytTxnId}/data` 恒返回 `404` 的原因**不是**账号权限，而是**路径和字段名都不对**——官方字段是 `info.paymentTxnId`（与创建 TR 记录时同一字段），对应端点是 `PATCH .../data/info`。已修正为 `PATCH /resources/kyt/txns/{kytTxnId}/data/info` + 请求体 `{ paymentTxnId: <txHash> }`（commit `26359ec`），与项目里一直正常工作的手工补录端点 `PATCH /api/tr/txns/:txnId/hash` 保持一致。不需要联系 Sumsub 开通任何权限。
+>
+> 这与本文 3.16 节记录的入金直接 API "404 = 未启用规则包"是**同一类误诊**：两处都是端点/请求体格式错误被当成了账号侧配置问题。
 
 ### 3.18 services/pending-store-utils.js — 「待定关联表」共享查找工具
 
@@ -1305,7 +1307,7 @@ curl http://localhost:3000/api/fireblocks/webhook/recent | jq '.data[0]'
 - [ ] Webhook 事件历史（`fb-event-log.js`/`tr-event-log.js`）目前仍是内存环形缓冲区，如需持久化需另行接入数据库
 - [ ] 配置数据库备份策略
 - [ ] 接入 Redis 持久化（AOF 模式），防止重启丢失缓存数据
-- [ ] **确认 `PATCH /resources/kyt/txns/{kytTxnId}/data` 链上哈希回传接口在生产账号可用**：该端点在本沙盒账号上对已存在的 `kytTxnId` 仍返回 `404`，怀疑需要 Sumsub 后台针对账号单独开启，务必在生产上线前与 Sumsub 客户成功团队确认（详见 3.17 节）
+- [x] ~~**确认 `PATCH /resources/kyt/txns/{kytTxnId}/data` 链上哈希回传接口在生产账号可用**~~ —— ✅ **已作废**：该 404 是端点/字段名错误导致的误诊，已于 2026-08-08 修正为 `PATCH .../data/info` + `{ paymentTxnId }`，无需 Sumsub 账号侧开通（详见 3.17 节）
 
 ### 9.7 监控与告警
 

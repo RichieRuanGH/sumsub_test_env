@@ -347,7 +347,6 @@ router.post('/resend-email', async (req, res) => {
     if (!event) return res.status(404).json({ success: false, error: `Index ${index} 无对应事件` });
 
     const txnInfo = event.txnInfo;
-    const envName = event.env || config.sumsub.defaultEnv;
     const toEmail = overrideEmail || event.emailTo || config.mail.defaultNotifyEmail;
 
     if (!toEmail) {
@@ -357,18 +356,40 @@ router.post('/resend-email', async (req, res) => {
     let sdkToken = null;
     let sdkUrl   = null;
     const dynamicLevelName = await levelSettings.getTrLevelName();
-    if (txnInfo.direction === 'in') {
-      // 入金：重新生成 WebSDK token（After Deposit 方式）
-      // Inbound: regenerate the WebSDK token (After Deposit method)
-      const tokenData = await trService.initInboundWebSDK({ ...txnInfo, levelName: dynamicLevelName }, envName);
-      sdkToken = tokenData.token;
-      sdkUrl   = trService.resolveSdkUrl(tokenData, 'in');
-    } else if (event.applicantId) {
-      // 出金：通过 applicantId 重新生成 WebSDK token
-      // Outbound: regenerate the WebSDK token via applicantId
-      const tokenData = await trService.initWebSDKToken(txnInfo.userId, { ...txnInfo, levelName: dynamicLevelName }, envName);
-      sdkToken = tokenData.token;
-      sdkUrl   = trService.resolveSdkUrl(tokenData, 'out');
+    // 2026-08-20：event.workspaceId 反查 DB 凭证并绑定 clientId（recordEvent() 落 fbEventLog 时
+    // 已经存了这个字段，见文件顶部）——此前这两个 Sumsub WebSDK 调用完全没走凭证解析，一律用
+    // 静态 .env 凭证；解析不出来则让 getService() 按新规则报错。命中时用 boundCred.env 覆盖
+    // envName，与 ensureDynamicCredential 预热的 (clientId, env) 保持一致，否则 getService()
+    // 会因为 envName 对不上预热的 key 而找不到已经解析出来的凭证。
+    // 2026-08-20: resolves and binds a DB credential via event.workspaceId (recordEvent() already
+    // stores this field on every fbEventLog entry, see the top of this file) — these two Sumsub
+    // WebSDK calls previously never attempted credential resolution at all, always using the static
+    // .env credential; when it can't resolve, getService() now errors per the new rule. When it does
+    // resolve, envName is overridden with boundCred.env to match the (clientId, env) pair
+    // ensureDynamicCredential pre-warmed, otherwise getService() would miss the already-resolved
+    // credential because envName didn't match the pre-warmed key.
+    const boundCred = event.workspaceId ? await sumsubCredentialService.resolveForWorkspace(event.workspaceId) : null;
+    const envName = boundCred ? boundCred.env : (event.env || config.sumsub.defaultEnv);
+    const runSumsubCall = async () => {
+      if (txnInfo.direction === 'in') {
+        // 入金：重新生成 WebSDK token（After Deposit 方式）
+        // Inbound: regenerate the WebSDK token (After Deposit method)
+        const tokenData = await trService.initInboundWebSDK({ ...txnInfo, levelName: dynamicLevelName }, envName);
+        sdkToken = tokenData.token;
+        sdkUrl   = trService.resolveSdkUrl(tokenData, 'in');
+      } else if (event.applicantId) {
+        // 出金：通过 applicantId 重新生成 WebSDK token
+        // Outbound: regenerate the WebSDK token via applicantId
+        const tokenData = await trService.initWebSDKToken(txnInfo.userId, { ...txnInfo, levelName: dynamicLevelName }, envName);
+        sdkToken = tokenData.token;
+        sdkUrl   = trService.resolveSdkUrl(tokenData, 'out');
+      }
+    };
+    if (boundCred) {
+      await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+      await requestContext.runWithClientId(boundCred.clientId, runSumsubCall);
+    } else {
+      await runSumsubCall();
     }
 
     // toName 不传（这条事件没有可信的已登记公司客户名可用），邮件模板统一显示 "Customer"
@@ -880,9 +901,24 @@ router.get('/incoming-requests', async (req, res) => {
 router.post('/incoming-requests/:kytTxnId/ownership', async (req, res) => {
   try {
     const { confirmed, workspaceId, env } = req.body;
-    await incomingTransfer.confirmOwnershipManually(
-      req.params.kytTxnId, !!confirmed, env || config.sumsub.defaultEnv, workspaceId || null
-    );
+    // 2026-08-20：此前直接用 env || config.sumsub.defaultEnv 裸调，从不尝试按 workspaceId 反查
+    // DB 凭证——即使该 workspace 已绑定凭证也用不上，一律走静态 .env 凭证。改为与 webhook 处理器
+    // 里 isCreate/isVaultAssetAdded 分支一致的写法：workspaceId 能解析出凭证就绑定 clientId 使用，
+    // 解析不出来则让 sumsub-client.js 的 getService() 按新规则报错。
+    // 2026-08-20: previously called straight through with env || config.sumsub.defaultEnv, never
+    // attempting a workspaceId -> DB credential lookup — even a bound workspace's credential went
+    // unused, always falling through to the static .env credential. Now mirrors the
+    // isCreate/isVaultAssetAdded branches in the webhook handler: binds clientId when workspaceId
+    // resolves a credential, otherwise lets sumsub-client.js's getService() error per the new rule.
+    const boundCred = workspaceId ? await sumsubCredentialService.resolveForWorkspace(workspaceId) : null;
+    const envName = boundCred ? boundCred.env : (env || config.sumsub.defaultEnv);
+    const run = () => incomingTransfer.confirmOwnershipManually(req.params.kytTxnId, !!confirmed, envName, workspaceId || null);
+    if (boundCred) {
+      await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
+      await requestContext.runWithClientId(boundCred.clientId, run);
+    } else {
+      await run();
+    }
     res.json({ success: true });
   } catch (e) {
     console.error('[FB] 人工确认钱包归属权失败:', e?.response?.data || e.message);

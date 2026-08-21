@@ -87,7 +87,14 @@ function wrap(fn) {
 async function withResolvedCredential(req, fallbackEnv, fn) {
   const topBarCredentialId = req.body?.topBarCredentialId || req.query?.topBarCredentialId;
   const cred = await credentialResolver.resolveOutboundCredential({ topBarCredentialId });
-  if (!cred) return fn(fallbackEnv);
+  if (!cred) {
+    // 2026-08-20：未命中时不再退回 fn(fallbackEnv) 静默走静态 .env 凭证——那是多租户凭证体系
+    // 上线前的开发期兜底，用户已确认正式环境应改为直接报错，引导操作者去登记凭证。
+    // 2026-08-20: no longer falls through to fn(fallbackEnv) against the static .env credential —
+    // that was dev-era scaffolding predating the multi-tenant credential system; the user confirmed
+    // production should error here instead, directing operators to register a credential.
+    throw new Error('未找到已注册的 Sumsub 凭证（页面顶部未选择凭证，且系统也未设置默认凭证），请先在"Sumsub 凭证管理"中登记');
+  }
 
   await sumsubClient.ensureDynamicCredential(cred.clientId, cred.env);
   return requestContext.runWithClientId(cred.clientId, () => fn(cred.env));
@@ -104,15 +111,24 @@ router.post('/proxy', async (req, res) => {
 
   try {
     const m = method.toUpperCase();
-    let data;
-    if      (m === 'GET')    data = await sumsubGet(apiPath, env);
-    else if (m === 'POST')   data = await sumsubPost(apiPath, apiBody || {}, env);
-    else if (m === 'DELETE') data = await sumsubDelete(apiPath, env);
-    else if (m === 'PATCH')  data = await sumsubPatch(apiPath, apiBody || {}, env);
-    else return res.status(400).json({ success: false, error: `Unsupported method: ${method}` });
+    // 2026-08-20：接入 withResolvedCredential，不再直接用 req.body.env 裸调静态凭证——
+    // api-tester.html 没有 topBarCredentialId 选择器，这里会退回系统默认 DB 凭证，没有配置
+    // 默认凭证时会明确报错，而不是静默使用静态 .env 凭证。
+    // 2026-08-20: routed through withResolvedCredential instead of calling straight into the
+    // static-credential path with req.body.env — api-tester.html has no topBarCredentialId
+    // selector, so this falls back to the system-default DB credential; when none is configured it
+    // errors clearly instead of silently using the static .env credential.
+    const data = await withResolvedCredential(req, env, async (resolvedEnv) => {
+      if      (m === 'GET')    return sumsubGet(apiPath, resolvedEnv);
+      else if (m === 'POST')   return sumsubPost(apiPath, apiBody || {}, resolvedEnv);
+      else if (m === 'DELETE') return sumsubDelete(apiPath, resolvedEnv);
+      else if (m === 'PATCH')  return sumsubPatch(apiPath, apiBody || {}, resolvedEnv);
+      throw Object.assign(new Error(`Unsupported method: ${method}`), { httpStatus: 400 });
+    });
 
     res.json({ success: true, data });
   } catch (e) {
+    if (e.httpStatus) return res.status(e.httpStatus).json({ success: false, error: e.message });
     const errData = e?.response?.data || e.message;
     const status  = e?.response?.status || 500;
     console.error(`[Proxy] ${method} ${apiPath}`, errData);
@@ -943,46 +959,20 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     if (matchedCredential) {
       console.log(`[TR Webhook] 按 clientId="${clientId}" sandboxMode=${payload.sandboxMode} 精确命中凭证 (env=${matchedCredential.env})，签名验证通过 ✅`);
     } else {
-      // 未带 clientId/sandboxMode、该 (clientId, env) 未登记凭证、或 webhookSecret 对不上 → 退回
-      // 改造前的全局两个 secret 兜底校验（sandbox/production 共用同一接收地址时的原有行为，完全不变）
+      // 未带 clientId/sandboxMode、该 (clientId, env) 未登记凭证、或 webhookSecret 对不上 → 一律拒绝。
+      // 2026-08-20：删除此前"退回全局两个静态 secret 兜底、两个都没配置就跳过校验"的逃生舱——
+      // 那两个静态 secret 是多租户凭证体系上线前的开发期变量，用户已确认正式环境不应再依赖它们
+      // 兜底；生产环境实际收到的 Sumsub webhook payload 已确认携带 clientId，故此处不再做"扫描
+      // 全部已注册凭证"式的宽松兜底，严格要求 clientId+sandboxMode 精确匹配。
       // No clientId/sandboxMode, no credential registered for that (clientId, env), or a
-      // webhookSecret mismatch -> fall back to the pre-existing global two-secret check (unchanged
-      // behavior for the sandbox/production-share-one-endpoint case)
-      const candidateSecrets = [config.app.webhookSecretSandbox, config.app.webhookSecretProduction]
-        .filter(Boolean);
-      const uniqueSecrets = [...new Set(candidateSecrets)];
-
-      // 只要配置了任意一个 webhookSecret，就必须带签名头且验签通过。
-      // 2026-08-19 安全修复：此前的判断是 `if (uniqueSecrets.length && sig)`，缺少
-      // x-payload-digest 头时整段校验被跳过、请求照常进入下面的业务处理——本路径又在
-      // auth-middleware.js 的 EXEMPT_PATHS 里免登录，等于任何人都能伪造
-      // applicantKytTxnApproved 触发 freeze-coordinator-service.js 的自动解冻。
-      // 现在缺签名头与验签失败同等对待，均返回 403（见 webhooks/sumsub-signature.js 头部注释）。
-      // Whenever any webhookSecret is configured, the request must carry a signature header AND pass
-      // verification. Security fix 2026-08-19: the condition used to be
-      // `if (uniqueSecrets.length && sig)`, so a missing x-payload-digest header skipped the whole
-      // check and the request proceeded into the business logic below — and since this path is
-      // login-exempt via EXEMPT_PATHS in auth-middleware.js, that let anyone forge an
-      // applicantKytTxnApproved and trigger the automatic unfreeze in freeze-coordinator-service.js.
-      // A missing signature header is now treated the same as a failed verification — both 403
-      // (see the header comment in webhooks/sumsub-signature.js).
-      if (uniqueSecrets.length) {
-        if (!sig) {
-          console.warn('[TR Webhook] 缺少 x-payload-digest 签名头，拒绝处理');
-          return res.status(403).json({ error: 'Missing signature' });
-        }
-        const verified = uniqueSecrets.some(secret => verifySumsubSignature(rawBody, sig, secret));
-        if (!verified) {
-          console.warn('[TR Webhook] 签名验证失败');
-          return res.status(403).json({ error: 'Invalid signature' });
-        }
-        console.log('[TR Webhook] 签名验证通过（全局兜底）✅');
-      } else {
-        // 沙盒/本地开发场景：两个全局 secret 都没配置，无从校验，保持原有放行行为但打醒目告警
-        // Sandbox/local-dev case: neither global secret is configured, so there is nothing to verify
-        // against — preserves the previous pass-through behavior but logs a prominent warning
-        console.warn('[TR Webhook] ⚠️ 未配置任何 webhookSecret，跳过签名校验（仅限本地开发；生产环境必须配置）');
-      }
+      // webhookSecret mismatch -> reject outright. 2026-08-20: removed the previous escape hatch
+      // that fell back to two global static secrets (and skipped verification entirely when neither
+      // was configured) — those static secrets were dev-era scaffolding predating the multi-tenant
+      // credential system; the user confirmed production should no longer rely on them, and
+      // confirmed production Sumsub webhook payloads do carry clientId, so this now strictly
+      // requires an exact clientId+sandboxMode match rather than scanning every registered credential.
+      console.warn(`[TR Webhook] 未能定位到匹配的已注册 Sumsub 凭证或签名验证失败，拒绝处理 (clientId=${clientId || '(none)'}, sandboxMode=${payload.sandboxMode})`);
+      return res.status(403).json({ error: 'No matching registered credential or invalid signature' });
     }
 
     trEventLog.add({ ...payload, _receivedAt: new Date().toISOString() });

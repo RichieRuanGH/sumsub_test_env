@@ -111,6 +111,39 @@ async function findPendingCandidatesByApplicantId(applicantId) {
   }
 }
 
+/**
+ * 按 fbTxnId（本表主键）直查一条仍待补全 kytTxnId 的条目。供 applicantKytTxnCreated webhook 的
+ * 主路径使用——webhook payload 自带的 kytDataTxnId 就是我方提交时植入的 fbTxnId 回显，用它直接
+ * 命中主键即可，不需要先按 applicantId 收集候选再消歧（见 pending-store-utils.js 头部注释里
+ * 关于"歧义从何而来"的说明：歧义只在按 applicantId 定位时才存在）。
+ * 仍带 kyt_txn_id IS NULL 条件，语义与 findPendingCandidatesByApplicantId() 保持一致——已经绑过
+ * 的条目不应被重复绑定（Sumsub webhook 重推时会走到这里）。
+ *
+ * Directly looks up a single entry still awaiting a kytTxnId by fbTxnId (this table's primary key).
+ * Used as the primary path for the applicantKytTxnCreated webhook — the payload's own kytDataTxnId
+ * is the echo of the fbTxnId we planted at submission time, so it hits the primary key directly and
+ * needs no applicantId candidate-gathering + disambiguation step (see the header comment in
+ * pending-store-utils.js on where the ambiguity comes from: it only exists when locating by
+ * applicantId).
+ * The kyt_txn_id IS NULL condition is retained for semantic parity with
+ * findPendingCandidatesByApplicantId() — an already-bound entry must not be re-bound (this path is
+ * reached again whenever Sumsub redelivers the webhook).
+ */
+async function getPendingByFbTxnId(fbTxnId) {
+  if (!dbClient.isConfigured() || !fbTxnId) return null;
+  try {
+    const result = await dbClient.query(
+      `SELECT ${COLUMNS} FROM travel_rule_hash_sync_pending WHERE fb_txn_id = $1 AND kyt_txn_id IS NULL`,
+      [fbTxnId]
+    );
+    const row = result.rows[0];
+    return row ? { ...row, fbTxnId: row.fb_txn_id } : null;
+  } catch (e) {
+    console.warn(`[TR Hash Sync Persist] 按 fbTxnId 直查待定条目失败 (fbTxnId=${fbTxnId}):`, e.message);
+    return null;
+  }
+}
+
 /** 回传成功后删除该条目（两个条件都已满足并成功同步给 Sumsub，无需再保留） */
 /** Deletes the entry after a successful sync-back (both conditions were met and successfully synced to Sumsub, no need to keep it) */
 async function remove(fbTxnId) {
@@ -145,4 +178,4 @@ async function markFailed(fbTxnId, errorMessage) {
   }
 }
 
-module.exports = { upsert, updateKytTxnId, updateTxnHash, findPendingCandidatesByApplicantId, remove, markFailed };
+module.exports = { upsert, updateKytTxnId, updateTxnHash, getPendingByFbTxnId, findPendingCandidatesByApplicantId, remove, markFailed };

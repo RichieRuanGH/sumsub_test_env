@@ -46,7 +46,14 @@ function wrap(fn) {
 async function withResolvedCredential(req, fallbackEnv, fn) {
   const topBarCredentialId = req.body?.topBarCredentialId || req.query?.topBarCredentialId;
   const cred = await credentialResolver.resolveOutboundCredential({ topBarCredentialId });
-  if (!cred) return fn(fallbackEnv);
+  if (!cred) {
+    // 2026-08-20：与 tr-routes.js 同步——不再退回 fn(fallbackEnv) 静默走静态 .env 凭证，
+    // 改为直接报错，见该文件同名函数的注释。
+    // 2026-08-20: kept in sync with tr-routes.js — no longer falls through to fn(fallbackEnv)
+    // against the static .env credential, errors directly instead; see that file's same-named
+    // function for the full rationale.
+    throw new Error('未找到已注册的 Sumsub 凭证（页面顶部未选择凭证，且系统也未设置默认凭证），请先在"Sumsub 凭证管理"中登记');
+  }
 
   await sumsubClient.ensureDynamicCredential(cred.clientId, cred.env);
   return requestContext.runWithClientId(cred.clientId, () => fn(cred.env));

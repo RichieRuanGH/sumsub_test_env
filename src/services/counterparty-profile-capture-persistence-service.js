@@ -79,6 +79,28 @@ async function findPendingCandidatesByApplicantId(applicantId) {
   }
 }
 
+/**
+ * 按 fbTxnId（本表主键）直查一条仍待补全 kytTxnId 的条目——applicantKytTxnCreated webhook 的主路径。
+ * 与 tr-hash-sync-persistence-service.js 的同名方法同一设计意图，详见那边的注释。
+ * Directly looks up a single entry still awaiting a kytTxnId by fbTxnId (this table's primary key) —
+ * the primary path for the applicantKytTxnCreated webhook. Same design intent as the same-named
+ * method in tr-hash-sync-persistence-service.js; see the comment there.
+ */
+async function getPendingByFbTxnId(fbTxnId) {
+  if (!dbClient.isConfigured() || !fbTxnId) return null;
+  try {
+    const result = await dbClient.query(
+      `SELECT ${COLUMNS} FROM travel_rule_counterparty_capture_pending WHERE fb_txn_id = $1 AND kyt_txn_id IS NULL`,
+      [fbTxnId]
+    );
+    const row = result.rows[0];
+    return row ? { ...row, fbTxnId: row.fb_txn_id } : null;
+  } catch (e) {
+    console.warn(`[Counterparty Capture Persist] 按 fbTxnId 直查待定条目失败 (fbTxnId=${fbTxnId}):`, e.message);
+    return null;
+  }
+}
+
 /** 按 fbTxnId 补全 kytTxnId（applicantKytTxnCreated webhook 到达时调用），返回更新后的完整行；未命中返回 null */
 /** Fills in kytTxnId by fbTxnId (called when the applicantKytTxnCreated webhook arrives); returns the full updated row, or null on no match */
 async function updateKytTxnId(fbTxnId, kytTxnId) {
@@ -123,4 +145,4 @@ async function remove(fbTxnId) {
   }
 }
 
-module.exports = { upsert, findPendingCandidatesByApplicantId, updateKytTxnId, findByKytTxnId, remove };
+module.exports = { upsert, getPendingByFbTxnId, findPendingCandidatesByApplicantId, updateKytTxnId, findByKytTxnId, remove };

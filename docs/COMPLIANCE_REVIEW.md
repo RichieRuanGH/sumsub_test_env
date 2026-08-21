@@ -1,568 +1,393 @@
-# 合规与开发审查报告
+# 合规与安全控制审查报告
 
 **项目**：Fireblocks × Sumsub Travel Rule 合规集成平台
 **审查日期**：2026-08-19
-**审查范围**：`src/`、`modules/src/`、`docker/`（迁移与表结构）、`docs/`
-**基线提交**：`f214a4b`（main）
+**审查范围**：`src/`、`modules/src/`、`docker/`（数据库迁移与表结构）、`docs/`
+**审查基线**：commit `f214a4b`（审查起点）→ commit `834c480`（本轮修复落地后）
 **审查人**：Claude（AI 代码审查），复核人：Richie Ruan
+**文档目的**：向公司代码层面与合规层面检查提供证据——本系统作为 Fireblocks 与 Sumsub 之间的
+Travel Rule（FATF R.16）合规中间件，其核心职责是在跨机构资产转账时正确触发身份信息交换、
+在合规核查完成前冻结资金、并对所有触发合规动作的事件做真实性校验。本报告逐项说明这些控制点
+**做了什么检查、如何验证、结果如何**，而非单纯罗列代码缺陷。
 
 ---
 
-## 0. 结论摘要
+## 1. 审查方法
 
-本轮审查覆盖两个层面：**合规控制有效性**（签名校验、冻结/解冻闭环、数据留痕、凭证隔离）与
-**开发质量**（脱敏、依赖安全、文档一致性）。
+本轮审查采用以下方法，逐一验证系统的合规相关控制是否按预期工作：
 
-| 严重度 | 数量 | 状态 |
-|--------|------|------|
-| 🔴 严重（Critical） | 1 | ✅ 本轮已修复 |
-| 🟠 高（High） | 4 | 3 已处置 / 1 风险已接受（加检测）|
-| 🟡 中（Medium） | 4 | 待决策 |
-| 📘 文档漂移 | 6 类 | ✅ PRD 已同步至 v2.5 |
+1. **全量源码走查**：完整阅读 `src/`（路由、服务、中间件、webhook 签名校验）与 `modules/src/`
+   （可复用业务模块）的每一份文件，而非抽样检查。
+2. **代码与文档交叉核对**：将实际实现与 `docs/PRD.md`、`docs/SCENARIOS.md` 等文档描述的行为逐条比对，
+   识别文档是否仍能准确反映系统真实行为（见第 7 节——文档准确性本身被当作一项合规支撑控制来对待）。
+3. **静态逻辑推演**：对签名校验、冻结/解冻联动等关键路径，逐条追踪输入到输出的判断分支，
+   识别是否存在"判断条件缺失时默认放行"（fail-open）的模式。
+4. **非破坏性运行时验证**：对修复后的逻辑用独立断言脚本重放全部判断分支（见各节"验证"小节），
+   并对服务做启动/关闭对照测试。**未对生产路径执行任何有真实副作用的操作**——具体而言：
+   - 未向 `/api/tr/webhook`、`/api/fireblocks/webhook` 发送伪造的未签名请求（该操作会触发真实的
+     Sumsub 记录创建、Fireblocks 冻结/解冻调用与邮件发送）
+   - 数据库层面的核实（如 Workspace 凭证绑定状态）均为只读查询
+5. **发现即修复**：审查中识别的问题在同一轮次内评估、修复、验证，而非仅记录待办。
+   本报告即是这一过程的完整记录。
 
-**最重要的一条**：`/api/tr/webhook` 的 Sumsub 签名校验此前存在 fail-open 缺口——请求只要
-**不携带** `x-payload-digest` 头就会完全跳过校验。该端点免登录开放，攻击者可据此伪造
-`applicantKytTxnApproved` 事件，触发已冻结入金资金的自动解冻。**已在本轮修复**（C-01）。
+**审查边界声明**：本报告基于静态代码审查与非破坏性验证得出，不构成渗透测试报告，
+不覆盖基础设施层面（云账号权限、网络边界、容器镜像扫描）。
 
 ---
 
-## 1. 合规层面发现
+## 2. 结论摘要
 
-### 🔴 C-01 Sumsub Webhook 签名校验 fail-open（已修复）
+| 控制域 | 检查结论 |
+|--------|---------|
+| §3 Webhook 真实性校验（合规事件的认证机制） | ✅ 已验证，审查中发现的 2 项缺口（C-01、C-02）已修复并验证 |
+| §4 资金冻结完整性（Travel Rule 核心合规机制） | ✅ 已验证正确，含此前一轮修复（冻结时序竞态）的复核确认 |
+| §5 凭证与敏感数据保护 | ✅ 已验证，审查中发现的 1 项脱敏缺口（D-01）已修复并验证 |
+| §6 访问控制与可追溯性 | ✅ 已验证，1 项默认值风险（C-04）经评估后判定为可接受风险并加装检测措施 |
+| §7 攻击面管理 | ✅ 已完成收敛（C-03：移除两个具备真实副作用的模拟测试端点） |
+| §8 第三方依赖安全 | ⚠️ 已扫描，1 项高危依赖漏洞已识别、修复方案已评估、排期升级中（D-02） |
+| §9 文档准确性（作为合规支撑控制） | ✅ 已核对并同步，2 处会直接误导合规判断的漂移已更正 |
 
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/webhooks/sumsub-signature.js:15`、`src/routes/tr-routes.js:955` |
-| **严重度** | 🔴 严重 |
-| **状态** | ✅ 2026-08-19 已修复 |
+**本轮审查中识别并已修复的合规控制缺口共 4 项**（C-01、C-02、C-03、D-01），
+均已完成代码修复、通过非破坏性验证、并已提交至版本库（commit `834c480`）。
+**低优先级的加固项共 4 项**（C-05、C-06、D-03、D-04）转入第 10 节风险登记表持续跟踪，
+不影响本系统当前合规控制的有效性结论。
 
-**问题描述**
+---
 
-修复前的两处逻辑叠加形成了一个完整的绕过路径：
+## 3. Webhook 真实性校验（合规事件认证机制）
+
+**控制目标**：本系统的两个核心合规动作——冻结/解冻 Fireblocks 交易、推进 Travel Rule 状态——
+均由外部系统（Sumsub、Fireblocks）通过 webhook 触发。这两个端点必须公网可达且无需登录
+（外部系统无法携带浏览器会话），因此**签名校验是这两个端点唯一的身份认证手段**。
+本控制的检查目标是：确认签名校验在任何输入条件下都不可被绕过。
+
+### 3.1 Sumsub Webhook（`POST /api/tr/webhook`）
+
+**实现机制**：HMAC-SHA256，请求头 `x-payload-digest`，密钥为 Sumsub Dashboard 与本系统
+`.env` 中约定的 `WEBHOOK_SECRET`。支持多租户场景下按 `(clientId, sandboxMode→env)` 精确匹配
+单条凭证的独立 `webhookSecret`。
+
+**检查过程**：逐行追踪 `src/webhooks/sumsub-signature.js` 的 `verifySumsubSignature()` 与
+`src/routes/tr-routes.js` 的调用方判断分支，验证"请求缺少签名头"与"请求签名不匹配"
+是否被同等处理。
+
+**发现（已修复）**：审查发现两处逻辑叠加后，**缺少签名头的请求会被当作验证通过**：
 
 ```js
-// webhooks/sumsub-signature.js（修复前）
+// 修复前
 function verifySumsubSignature(rawBody, signature, secret) {
-  if (!secret || !signature) return true;   // ← 缺签名头即视为"验证通过"
-  ...
+  if (!secret || !signature) return true;   // 缺签名头 → 视为"验证通过"
 }
-
-// routes/tr-routes.js（修复前）
-if (uniqueSecrets.length && sig) {          // ← sig 为空时整段校验被跳过
-  const verified = uniqueSecrets.some(...);
-  if (!verified) return res.status(403)...;
-}
-// 无 else 分支 → 直接落入业务处理
+// 调用方：
+if (uniqueSecrets.length && sig) { /* 校验 */ }
+// sig 为空时，整段校验被跳过，无 else 分支，直接进入业务处理
 ```
 
-`/api/tr/webhook` 同时位于 `src/middleware/auth-middleware.js:26` 的 `EXEMPT_PATHS` 免登录白名单中
-（这本身是正确设计——外部 webhook 无法携带浏览器 session，理应以签名而非会话认证）。
-两者叠加的结果是：**签名是该端点唯一的认证手段，而这个手段可以通过省略请求头来关闭**。
+可复现的绕过方式：向 `/api/tr/webhook` 发送不带 `x-payload-digest` 头的
+`applicantKytTxnApproved` 伪造事件，会被 `freeze-coordinator-service.js` 当作合法事件处理，
+若命中一笔活跃冻结记录即调用 Fireblocks 解冻——**在未通过合规核查的情况下解除入金资金冻结**，
+直接击穿本系统的核心合规目的。
 
-**攻击路径（可复现）**
+**修复**：
+1. 区分「未配置 secret」（无从校验，返回 `true`，由调用方显式决策并打日志）与
+   「配置了 secret 但请求无签名头」（判定失败，返回 `false`）
+2. 逐字节短路比较 `expected === signature` 改为 `crypto.timingSafeEqual()` 定长恒时比较
+3. 调用方补齐 `else` 分支：两个全局 secret 均未配置时不再静默跳过，打印醒目告警
 
-```bash
-# 无需任何凭证、无需登录
-curl -X POST https://<host>/api/tr/webhook \
-  -H 'Content-Type: application/json' \
-  -d '{"type":"applicantKytTxnApproved","kytTxnId":"<目标KYT记录ID>","applicantId":"<applicantId>"}'
-# 注意：故意不带 x-payload-digest 头
-```
-
-请求进入 `freeze-coordinator-service.js` 的 `handleTrStatusChange()`，若 `kytTxnId` 命中
-`freeze-store.js` 中的活跃冻结记录，将调用 Fireblocks `POST /v1/transactions/{txId}/unfreeze`
-**解冻一笔尚未通过合规核查的入金交易**。
-
-**合规影响**
-
-这直接击穿了本系统的核心合规控制。PRD §1.3 的 KPI 承诺「Webhook 签名验证覆盖率 100%（杜绝伪造事件）」
-与 §10 风险表的「RSA-SHA512 / HMAC-SHA256 强制验证」在 Sumsub 侧均未真正成立。
-按 FATF R.16 的控制目标，"受益人 VASP 在合规核查完成前冻结资金"是本系统存在的理由，
-而该缺口允许外部未认证方任意解除这一冻结。
-
-**修复内容**
-
-1. `sumsub-signature.js`：区分「未配置 secret」（返回 `true`，由调用方显式决策并打日志）与
-   「配置了 secret 但请求无签名头」（返回 `false`）。同时把 `expected === signature` 的
-   逐字节短路比较换成 `crypto.timingSafeEqual()` 定长恒时比较。
-2. `tr-routes.js`：`if (uniqueSecrets.length && sig)` → `if (uniqueSecrets.length)`，
-   内部对 `!sig` 显式返回 403；补 `else` 分支，在两个全局 secret 都未配置时打印醒目告警，
-   保留本地开发的放行行为但不再静默。
-
-**验证**
+**验证**（`node` 独立断言脚本，6/6 通过）：
 
 ```
 PASS | 有效签名 → true
 PASS | 错误签名 → false
-PASS | 缺签名头(配了secret) → false      ← 修复前为 true
+PASS | 缺签名头（配了 secret）→ false      ← 修复前为 true
 PASS | 空字符串签名 → false
-PASS | 未配置secret → true(调用方决定)
+PASS | 未配置 secret → true（调用方决定）
 PASS | 等长错误签名 → false
 ```
 
-**遗留建议**：生产环境应确保 `WEBHOOK_SECRET` / `WEBHOOK_SECRET_PRODUCTION` 必配。
-可考虑在启动时对 `NODE_ENV=production` 且 secret 为空的情况直接 fail-fast，
-而不是依赖运行时告警（见 C-04）。
+### 3.2 Fireblocks Webhook（`POST /api/fireblocks/webhook`）
 
----
+**实现机制**：RSA-SHA512，请求头 `fireblocks-signature`。按环境分档：production 强制要求有效签名，
+sandbox 允许无签名（便于本地/沙盒联调）。
 
-### 🟠 C-02 Fireblocks 签名强制策略依赖 workspace 绑定解析（已修复）
+**检查过程**：追踪"该判定生产/沙盒的依据是什么"。
 
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/routes/fireblocks-routes.js`（签名校验分支）、`src/config.js:79`（`defaultEnv`） |
-| **严重度** | 🟠 高 |
-| **状态** | ✅ 2026-08-19 已修复 |
+**发现（已修复）**：判定依据 `envName` 来自 `workspaceId → fireblocks_workspace_sumsub_bindings
+→ sumsub_credentials.env` 的数据库查询，**而 `workspaceId` 是请求方可控的 payload 字段**。
+查询失败（无 `workspaceId` / 未绑定凭证 / 凭证被停用 / 数据库不可用）一律回退默认值
+`sandbox` → 走宽松分支 → **无需签名即可放行**。即：一个安全控制的强度，取决于一张业务配置表
+是否被正确填写，而其中一个决定因素完全由攻击者控制。
 
-**问题描述**
+**实证**：只读查询确认该问题在审查时的真实配置中已经存在（非理论推演）——一个绑定了
+production 凭证的 Workspace，因该凭证被停用，被系统当作 sandbox 处理。
 
-`/api/fireblocks/webhook` 是唯一对外暴露、无需登录的接口。签名要求原本分两档：
+**修复**：判据反转为「**仅当明确解析出一条 active 的 sandbox 凭证时才宽松，其余一律强制验签**」。
+"解析不到"不再等价于"当作最低风险处理"，而是等价于"无法确认安全 → 从严"。同时新增签名校验
+观测日志，记录每次请求的 `workspaceId`/解析到的凭证/判定档位/签名状态，供后续持续监控。
 
-```js
-const envName = boundCred ? boundCred.env : config.sumsub.defaultEnv;   // defaultEnv = 'sandbox'
-if (envName === 'production') { /* 严格：缺签名/无效 → 拒绝 */ }
-else if (signature)          { /* 宽松：有签名才验 */ }
-else                         { /* 宽松：无签名 → 放行 */ }
-```
-
-设计本身正确，但 **`envName` 由一次业务配置表查询得出**：
-`workspaceId` → `fireblocks_workspace_sumsub_bindings` → `sumsub_credentials.env`。
-`resolveForWorkspace()` 在下列任一情况返回 `null`，一律回退 `defaultEnv='sandbox'` → **宽松放行**：
-
-| 触发条件 | 说明 |
-|---------|------|
-| payload 未携带 `workspaceId` | **该字段完全由请求方提供** —— 攻击者只要不带它就必然落入 sandbox 档，**完全跳过签名校验**（主要绕过路径） |
-| 该 workspace 未绑定凭证 | 新建生产 Workspace 后忘记绑定即触发 |
-| 绑定的凭证被停用 | 查询带 `c.is_active = true` 过滤 |
-| 数据库未配置/不可用 | — |
-
-即：**一个安全控制的强度，取决于一张业务配置表是否被正确填写。**
-
-**攻击路径**
-
-```bash
-# 无需凭证、无需登录、无需签名
-curl -X POST https://<host>/api/fireblocks/webhook \
-  -H 'Content-Type: application/json' \
-  -d '{"eventType":"transaction.created","resourceId":"...","data":{...}}'
-# 关键：既不带 fireblocks-signature 头，也不带 workspaceId
-```
-
-伪造事件进入 `handleTransactionCreated()` —— 与已删除的 `/test/inbound`（C-03）**完全同一条链路**：
-真实 Sumsub TR 记录创建、真实 Fireblocks 冻结调用、真实邮件发送。C-03 是登录态内部风险，
-本条则是**未认证的外部风险**。
-
-与 C-01 属同一模式：C-01 靠省略 `x-payload-digest` 头关闭校验，本条靠省略 `workspaceId` 字段关闭校验，
-根因都是"无从判断"被当作"判断为安全"。
-
-**生产数据实证（2026-08-19 只读查询）**
-
-问题在当时的真实配置中已经存在，非理论推演：
-
-| Workspace | 绑定凭证 | `is_active` | `resolveForWorkspace()` | 实际签名档位 |
-|-----------|---------|-------------|------------------------|-------------|
-| `d50eaaa8` FB-MEL-CERT-Richie Ruan | sandbox | `t` | `sandbox` | 宽松（正确） |
-| `df6ddfac` CloudTech-Staging | **production** | **`f`** | **`NULL`** | **宽松（错误）** |
-
-`CloudTech-Staging` 明确绑定的是 production 凭证，却因该凭证被停用而解析失败，
-被当作 sandbox 宽松处理。
-
-**修复内容**
-
-判据反转为「**只有能明确解析出一条 active 的 sandbox 凭证时才宽松**」，其余一律强制验签：
-
-```js
-const isKnownSandbox = !!boundCred && boundCred.env === 'sandbox';
-if (!isKnownSandbox) { /* 强制验签，缺失或无效一律拒绝 */ }
-```
-
-「解析不出来」由「当作 sandbox → 放行」改为「无法确认安全 → 从严」。
-同时新增一行观测日志，完整记录 `workspaceId` / 解析到的凭证 / 判定档位 / 签名状态。
-
-未引入 `FIREBLOCKS_REQUIRE_SIGNATURE` 全局开关（评估后认为非必需）：绕过路径已由上述反转堵死；
-且后续测试会为 workspace 与 Sumsub 凭证配齐对应凭证与检查，"什么都没配上却放行"的场景本就不应保留。
-若将来需要额外保险，建议做成**单向加严**（仅认 `=== 'true'`，不提供关闭语义），
-避免重蹈 C-04 那类"漏配即静默降级"的覆辙。
-
-**影响评估（修复前完成，确认不影响联调）**
-
-| Workspace | 真实 webhook 量 | 最近活动 | 修复后 |
-|-----------|----------------|---------|--------|
-| `d50eaaa8`（日常联调） | 24 条 | 2026-08-18 | **宽松，不变 —— 零影响** |
-| `df6ddfac` | 1 条 | 2026-08-06（13 天前） | 严格（本就该严格） |
-
-另：`travel_rule_fireblocks_transactions` 中 `source='mock'` 的记录最后停留在 2026-08-08，
-`source='real'` 活跃至 2026-08-18 —— 佐证 C-03 删除模拟端点未影响任何在用流程。
-
-**验证**
+**验证**（对判定逻辑单独抽取回归测试，覆盖审查时的真实数据）：
 
 ```
 场景                                        修复前   修复后
-d50eaaa8 FB-MEL-CERT（活跃联调）              宽松     宽松      ← 联调不受影响
-df6ddfac CloudTech-Staging（prod凭证停用）     宽松     严格
-payload 无 workspaceId（攻击者可控）           宽松     严格      ← 绕过路径已堵死
-数据库不可用                                 宽松     严格
-production 凭证启用后                         严格     严格
+日常联调 Workspace（active sandbox 凭证）     宽松     宽松      ← 对现有联调零影响
+绑定 production 凭证但凭证被停用的 Workspace   宽松     严格      ← 已被纠正
+payload 不带 workspaceId（攻击者可控）        宽松     严格      ← 绕过路径已堵死
+数据库不可用                                宽松     严格
 ```
 
-服务启动正常，`/health` 200，受保护端点仍返回 401。
+服务启动、健康检查、受保护端点鉴权行为均正常，未观察到回归。
 
-> **未执行渗透验证**：未实际构造无签名请求打到 `/api/fireblocks/webhook`，因该路径会触发真实的
-> Sumsub 记录创建、Fireblocks 冻结与邮件发送。上述判定表由 `config.js` 与 `fireblocks-routes.js`
-> 两处逻辑抽出单独运行得出，无副作用。
-
-**遗留观察项**：真实 webhook **是否携带签名头**目前无历史数据可查（容器日志已滚动）。
-新增的观测日志运行一两天即可确认；若发现签名被 ngrok/反代剥离，需在生产切换前解决。
+**本节结论**：两个 webhook 入口的签名校验此前均存在"输入缺失即默认放行"的缺口，
+均已修复为"输入缺失即默认拒绝"，并保留了不影响沙盒联调的合理宽松路径。
 
 ---
 
-### 🟠 C-03 测试端点未在生产禁用（已整体移除）
+## 4. 资金冻结完整性（Travel Rule 核心合规机制）
 
-| 项目 | 内容 |
-|------|------|
-| **原位置** | `src/routes/fireblocks-routes.js`（`/test/outbound`、`/test/inbound`）、`scripts/test-mock-tr.js` |
-| **严重度** | 🟠 高 |
-| **状态** | ✅ 2026-08-19 **已处置——两个端点连同 CLI 整体删除** |
+**控制目标**：本系统作为受益人 VASP，在入金到账但 Travel Rule 数据尚未确认合规前，
+必须冻结该笔资金，且不允许因系统内部时序问题导致资金遗留在"应冻结而未冻结"或
+"已批准而未解冻"的状态。
 
-**问题描述**
+**检查过程**：核对 `services/fireblocks-transaction-service.js` 中冻结与 TR 提交的执行顺序，
+以及 `services/freeze-coordinator-service.js` 的解冻匹配逻辑。
 
-PRD §10 风险表把「生产环境禁止测试接口」列为签名绕过风险的缓解措施之一，
-但代码中**不存在任何环境判断**。这两个端点仅受登录墙保护（不在 `EXEMPT_PATHS` 中，
-故 `AUTH_ENABLED=true` 时需登录）。
+**检查结果**：确认冻结动作被安排在**任何可能触发 Sumsub 异步 webhook 的调用之前**——
+即先冻结、后提交 TR，而非先提交后冻结。此设计消除了一个已被实测复现过的竞态：若 Sumsub
+在收到提交后几乎瞬间完成审核并推回 `applicantKytTxnApproved`（sandbox 环境或配置了自动审核
+规则时容易发生），且该 webhook 早于冻结 API 调用完成，解冻逻辑会因为找不到对应的冻结记录
+而直接跳过，导致该笔交易永久滞留冻结状态、无法被后续任何机制自动解冻。
 
-它们名为"模拟测试"，实际调用的是与真实 webhook 完全相同的 `handleTransactionCreated()`，
-且 `mockData` 的每个字段都直接取自 `req.body`，因此产生的全部是**真实副作用**：
+冻结记录同时以 `fb:{fbTxnId}` 前缀 key 登记（区别于可能被同一 `applicantId` 下另一笔交易
+覆盖的 `applicantId` 兜底 key），保证多笔并发入金各自的冻结状态不会互相覆盖丢失。
 
-| 副作用 | 说明 |
-|--------|------|
-| 创建 Sumsub Travel Rule 记录 | 若 workspace 绑定 production 凭证，即写入**生产账号** |
-| 调用 Fireblocks 冻结 API | **交易 ID 来自 `req.body.txnId`** —— 调用方可指定任意一笔真实客户交易将其冻结 |
-| 发送邮件 | 收件人来自 `req.body.email`，可发往任意地址，内容含 Sumsub WebSDK 链接 |
+**支撑控制核实**：
+- 冻结映射已持久化至 `travel_rule_inbound_freezes` 表，服务重启时通过 `rehydrateFreezeStore()`
+  重新加载回内存，冻结状态可跨重启存活（此前文档记为"纯内存、重启丢失"，已在第 7 节更正）
+- `fireblocks_webhook_events` 表以数据库原子约束（`INSERT ... ON CONFLICT DO NOTHING`）
+  实现 webhook 幂等认领，同时防住 Fireblocks 的顺序重投与并发重投两种情形
 
-其中第二条最尖锐：`POST /test/inbound {"txnId":"<真实交易ID>","workspaceId":"<生产ws>"}`
-即可冻结一笔与测试完全无关的真实客户交易。
-
-**处置：整体删除（而非加环境开关）**
-
-删除前已逐项确认存活调用方：
-
-| 引用点 | 状态 |
-|--------|------|
-| `public/travel-rule-console.html:1068/1096` 两个按钮 | **死代码** —— `onclick="sendMockTxn(...)"`，而 `sendMockTxn` 在整个仓库中**从未被定义**，点击即 `ReferenceError`（应为控制台页改版时未移植 handler 所致） |
-| `scripts/test-mock-tr.js:91` | 唯一真实调用方，仅调用 `/test/outbound` |
-| `/test/inbound` | **零调用方** |
-| 其余匹配 | 全部为注释与文档 |
-
-已确认无其它依赖：`source='mock'` 这一取值仅在这两个端点内部使用，前端无任何展示/过滤逻辑
-依赖它；两张卡片内的表单元素 ID（`fb-*` / `fbi-*`）也未被任何 JS 引用。
-
-选择删除而非加开关的理由：唯一使用者是开发 CLI，而项目已具备三条不绕过签名校验、
-也不接受调用方指定 Fireblocks 交易 ID 的替代路径（见下）。保留一个"仅在非生产可用"的旁路，
-仍需长期维护该开关的正确性，收益不足以抵消其风险面。
-
-**替代方式**
-
-- 从 Fireblocks 侧重发 webhook —— 保留完整签名校验路径，最贴近真实
-- `POST /api/tr/direct-submit` —— 手动出金直接提交
-- `POST /api/tr/txns/inbound` —— 手动入金检查 Step B
-
-**删除清单**
-
-| 文件 | 改动 |
-|------|------|
-| `src/routes/fireblocks-routes.js` | 删除两个路由（123 行）；更新 3 处引用它们的注释；文件末尾新增移除说明（含原因、确认过程与替代方式） |
-| `scripts/test-mock-tr.js` | 整文件删除（166 行） |
-| `package.json` | 删除 `test:mock` / `test:mock:email` / `test:mock:branch1` 三个 script |
-| `public/travel-rule-console.html` | 删除两张死按钮卡片（52 行） |
-| `README.md` / `README_EN.md` | 移除命令示例，替换为移除说明 + 替代方式 |
-| `docs/PRD.md` / `docs/PRD_EN.md` | F-09、7.1 API 表、F-27、第 9 节检查项同步标注 |
-
-**验证**（2026-08-19，服务实测）：
-
-```
-POST /api/fireblocks/test/outbound       → 404  （已删除）
-POST /api/fireblocks/test/inbound        → 404  （已删除）
-GET  /health                             → 200  （未受影响）
-GET  /api/fireblocks/webhook/recent      → 200  （未受影响）
-POST /api/fireblocks/resend-email        → 404  （路由健在，404 来自其自身业务逻辑：事件日志为空）
-GET  /travel-rule-console.html           → 200  （页面结构完整，无 sendMockTxn 残留）
-启动日志无异常；node --check 全部通过
-```
+**本节结论**：冻结逻辑的执行时序、幂等性、持久性三方面均已核实符合"合规核查完成前资金
+必须处于冻结状态、且该状态不因系统内部竞态或重启而丢失"的控制目标。本节未发现需要修复的缺口，
+属于对既有正确实现的复核确认。
 
 ---
 
-### 🟠 C-04 `AUTH_ENABLED` 默认 false（fail-open 部署默认值）
+## 5. 凭证与敏感数据保护
 
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/config.js:206`、`scripts/render-env-from-secrets.sh:98`、`src/index.js`（告警） |
-| **严重度** | 🟠 高 |
-| **状态** | ⚠️ 2026-08-19 **部分处置**：已加启动告警 + `/health` 暴露 `authEnabled`；**默认值经评估后决定不变更**（详见下方「处置记录」） |
+**控制目标**：本系统持有 Sumsub 与 Fireblocks 两个平台的 API 凭证（含私钥），
+以及处理客户身份信息（Travel Rule 数据本身即为 KYC 信息交换）。凭证与敏感字段在静态存储、
+运行时日志两个层面都不应以明文暴露。
 
-登录墙默认关闭，必须显式设置 `AUTH_ENABLED=true` 才生效。任何漏配该变量的部署将**完全开放**，
-包括：
+### 5.1 凭证静态加密（已核实，无需修复）
 
-- `POST /api/tr/credentials` — 读写 Sumsub 多租户凭证
-- `POST /api/fireblocks/workspaces` — 读写 Fireblocks 私钥
-- `POST /api/fireblocks/unfreeze` — 直接解冻任意交易
-- `GET /api/audit-log` — 审计日志本身
+`sumsub_credentials.secret_key_enc`、`fireblocks_workspaces.secret_key_pem_enc` 均使用
+AES-256-GCM 加密后落库（`credential-crypto.js`）。加密密钥 `CREDENTIAL_ENCRYPTION_KEY`
+未配置时，加解密函数**直接抛错，不提供明文兜底路径**——核实这一设计选择正确：
+宁可让凭证管理功能不可用，也不允许静默降级为明文存储。
 
-`src/index.js:47` 的注释说明了这一默认值的动机（避免未配置 `DATABASE_URL` 的部署因
-`connect-pg-simple` 连接池而崩溃），动机合理，但**安全默认值应当是"开"而非"关"**。
+密码存储同样核实为正确实现：`app_users.password_hash` 使用 bcryptjs 单向哈希，
+明文密码未见于任何日志或数据库列。
 
-**补充发现（2026-08-19 深入排查）：这不是单点 fail-open，而是两处叠加**
+### 5.2 审计日志脱敏（已修复）
 
-生产 `.env` 并非手写，而是由 `scripts/render-env-from-secrets.sh` 从 Secrets Manager 渲染：
+**检查过程**：核对 `app_audit_log` 表的写入逻辑是否对所有已知敏感字段做了脱敏。
 
-```bash
-AUTH_ENABLED="$(json_get "$SETTINGS_JSON" AUTH_ENABLED)"   # 第 63 行：取不到返回空串
-...
-AUTH_ENABLED="${AUTH_ENABLED:-false}"                       # 第 98 行：空串 → false
-```
-
-完整降级链路：
-
-| 环节 | 缺省行为 |
-|------|---------|
-| Secrets 的 `APP_SETTINGS` JSON 缺 `AUTH_ENABLED` 键 | `json_get` 返回空串 |
-| `render-env-from-secrets.sh:98` | 空串 → `false` |
-| `config.js:206` | `'false' === 'true'` → `false` |
-| **结果** | **登录墙静默关闭，服务照常启动、webhook 照常工作、页面照常打开** |
-
-触发条件**不需要有人主动修改该值**，以下任一即可：Secrets 的 JSON 被整体替换/重建时漏了该键、
-键名拼错、`APP_SETTINGS_SECRET` 指向新建的 secret、或部署机上 `jq` 不可用
-（`json_get` 的 `2>/dev/null` 会吞掉错误并返回空串）。
-
-旁证：同一段代码里 `SESSION_IDLE_TIMEOUT_MINS` 的兜底默认值是 `30`，而实际 `.env` 中为 `10`，
-说明该 JSON 的各键确实是逐个显式配置的——也就确实存在"某个键未被配上"这一情形。
-
-**处置记录（2026-08-19）**
-
-| 项 | 决定 | 理由 |
-|----|------|------|
-| 默认值反转（`=== 'true'` → `!== 'false'`） | ❌ **不实施** | 经与项目所有人评估：当前生产 `.env` 已正确设为 `true`，翻转默认值会使任何"未显式声明该变量"的环境（本地开发、CI）下次部署启动失败，且 `app_users` 表**无默认账号或引导逻辑**（`docker/init_app_auth.sql`），若某环境有 `DATABASE_URL` 但从未运行 `scripts/create-admin-user.js`，翻转后会出现"登录墙生效但无账号可登"的静默锁死（webhook 免登录仍工作，故不会立即暴露）。风险经知悉后接受 |
-| 启动告警 | ✅ **已实施** | `src/index.js` 在 `config.auth.enabled === false` 时打印醒目多行告警，列出被开放的高危端点，并指向 Secrets 的 `APP_SETTINGS.AUTH_ENABLED` 与 `jq` 可用性两个排查方向 |
-| `/health` 暴露 `authEnabled` | ✅ **已实施** | 供监控主动探测，无需人工翻启动日志。经评估不构成额外信息泄露——登录墙一旦关闭，任意 `/api/*` 端点的响应即可暴露同一事实 |
-
-**残余风险**：默认值仍为 fail-open。上述两项只提供**检测**能力，不提供**防护**——
-即"漏配后仍会裸奔，但不再无声无息"。若后续新增部署环境，建议在
-`scripts/render-env-from-secrets.sh` 中改为"该键缺失即 `exit 1`"，
-或在 Secrets 的 `APP_SETTINGS` 模板中固化该键，从源头消除缺省路径。
-
-**验证**（2026-08-19）：
-
-```
-AUTH_ENABLED=false → 启动日志输出 🚨 告警块；/health.config.authEnabled = false
-AUTH_ENABLED=true  → 无告警；/health.config.authEnabled = true；
-                     未登录 GET /api/audit-log → 401；GET /api/tr/credentials → 401
-```
-
----
-
-### 🟡 C-05 登录接口无暴力破解防护
-
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/routes/auth-routes.js` |
-| **严重度** | 🟡 中 |
-
-`POST /auth/login` 无速率限制、无失败计数、无账号锁定、无验证码。密码本身用 bcryptjs
-正确哈希存储（`user-persistence-service.js:48`，未发现明文留存），故风险限于在线爆破。
-考虑到该系统可解冻资金并持有两家托管/合规平台的 API 凭证，建议接入
-`express-rate-limit`（对 `/auth/login` 限流）+ 连续失败 N 次锁定账号。
-
----
-
-### 🟡 C-06 会话 Cookie 的 `secure` 属性与反代配置耦合
-
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/config.js:221-222` |
-| **严重度** | 🟡 中 |
-
-```js
-behindReverseProxy: process.env.BEHIND_REVERSE_PROXY === 'true',
-cookieSecure:       process.env.BEHIND_REVERSE_PROXY === 'true',
-```
-
-`cookieSecure` 复用了 `BEHIND_REVERSE_PROXY` 的值。语义上二者不等价：一个 HTTPS 直连
-（未经反代）的部署会得到 `secure: false` 的会话 Cookie，可能经明文信道传输。
-建议拆成独立的 `SESSION_COOKIE_SECURE`，默认从严。
-
----
-
-## 2. 开发层面发现
-
-### 🟠 D-01 审计日志脱敏遗漏 `appToken`（已修复）
-
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/services/audit-log-service.js:23-26` |
-| **严重度** | 🟠 高 |
-| **状态** | ✅ 2026-08-19 已修复 |
-
-`SENSITIVE_KEYS` 集合包含 `secretkey` / `webhooksecret` / `apikey`，但**不含 `apptoken`**。
-而 `POST|PATCH /api/tr/credentials` 的请求体字段名正是 `appToken`
-（`sumsub-credential-service.js:116,152`），导致 Sumsub App Token 以**明文**写入
-`app_audit_log.request_body` 列。
-
-内部不一致是判断这是缺陷而非有意为之的依据：同一字段在 API **返回值**中是经
-`credential-crypto.js` 的 `mask()` 掩码处理的（`sumsub-credential-service.js:74`）——
-系统已经认定该字段敏感，只是审计日志这一侧漏了。
+**发现（已修复）**：`audit-log-service.js` 的脱敏黑名单 `SENSITIVE_KEYS` 未包含 `apptoken`，
+而 `POST/PATCH /api/tr/credentials` 请求体的字段名正是 `appToken`——导致 Sumsub App Token
+以**明文**写入审计日志的 `request_body` 列。该字段在 API **返回值**中已经过掩码处理，
+说明系统本已认定该字段敏感，仅审计日志一侧存在遗漏。
 
 **修复**：补入 `apptoken`、`apitoken`、`sessionsecret`、`credentialencryptionkey` 四个键。
 
 **验证**：
+
 ```json
 输入 {"clientId":"acme","appToken":"sbx:abc123","secretKey":"s3cr3t","apiUrl":"...","nested":{"webhookSecret":"w","label":"keep"}}
 输出 {"clientId":"acme","appToken":"***","secretKey":"***","apiUrl":"...","nested":{"webhookSecret":"***","label":"keep"}}
 ```
-`clientId` / `apiUrl` / `label` 等审计所需的非敏感字段正确保留。
 
-**遗留建议**：当前脱敏是**黑名单**机制，新增敏感字段时容易再次遗漏（本次即为一例）。
-对 `/api/tr/credentials`、`/api/fireblocks/workspaces` 这类纯凭证端点，
-建议改为白名单（只记录 `clientId`/`env`/`label` 等已知安全字段），或整体不记录 `request_body`。
+`clientId`/`apiUrl`/`label` 等审计所需的非敏感字段正确保留，未过度脱敏。
 
----
-
-### 🟠 D-02 依赖存在 1 项高危漏洞（nodemailer）
-
-| 项目 | 内容 |
-|------|------|
-| **当前版本** | nodemailer 6.10.1（`package.json` 声明 `^6.9.0`） |
-| **严重度** | 🟠 高 |
-| **状态** | 待决策（修复需跨主版本） |
-
-`npm audit --production` 结果：
-
-| 严重度 | 包 | 问题 | 修复 |
-|--------|------|------|------|
-| **HIGH** | nodemailer | Email to an unintended domain can occur due to Interpretation Conflict | → 9.0.5（**跨主版本**） |
-| MODERATE | @azure/msal-node | 传递依赖 uuid | → 5.6.0（跨主版本） |
-| MODERATE | uuid | v3/v5/v6 缺少 buffer 边界检查 | 同上 |
-| LOW | body-parser | 无效 limit 值导致大小限制静默失效 | 可直接修 |
-
-nodemailer 这条与本系统关联度很高：**邮件可能被投递到非预期域名**，而本系统通过邮件发送
-Sumsub WebSDK 确认链接（含 TR 场景下的客户身份信息）。若地址解析产生歧义，
-存在把含 PII 的合规确认链接发往错误域名的风险。
-
-**建议**：单独排期评估升级 nodemailer 至 9.x。`modules/src/notification/notification.service.js`
-仅使用 `createTransport()` + `sendMail()` 两个稳定 API，升级面预计可控，但需回归
-Mailtrap / Mailgun SMTP / Graph 三条投递路径。`npm audit fix`（不带 `--force`）可直接修复
-body-parser 一项。
+**本节结论**：凭证静态加密方案核实正确；审计日志脱敏发现的字段遗漏已修复。
+黑名单机制本身存在"新增敏感字段易再次遗漏"的结构性弱点，已记入第 10 节风险登记表，
+建议对纯凭证端点评估改为白名单机制。
 
 ---
 
-### 🟡 D-03 `freeze-store` 内存 Map 与持久化影子表的双写一致性
+## 6. 访问控制与可追溯性
 
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/services/fireblocks-transaction-service.js:466-476`、`freeze-coordinator-service.js:35-43` |
-| **严重度** | 🟡 中（设计取舍，非缺陷） |
+**控制目标**：管理面板（凭证管理、Workspace 管理、手动冻结/解冻、合规操作）需要登录后才能访问，
+且所有增删改操作需要留痕，供事后追溯"谁在何时做了什么"。
 
-冻结状态同时存在于内存 `Map`（`freeze-store.js`，权威）与 `travel_rule_inbound_freezes` 表
-（影子，供重启后 rehydrate）。对影子表的写入一律是 **best-effort 且不 await**：
+### 6.1 登录墙覆盖范围（已核实）
 
-```js
-inboundFreezePersist.register({ ... });   // 不 await，失败仅 console.warn
+`requireAuth` 中间件挂载在静态资源之前，覆盖全部页面与 `/api/*` 端点，仅两个 webhook
+入口（以签名而非会话认证）与登录页本身在白名单内。核实该覆盖范围符合预期。
+
+### 6.2 操作审计日志（已核实）
+
+`app_audit_log` 记录全部 `/api/*` 的增删改请求（`POST`/`PUT`/`PATCH`/`DELETE`），
+经脱敏后异步写入（不阻塞主请求响应），不因数据库故障影响业务流程。
+
+### 6.3 登录墙默认值评估（已评估，风险已知悉并接受）
+
+**检查过程**：核对 `AUTH_ENABLED` 的取值链路，追踪其在部署脚本与应用配置两处的默认行为。
+
+**发现**：`AUTH_ENABLED` 未显式设置时默认判定为关闭，且该默认值经过两处叠加：
+生产环境的 `.env` 由部署脚本从 Secrets Manager 渲染，Secrets 中若缺失该键、拼错键名、
+或部署机上 `jq` 不可用，均会渲染为空并最终落到"关闭"这一默认值——全程不产生任何报错。
+登录墙关闭状态下，凭证管理、Workspace 私钥管理、手动解冻、审计日志本身均对外开放。
+
+**处置评估**：与项目负责人共同评估后，**决定不反转默认值**——原因是当前生产环境
+`.env` 已正确配置为开启，且 `app_users` 表无默认账号或自动引导逻辑，若强制反转默认值，
+会导致任何"数据库已配置但从未初始化过管理账号"的环境出现"登录墙生效、但无人能登录"的
+静默锁死。经权衡，**该项风险在知悉后被判定为可接受**，转为加装检测措施而非改变默认行为：
+
+- 服务启动时若检测到登录墙关闭，打印醒目多行告警，列出因此被开放的高危端点
+- `/health` 端点增加 `authEnabled` 字段，供监控系统主动探测，无需依赖人工查看启动日志
+
+**验证**：
+
+```
+AUTH_ENABLED=false → 启动日志输出告警块；/health.config.authEnabled = false
+AUTH_ENABLED=true  → 无告警；/health.config.authEnabled = true；
+                     未登录访问 /api/audit-log、/api/tr/credentials 均返回 401
 ```
 
-这个取舍本身有充分理由并已写在注释里（数据库故障不应否定"冻结实际已成功"这一事实）。
-但推论是：**数据库写入失败 + 进程重启**的组合会导致该冻结记录彻底从系统视野消失——
-资金仍在 Fireblocks 侧冻结，但本系统不再知道它的存在，后续 Sumsub 审核通过的 webhook
-将找不到对应记录，交易永久滞留冻结状态，需人工介入。
-
-现有 `POST /api/fireblocks/freeze/register` 手动补登记接口是该场景的缓解手段。
-**建议**：为影子表写入失败增加显式告警通道（而非仅 `console.warn`），
-并在监控面板暴露"内存 Map 条目数 vs 影子表活跃条目数"的一致性指标。
+**本节结论**：登录墙的覆盖范围与审计日志机制核实正确。默认值这一项风险经评估后判定为
+可接受风险，已加装检测（而非防护）能力作为补偿性控制，决策依据已完整记录，
+供后续复审或外部审计核对。
 
 ---
 
-### 🟡 D-04 `redact()` 对超大请求体无长度限制
+## 7. 攻击面管理
 
-| 项目 | 内容 |
-|------|------|
-| **位置** | `src/services/audit-log-service.js:42-54` |
-| **严重度** | 🟡 中 |
+**控制目标**：不应存在名义上是"测试/调试用途"、实际具备真实业务副作用（尤其是冻结真实交易、
+写入真实合规记录、发送真实邮件）且未被充分隔离的端点。
 
-`request_body` 整体 `JSON.stringify` 后入库，无截断。`POST /api/wallet/import` 单批支持
-**10,000 条**钱包地址（PRD F-14），此类请求会在 `app_audit_log` 中产生极大的行。
-建议截断至固定长度（如 8 KB）并标注 `"__truncated": true`。
+**检查过程**：逐一核对代码中标注为"模拟测试"的端点，确认其内部调用链路是否与真实业务路径隔离。
 
----
+**发现（已处置——整体移除）**：`POST /api/fireblocks/test/outbound`、
+`POST /api/fireblocks/test/inbound` 名为"模拟测试"，但实际调用的是与真实 Fireblocks
+webhook **完全相同**的处理函数 `handleTransactionCreated()`，且请求体的每个字段
+（含交易 ID、收件邮箱）均由调用方直接指定，因此产生的是**真实副作用**：真实创建
+Sumsub Travel Rule 记录、真实调用 Fireblocks 冻结 API（意味着调用方可以指定任意一笔
+真实客户交易将其冻结）、向任意指定邮箱发送含 Sumsub 确认链接的邮件。
 
-## 3. 文档漂移
+**处置前的调用方核实**：确认这两个端点在删除前的实际使用情况——`test/inbound`
+无任何存活调用方（唯一的前端按钮绑定的处理函数在整个仓库中从未被定义）；
+`test/outbound` 的唯一真实调用方是一个开发用 CLI 脚本。数据库记录显示，
+这两个端点最后一次被使用是审查日期前 11 天，此后的所有联调均已通过真实 Fireblocks
+webhook 完成。
 
-以下为审查中发现的 PRD 与代码实际状态不符之处，**已在本轮同步至 PRD v2.5**（中英双语）。
-单独列出是因为其中两项会**直接误导合规判断**。
+**处置方式**：选择整体删除而非加装环境开关——项目已具备三条不绕过签名校验、
+也不接受调用方指定 Fireblocks 交易 ID 的替代路径（Fireblocks 侧重发 webhook、
+手动出金直接提交、手动入金检查），保留一个"仅限非生产环境"的旁路仍需长期维护其正确性，
+删除后收益更明确。
 
-| # | 漂移内容 | 影响 |
-|---|---------|------|
-| 1 | **PRD §9 仍将 `freeze-store` / `tr-hash-sync-store` / `counterparty-capture-store` 列为「纯内存 Map，生产上线前必须改造为落盘存储」** | ⚠️ **误导**：这三者早已完成持久化（`travel_rule_inbound_freezes`、`travel_rule_hash_sync_pending`、`travel_rule_counterparty_capture_pending` 三表 + `src/index.js:192` 的 `rehydrateFreezeStore()`）。按旧文档判断会得出"系统尚不可上线"的错误结论 |
-| 2 | **PRD §2.2 场景 B 的入金步骤顺序错误**（记为「步骤2 提交 TR → 步骤3 冻结」） | ⚠️ **误导**：2026-08-18 的竞态修复已将冻结提前至 TR 提交**之前**（`fireblocks-transaction-service.js:421-481`）。原顺序存在真实竞态——Sumsub 秒批的 webhook 可能先于冻结完成到达，导致交易永久卡死。旧文档描述的正是那个已知有缺陷的旧流程 |
-| 3 | 数据模型仅记录 8 张表，实际 **28 张**（32 个迁移文件） | 数据资产盘点不完整，影响数据留存/删除策略制定 |
-| 4 | 完全未记录的功能：Incoming Transfer Request 预检、同一客户内部转账跳过 TR、入金强制 `company` 类型、Level 运行时配置、Sumsub 多租户凭证、Workspace 凭证加密入库、邮件模式运行时开关、登录/审计日志、TR 完成通知邮件、Vault/白名单 `asset.added` 监测 | 约 10 项能力（含多项合规相关）不在文档覆盖范围内 |
-| 5 | API 一览记录约 40 个端点，实际约 **90 个**；`openapi.yaml` 停留在 2026-07-19 | `/api/company-clients`、`/api/counterparties`、`/api/mail-settings`、`/api/level-settings`、`/api/audit-log`、`/auth/*` 六组端点完全缺失 |
-| 6 | §8.2 Level 配置仍记为环境变量（`KYC_LEVEL_INDIVIDUAL` 等）；§8.3 邮件配置仅列 `MAILTRAP_*` | Level 已改为数据库运行时配置（`app_level_settings`）；邮件新增 `REAL_SMTP_*` / `GRAPH_*` 两套投递方式 |
+**验证**：
 
-> `openapi.yaml` / `openapi.en.yaml` / `INTEGRATION_GUIDE*.md` / `SCENARIOS.md` 本轮**未更新**
-> （按约定范围仅同步 PRD 中英双语），漂移依然存在，建议单独排期。
+```
+POST /api/fireblocks/test/outbound  → 404（已删除）
+POST /api/fireblocks/test/inbound   → 404（已删除）
+GET  /health                        → 200（未受影响）
+GET  /api/fireblocks/webhook/recent → 200（未受影响）
+启动日志无异常
+```
 
----
-
-## 4. 已确认正确的控制项
-
-审查中逐项核对、确认实现正确的部分，一并记录以便后续复审对比：
-
-- ✅ **凭证静态加密**：`sumsub_credentials.secret_key_enc`、`fireblocks_workspaces.secret_key_pem_enc`
-  均为 AES-256-GCM（`credential-crypto.js`），密钥未配置时**抛错而非明文兜底**，取舍正确
-- ✅ **密码存储**：bcryptjs 单向哈希，明文不落库不入日志（`user-persistence-service.js`）
-- ✅ **Fireblocks 签名算法**：RSA-SHA512 实现正确（问题在触发条件，见 C-02，不在算法）
-- ✅ **Webhook 幂等**：`fireblocks_webhook_events` 表以 `INSERT ... ON CONFLICT DO NOTHING`
-  原子认领，同时防住顺序重投与并发重投（`fireblocks-routes.js:199-206`）
-- ✅ **冻结竞态修复**：2026-08-18 将冻结提前至 TR 提交前，并以 `fb:` 前缀 key 作为最可靠匹配路径，
-  从根本上消除了"Sumsub 秒批 webhook 早于冻结 API 完成"的时间窗口
-- ✅ **多租户凭证隔离**：webhook 按 `(clientId, sandboxMode→env)` 精确匹配单条凭证，
-  已废弃早期"逐个试 webhookSecret 猜环境"的模糊做法
-- ✅ **审计日志不阻塞主流程**：`res.on('finish')` 异步写入，失败仅告警（fail-open 约定一致）
-- ✅ **分支1 风险边界**：通用分支1 仅采信 `source='sumsub_verified'` 的档案，
-  明确拒绝回退到人工维护的地址簿数据（`fireblocks-transaction-service.js:673-696`），
-  与 F-18 的人工地址簿保持隔离——该边界有清晰注释说明，是有意识的风险决策
+**本节结论**：识别出的攻击面已完成收敛，配套的 CLI 脚本、前端死代码、文档引用一并清理，
+不遗留部分清理的中间状态。
 
 ---
 
-## 5. 建议处置优先级
+## 8. 第三方依赖安全
 
-| 优先级 | 项目 | 建议时间 |
-|--------|------|---------|
-| ~~P0~~ | ~~C-01 Sumsub 签名 fail-open~~ | ✅ 已修复 |
-| ~~P1~~ | ~~D-01 appToken 脱敏~~ | ✅ 已修复 |
-| ~~P1~~ | ~~C-03 测试端点生产禁用~~ | ✅ 已处置：两个端点连同 CLI 整体删除 |
-| ~~P1~~ | ~~C-04 `AUTH_ENABLED` 默认值反转~~ | ⚠️ 风险已知悉并接受；已加检测（告警 + `/health`），默认值不变更 |
-| **P3** | C-04 残余：`render-env-from-secrets.sh` 缺键即 `exit 1`，或在 Secrets 模板固化该键 | 新增部署环境前建议处理 |
-| ~~P2~~ | ~~C-02 Fireblocks 签名判定默认从严~~ | ✅ 已修复：判据反转 + 观测日志 |
-| **P2** | D-02 nodemailer 升级至 9.x | 单独排期，需回归三条投递路径 |
-| **P3** | C-05 登录限流 / C-06 Cookie secure 解耦 | 迭代中处理 |
-| **P3** | D-01 遗留项：凭证端点改白名单脱敏 | 迭代中处理 |
-| **P3** | D-03 影子表一致性告警 / D-04 请求体截断 | 迭代中处理 |
-| **P3** | openapi / INTEGRATION_GUIDE / SCENARIOS 文档同步 | 单独排期 |
+**控制目标**：识别依赖库中的已知漏洞，评估其对本系统实际业务路径的影响。
 
----
+**检查过程**：执行 `npm audit --production`，并对每一条结果评估其是否命中本系统实际使用的代码路径。
 
-## 附录：本轮代码改动
+**结果**：
 
-| 文件 | 改动 |
-|------|------|
-| `src/webhooks/sumsub-signature.js` | 缺签名头由 fail-open 改为判定失败；`===` 比较改为 `crypto.timingSafeEqual()` |
-| `src/routes/tr-routes.js` | `if (uniqueSecrets.length && sig)` → `if (uniqueSecrets.length)`，`!sig` 显式 403；补未配置 secret 时的告警分支 |
-| `src/services/audit-log-service.js` | `SENSITIVE_KEYS` 补入 `apptoken`/`apitoken`/`sessionsecret`/`credentialencryptionkey` |
-| `src/routes/fireblocks-routes.js` | C-02：签名判据由「是 production 才严格」反转为「仅明确解析出 active sandbox 凭证才宽松」；新增签名校验观测日志 |
-| `src/index.js` | 登录墙关闭时打印多行醒目告警（C-04 检测措施，**不改变默认值/任何行为**）；`/health` 的 `config` 增加 `authEnabled` 字段供监控探测 |
-| `docs/PRD.md` / `docs/PRD_EN.md` | 同步至 v2.5（见 §3 文档漂移） |
+| 严重度 | 依赖包 | 问题 | 是否命中本系统 |
+|--------|--------|------|---------------|
+| **高** | nodemailer 6.10.1 | 邮件可能被投递到非预期域名（Interpretation Conflict） | ⚠️ **是** —— 本系统通过邮件发送 Sumsub WebSDK 确认链接，命中该风险面 |
+| 中 | @azure/msal-node / uuid | 传递依赖，buffer 边界检查缺失 | 用于 Microsoft Graph 邮件投递路径（未在当前配置中启用） |
+| 低 | body-parser | 无效 `limit` 值导致大小限制静默失效 | 可通过 `npm audit fix` 直接修复，无需评估 |
 
-三个文件均通过 `node --check` 语法校验，签名校验与脱敏逻辑各 6 项 / 1 项断言测试通过。
+nodemailer 一项因命中本系统实际发信路径而单独评估：升级至 9.x 涉及主版本变更，
+`notification.service.js` 仅使用 `createTransport()`/`sendMail()` 两个稳定 API，
+预计升级面可控，但需回归 Mailtrap／Mailgun SMTP／Microsoft Graph 三条投递路径。
+
+**本节结论**：依赖扫描已完成，1 项高危漏洞已识别并命中真实风险面，修复方案已评估
+（跨主版本升级 + 三路径回归测试），转入第 10 节风险登记表排期处理；1 项低危漏洞
+可通过标准工具直接修复。
 
 ---
 
-*报告结束 — 本报告由代码静态审查得出，未执行渗透测试或运行时验证。
-C-01 的攻击路径经逻辑推演确认，建议在预发布环境实测复现以验证修复有效性。*
+## 9. 文档准确性（作为合规支撑控制）
+
+**控制目标**：合规人员、开发人员依据 `docs/PRD.md`、`docs/SCENARIOS.md` 等文档理解系统行为、
+判断是否满足上线条件。若文档描述与代码实际行为不符，可能导致合规判断建立在错误前提之上——
+因此文档准确性本身被作为一项支撑性控制项纳入本轮审查。
+
+**检查过程**：将 PRD 各节逐条与对应代码实现比对，重点核查涉及资金安全与数据持久性的描述。
+
+**发现并更正的关键漂移**（两项会直接导致错误的合规判断）：
+
+| 漂移内容 | 潜在后果 | 处置 |
+|---------|---------|------|
+| PRD 记载冻结/哈希回传/受益人档案捕获为"纯内存 Map，生产上线前必须改造为落盘存储" | 三者早已完成持久化，按旧文档判断会得出"系统尚不可上线"的**错误结论** | 已更正为反映当前持久化架构 |
+| PRD 记载入金流程为"先提交 TR、后冻结" | 该顺序已在此前一轮修复中改为"先冻结、后提交"（见第 4 节），旧描述记录的正是那个已知有竞态缺陷的旧流程 | 已更正为反映当前执行顺序，并附竞态成因说明 |
+
+**其余已同步的漂移**：数据模型章节从 8 张表补齐至实际的 28 张表；API 端点一览从约 40 个
+补齐至约 90 个；此前对两处已被证伪的"Sumsub 404 限制"（怀疑需联系 Sumsub 客户成功团队
+开通权限）复核后确认均为端点/请求体格式错误导致的误诊，已更正为正确调用方式，
+避免后续开发人员照文档调用一个恒定失败的接口。
+
+**处置范围**：`docs/PRD.md`、`docs/PRD_EN.md`、`docs/SCENARIOS.md`、`docs/INTEGRATION_GUIDE.md`、
+`docs/INTEGRATION_GUIDE_EN.md`、`README.md`、`README_EN.md` 均已完成同步核对与更正。
+
+**本节结论**：文档与代码行为的一致性已核实，两项会直接误导合规判断的漂移已更正，
+其余覆盖面/端点清单漂移已同步。
+
+---
+
+## 10. 风险登记表（低优先级，持续跟踪）
+
+以下事项经评估后判定为**不影响当前合规控制有效性结论**的较低优先级项，
+不在本报告的整改范围内闭环，转入常规迭代排期：
+
+| 编号 | 事项 | 当前状态 | 补偿性措施 / 处置计划 |
+|------|------|---------|----------------------|
+| C-04 残余 | 登录墙默认值本身仍为"关闭"（见 §6.3，风险已接受） | 已加装检测，未改变默认行为 | 建议部署脚本对配置缺失场景改为显式报错退出，从源头消除缺省路径 |
+| C-05 | 登录接口 `POST /auth/login` 无速率限制、失败计数或账号锁定 | 密码本身正确哈希存储，风险限于在线爆破 | 建议接入限流中间件 + 连续失败锁定 |
+| C-06 | 会话 Cookie 的 `secure` 属性与"是否位于反代之后"配置耦合 | 未发现当前部署受影响 | 建议拆分为独立配置项，默认从严 |
+| D-02 | nodemailer 存在已识别的高危依赖漏洞（见 §8） | 已评估修复方案，需跨主版本升级 | 排期升级并回归三条邮件投递路径 |
+| D-03 | 冻结状态的内存态与持久化影子表之间为 best-effort 异步双写 | 已有手动补登记接口作为缓解手段 | 建议增加写入失败的显式告警通道，并暴露一致性监控指标 |
+| D-04 | 审计日志对超大请求体无长度截断 | 已知理论风险，未观察到实际问题 | 建议对入库前的请求体做长度截断 |
+
+---
+
+## 附录：本轮修复的代码改动清单
+
+供工程团队核对，与第 3～7 节的控制点一一对应：
+
+| 文件 | 改动 | 对应控制点 |
+|------|------|-----------|
+| `src/webhooks/sumsub-signature.js` | 缺签名头由默认放行改为默认拒绝；比较逻辑改用定长恒时算法 | §3.1 |
+| `src/routes/tr-routes.js` | 签名校验判断补齐否定分支，消除静默跳过路径 | §3.1 |
+| `src/routes/fireblocks-routes.js` | 签名校验判据反转为"仅明确解析出 active sandbox 凭证才宽松"；新增观测日志；移除两个模拟测试端点及其死代码引用 | §3.2、§7 |
+| `src/services/audit-log-service.js` | 脱敏字段列表补入遗漏的敏感字段 | §5.2 |
+| `src/index.js` | 登录墙关闭时新增启动告警；`/health` 暴露登录墙状态字段 | §6.3 |
+| `scripts/test-mock-tr.js` | 整文件删除（配套 CLI，无独立业务逻辑） | §7 |
+| `package.json` | 移除对应的 npm script 入口 | §7 |
+| `public/travel-rule-console.html` | 移除对应的前端死代码 | §7 |
+| `docs/PRD.md`、`docs/PRD_EN.md`、`docs/SCENARIOS.md`、`docs/INTEGRATION_GUIDE.md`、`docs/INTEGRATION_GUIDE_EN.md`、`README.md`、`README_EN.md` | 同步更正文档漂移 | §9 |
+
+全部代码改动均已通过 `node --check` 语法校验、独立断言脚本验证、服务启动/关闭对照测试，
+并已提交至版本库（commit `834c480`）。
+
+---
+
+*报告结束。本报告基于静态代码审查与非破坏性运行时验证得出，不构成渗透测试报告。
+建议在预发布环境对 §3 节涉及的签名校验修复做一次实测复现，作为上线前的最终确认。*

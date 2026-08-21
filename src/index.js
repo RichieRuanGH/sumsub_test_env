@@ -234,6 +234,34 @@ app.use((err, req, res, next) => {
 // (otherwise a review-outcome webhook arriving in that brief window right after restart could fail
 // to find its record because the in-memory map is still empty; see the header comment in
 // inbound-freeze-persistence-service.js).
+// 给启动期一次性数据库预热调用加有限重试——docker-compose 的 depends_on/healthcheck 只保护
+// "整体一起 up/restart" 这种场景，单独 `docker restart <container>` 之类的操作不会触发依赖等待，
+// postgres 短暂不可达（网络抖动、自身正在重启）时仍可能撞见同样的问题。之前两个容器同时重启时
+// 已经实际复现过 rehydrateFreezeStore() 因为这个原因静默失败、内存里的冻结记录/Workspace 凭证
+// 缓存加载成空的问题（且没有任何后续重试，直到下次手动重启才会恢复），所以额外在应用层兜底一次。
+// 有限次数（而不是无限重试）：真的长期连不上数据库时，这些功能本来就该在"数据库不可用"下优雅降级
+// 启动，而不是无限期卡住服务器不对外提供服务。
+// Adds bounded retry to the startup-time one-shot database warm-up calls — docker-compose's
+// depends_on/healthcheck only protects the "bring everything up/restart together" case; a standalone
+// `docker restart <container>` bypasses dependency waiting entirely, and postgres can still be
+// briefly unreachable (network blip, postgres itself mid-restart). This previously actually
+// reproduced rehydrateFreezeStore() silently failing for this exact reason when both containers
+// restarted together, leaving the in-memory freeze-record/Workspace-credential caches loaded empty
+// (with no further retry until the next manual restart) — so this adds an application-level backstop.
+// Bounded (not infinite) retries: if the database is genuinely down long-term, these features should
+// still gracefully degrade and let the server start, not block it from ever serving traffic.
+async function retryOnStartup(fn, label, attempts = 5, delayMs = 2000) {
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i === attempts) throw e;
+      console.warn(`[Startup] ${label} 第 ${i}/${attempts} 次尝试失败，${delayMs}ms 后重试:`, e.message);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 async function rehydrateFreezeStore() {
   const rows = await inboundFreezePersist.listActive();
   for (const row of rows) {
@@ -257,7 +285,7 @@ async function rehydrateFreezeStore() {
 }
 
 Promise.all([
-  rehydrateFreezeStore()
+  retryOnStartup(rehydrateFreezeStore, '重新加载冻结记录')
     .catch((e) => console.warn('[Startup] 重新加载冻结记录失败，继续启动:', e.message)),
   // 同样在 app.listen 之前 await 完成——Fireblocks Workspace 凭证解析全程是同步调用链
   // （见 fireblocks-client.js 头部注释），缓存必须在开始接收请求前就绪，否则启动后第一批
@@ -267,7 +295,7 @@ Promise.all([
   // ready before the server starts accepting requests, otherwise the first batch of webhook/API
   // requests right after a restart could briefly fail to find Workspace credentials that existed
   // before the restart
-  fireblocksWorkspaceService.reloadCache()
+  retryOnStartup(() => fireblocksWorkspaceService.reloadCache(), 'Fireblocks Workspace 缓存加载')
     .catch((e) => console.warn('[Startup] 加载 Fireblocks Workspace 缓存失败，继续启动:', e.message)),
 ])
   .finally(() => {

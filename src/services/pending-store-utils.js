@@ -4,13 +4,23 @@
  * Generic lookup utility for "pending" association tables.
  *
  * tr-hash-sync-service.js、counterparty-profile-capture-service.js、freeze-coordinator-service.js
- * 都需要在收到 applicantKytTxnCreated Webhook 时，按 applicantId 找到本系统登记过、但 kytTxnId
- * 尚未补全的那条待定条目——这段查找逻辑基本一致，抽出来避免重复。
+ * 都需要在收到 applicantKytTxnCreated Webhook 时，找到本系统登记过、但 kytTxnId 尚未补全的那条
+ * 待定条目——这段查找逻辑基本一致，抽出来避免重复。统一入口是 resolvePendingEntry()（见文件末尾），
+ * 三个消费方都只调它。
  * tr-hash-sync-service.js, counterparty-profile-capture-service.js and
  * freeze-coordinator-service.js all need, upon receiving an applicantKytTxnCreated webhook, to find
- * by applicantId a pending entry registered by this system whose kytTxnId is not yet filled in —
- * this lookup logic is largely identical across the three, so it's extracted here to avoid
- * duplication.
+ * the pending entry registered by this system whose kytTxnId is not yet filled in — this lookup
+ * logic is largely identical across the three, so it's extracted here to avoid duplication. The
+ * single entry point is resolvePendingEntry() (at the end of this file); all three consumers call
+ * only that.
+ *
+ * ⚠️ 2026-08-20 定位策略已反转：主路径是用 webhook payload 自带的 kytDataTxnId 直查主键，下面这段
+ * 关于「按 applicantId 定位」的说明，描述的是**回退路径**为什么需要消歧，不再是主路径。歧义本身
+ * 只在按 applicantId 定位时才产生——详见 resolvePendingEntry() 的注释。
+ * ⚠️ Lookup strategy inverted 2026-08-20: the primary path is a direct primary-key lookup using the
+ * webhook payload's own kytDataTxnId. The explanation below, about locating by applicantId,
+ * describes why the **fallback** path needs disambiguation — it is no longer the primary path. The
+ * ambiguity only arises when locating by applicantId; see the comment on resolvePendingEntry().
  *
  * 消歧问题 / The disambiguation problem:
  * 同一个 Sumsub applicantId 完全可能同时有 2 笔以上待定记录——最典型的场景是同一个用户短时间内
@@ -129,4 +139,79 @@ async function disambiguateCandidates(candidates, kytTxnId, getKytTransaction, e
   return null;
 }
 
-module.exports = { disambiguateCandidates, extractEchoedTxnId };
+/**
+ * applicantKytTxnCreated webhook 的统一定位入口——三个消费方（tr-hash-sync-service、
+ * counterparty-profile-capture-service、freeze-coordinator-service）都走这里，保证策略一致。
+ *
+ * 定位优先级（2026-08-20 反转，见下方"为什么这样排"）：
+ *   1. payload.kytDataTxnId 直查主键 —— 这是我方提交时植入的 txnId 被 Sumsub 原样回显的值
+ *      （见 travel-rule.service.js 四个提交方法的顶层 txnId 字段），三张待定表都以 fb_txn_id
+ *      为主键/唯一键，一次 O(1) 命中，不存在歧义
+ *   2. 回显缺失/未命中时，回退原有的 applicantId 收集候选 + disambiguateCandidates() 消歧
+ *
+ * 为什么这样排：歧义本身只在"按 applicantId 定位"时才产生——同一 applicantId 下可以并发存在多条
+ * 待定记录，而 kytTxnId 只属于其中一条。此前的实现把 applicantId 扫描当主路径、把 kytDataTxnId
+ * 当作"命中可省一次详情查询"的性能提示，等于先制造歧义再消歧。反转之后，绝大多数情况根本不进入
+ * 消歧分支。实测 142/142 条 applicantKytTxnCreated 都带 kytDataTxnId（比 applicantId 的 140/142
+ * 还高），但 Sumsub 未在合约层面承诺该字段必然存在，因此保留第 2 步兜底而不是删除。
+ *
+ * 对手方主动发起的入金预检不受影响：那类记录的 kytDataTxnId 是对方 VASP 自己的交易号，直查我方
+ * 表必然落空，会正常继续走到 incoming-transfer-service 的处理分支。
+ *
+ * Unified lookup entry point for the applicantKytTxnCreated webhook — all three consumers
+ * (tr-hash-sync-service, counterparty-profile-capture-service, freeze-coordinator-service) go
+ * through here so the strategy stays consistent.
+ *
+ * Lookup priority (inverted 2026-08-20, see "why this order" below):
+ *   1. Direct primary-key lookup by payload.kytDataTxnId — the value Sumsub echoes back verbatim
+ *      from the txnId we planted at submission time (see the top-level txnId field in all four
+ *      submit methods in travel-rule.service.js). All three pending tables key on fb_txn_id, so
+ *      this is a single O(1) hit with no ambiguity.
+ *   2. If the echo is absent or doesn't match, fall back to the original applicantId
+ *      candidate-gathering + disambiguateCandidates() path.
+ *
+ * Why this order: the ambiguity only exists when locating by applicantId — several pending entries
+ * can legitimately coexist under one applicantId while a kytTxnId belongs to exactly one of them.
+ * The previous implementation made the applicantId scan the primary path and treated kytDataTxnId
+ * as a "saves a detail lookup on a hit" performance hint — i.e. it manufactured the ambiguity and
+ * then resolved it. After the inversion, the disambiguation branch is not reached at all in the
+ * common case. Measured: 142/142 applicantKytTxnCreated events carried kytDataTxnId (higher than
+ * applicantId's 140/142), but Sumsub does not contractually guarantee the field, so step 2 is kept
+ * as a fallback rather than removed.
+ *
+ * Counterparty-initiated inbound prechecks are unaffected: their kytDataTxnId is the counterparty
+ * VASP's own transaction reference, so a direct lookup against our tables correctly misses and the
+ * event continues on to incoming-transfer-service's handler.
+ *
+ * @param {object} params
+ * @param {object} params.payload - webhook payload（需含 applicantId，可能含 kytDataTxnId）
+ * @param {string} params.kytTxnId
+ * @param {string} params.envName
+ * @param {(fbTxnId: string) => Promise<object|null>} params.getByFbTxnId - 主键直查（同步实现也可，会被 await）
+ * @param {(applicantId: string) => Promise<object[]>} params.findCandidates - 回退用的候选收集（同上）
+ * @param {(kytTxnId: string, envName: string) => Promise<object>} params.getKytTransaction
+ * @param {string} [params.logLabel]
+ * @returns {Promise<object|null>} 命中的条目（含 fbTxnId 字段），或 null
+ */
+async function resolvePendingEntry({
+  payload, kytTxnId, envName, getByFbTxnId, findCandidates, getKytTransaction, logLabel = 'Pending Store',
+}) {
+  const echoedTxnId = payload?.kytDataTxnId;
+
+  if (echoedTxnId && getByFbTxnId) {
+    const direct = await getByFbTxnId(echoedTxnId);
+    if (direct) return direct;
+    // 回显存在但本地查不到：可能是对手方发起的预检（其 kytDataTxnId 不是我方交易号），也可能
+    // 该条目已被绑定过（webhook 重推）。都不是错误，继续走回退路径由后者判定。
+    // Echo present but no local hit: could be a counterparty-initiated precheck (whose kytDataTxnId
+    // isn't our transaction reference), or an entry that was already bound (webhook redelivery).
+    // Neither is an error — fall through and let the fallback path decide.
+  }
+
+  const applicantId = payload?.applicantId;
+  if (!applicantId) return null;
+  const candidates = await findCandidates(applicantId);
+  return disambiguateCandidates(candidates, kytTxnId, getKytTransaction, envName, logLabel, echoedTxnId);
+}
+
+module.exports = { disambiguateCandidates, extractEchoedTxnId, resolvePendingEntry };

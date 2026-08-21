@@ -19,10 +19,8 @@
 >    `POST /resources/applicants/{applicantId}/kyt/txns/-/data`), and the "404 = rule pack not enabled"
 >    explanation for the WebSDK fallback was likewise a misdiagnosis.
 > 4. **New flows documented**: counterparty precheck (§4.1), company-client/directory matching
->    (§4.2, §3.2), internal-transfer skip (§3.1), Unhosted Wallet on-hold verification (§3.7),
->    completion notification email (§3.8).
-> 5. **Removed**: `POST /api/fireblocks/test/outbound` and `/test/inbound` were deleted on
->    2026-08-19 (see `COMPLIANCE_REVIEW.md` C-03).
+>    (§4.2, §3.2), internal-transfer skip (§3.1), on-hold remediation covering any hold reason,
+>    not just Unhosted Wallet (§3.7), completion notification email (§3.8).
 >
 > See `docs/COMPLIANCE_REVIEW.md` for the review that produced these corrections.
 
@@ -225,14 +223,10 @@ Fireblocks → Platform : POST /api/fireblocks/webhook
 Platform   → Fireblocks: 200 (returned immediately, before any processing below)
 ```
 
-An external system does not call this endpoint directly in production — Fireblocks calls it.
-
-> **Removed 2026-08-19**: `POST /api/fireblocks/test/outbound` previously offered a way to drive this
-> flow without a real Fireblocks transaction. It was deleted because it invoked the identical
-> processing chain with every field caller-supplied — able to freeze any real transaction, email any
-> address, and write records into the production Sumsub account (`COMPLIANCE_REVIEW.md` C-03). To
-> exercise the flow now, either have Fireblocks redeliver a webhook (keeps the full signature path),
-> or use `POST /api/tr/direct-submit` (§3.6) for a manual submission.
+An external system does not call this endpoint directly in production — Fireblocks calls it. To
+exercise this flow without a real Fireblocks transaction, either have Fireblocks redeliver a webhook
+(keeps the full signature path), or use `POST /api/tr/direct-submit` (see the endpoint summary) for a
+manual submission.
 
 The Platform then evaluates two short-circuit conditions before the main flow:
 
@@ -259,13 +253,23 @@ Platform (internal): match a registered company client by (workspaceId, sourceVa
 ```
 
 On a match this module takes **full ownership** of the transaction and steps 3.3–3.6 below do not
-run. Outcomes:
+run. The gate for what happens next is **whether the client already has a `sumsub_applicant_id`**
+(written the moment client registration succeeds) — **not** the client's KYB review outcome:
 
 | Condition | Behaviour |
 |-----------|-----------|
-| KYB approved + beneficiary profile known | Fully automated submission (same call shape as §3.5) |
-| KYB approved, no beneficiary profile | WebSDK fallback (same as §3.6), link emailed to the client's configured `notify_email` |
-| KYB not yet approved | Recorded as `matched_kyb_pending`; nothing submitted, nothing frozen, no error — retried on the next transaction |
+| Has `sumsub_applicant_id`, beneficiary profile known | Fully automated submission (same call shape as §3.5) |
+| Has `sumsub_applicant_id`, no beneficiary profile | WebSDK fallback (same as §3.6), link emailed to the client's configured `notify_email` |
+| No `sumsub_applicant_id` yet (client registration itself hasn't completed) | Recorded as `matched_no_applicant`; nothing submitted, nothing frozen, no error — retried on the next transaction |
+
+> **⚠️ Corrected in v2.5**: this table previously gated the two live paths on "KYB approved" and
+> recorded the fallback case as `matched_kyb_pending`. The code comment in
+> `company-outbound-service.js` states this directly: *"KYB review outcome is no longer a
+> precondition gate for outbound automation … `kyb_status` now only surfaces review progress on the
+> Company Client Management list, no longer gating this module's automation flow"* (adjustment
+> confirmed by the user). Once the client has an `applicantId`, submission proceeds regardless of
+> whether KYB is `approved`, `pending`, or `rejected`. **This does not apply to inbound** — §4.2's
+> identity-reuse gate still requires `kyb_status === 'approved'`, unchanged.
 
 On **no** match the flow falls through to §3.3 unchanged. Registration and monitoring endpoints live
 under `/api/company-clients` (see the endpoint summary).
@@ -364,36 +368,73 @@ or arrives out of order, the profile is simply not captured — this transaction
 submission is unaffected, only the next withdrawal to the same counterparty falls back to Branch B
 again instead of hitting Branch A.
 
-### 3.7 Unhosted Wallet ownership verification (on-hold branch)
+### 3.7 On-hold remediation (any hold reason, both branches)
 
-After submission, Sumsub runs VASP Attribution. When it cannot attribute the beneficiary wallet to any
-VASP, it classifies the wallet as **unhosted** and moves the transaction to on-hold rather than
-approving it — the sender must prove they control the receiving wallet.
+Submission (§3.2's automation, §3.5's Branch A, and the Branch B WebSDK completion in §3.6) never
+inspects Sumsub's response `status` — any `2xx` counts as a successful submission whether Sumsub
+returns `created` or `onHold`. Whether a transaction actually landed on hold is only known once
+Sumsub pushes a separate webhook, handled as follows.
 
 ```
 Sumsub   → Platform : POST /api/tr/webhook { type: "applicantKytOnHold", applicantId, kytTxnId }
 Platform → Sumsub   : GET /resources/kyt/txns/{kytTxnId}/one
-Sumsub   → Platform : 200 { info: { direction: "out" }, typedTags: ["Unhosted Wallet"],
-                            counterparty: { paymentMethod: { type: "unhostedWallet" } },
-                            scoringResult: { applicantActions: [{ applicantActionId }] } }
-Platform → Sumsub   : GET /resources/applicantActions/{actionId}/one
-Sumsub   → Platform : 200 { review: { levelName, reviewStatus } }
-Platform → Sumsub   : POST /resources/sdkIntegrations/levels/{levelName}/websdkLink
-Sumsub   → Platform : 200 { url }
-Platform (internal) : emails the verification link to the sender
 ```
 
-Only on-hold events matching `direction=out` **and** an Unhosted Wallet marker enter this branch;
-other on-hold reasons are handled by their own processors and do not interfere. If the action is
-already `reviewStatus=completed` (the same wallet was verified previously — Sumsub caches the result),
-no link is generated and no email is sent.
+**Scope**: not limited to the Unhosted Wallet case. Any on-hold event for `direction=out` or
+`direction=in` is handled, provided a notification recipient can be resolved (below) and — for
+inbound — this isn't a counterparty-initiated precheck already handled separately by §4.1 (checked by
+whether the `kytTxnId` exists in `travel_rule_incoming_requests`).
 
-Recipient resolution reuses existing persistence rather than a new table: the registered company
-client's `notify_email` is preferred (§3.2), falling back to `travel_rule_fireblocks_transactions`
-looked up by `tr_txn_id`.
+**Link generation — two tiers, tried in order**:
+
+```
+1. Platform → Sumsub : GET /resources/applicantActions/{actionId}/one
+                        (actionId read from record.scoringResult.applicantActions[0])
+   Sumsub   → Platform : 200 { review: { levelName, reviewStatus } }
+   Platform → Sumsub   : POST /resources/sdkIntegrations/levels/{levelName}/websdkLink
+   Sumsub   → Platform : 200 { url }
+```
+
+Used when a pending `applicantAction` exists — the official Unhosted Wallet ownership-verification
+flow. No link is generated if the action is already `reviewStatus=completed` (the wallet was verified
+previously; Sumsub caches the result).
+
+```
+2. Platform → Sumsub : POST /resources/tr/sdk/init   (the same endpoint Branch B / §4.6 use)
+   Sumsub   → Platform : 200 { token }
+```
+
+Used when no pending `applicantAction` is found — the hold is for some other reason (e.g. Sumsub
+wants the sender to reconfirm or supply additional information) — and generates a generic
+confirmation link rather than an ownership-verification-specific one.
+
+**Recipient resolution**, tried in order, first match wins:
+
+1. §3.2's automation event record → the matched company client's `notify_email`
+2. The generic transaction record (`travel_rule_fireblocks_transactions`, looked up by `tr_txn_id`) →
+   its `user_email`
+3. The KYT record's `externalUserId`, reverse-looked-up against registered company clients →
+   `notify_email` — covers submissions made through `/api/tr/direct-submit` or any other entry point
+   not captured by paths 1–2
+
+If none of the three resolves an address, the notification is skipped (logged, not alerted) — the
+Travel Rule record itself is unaffected, but no link/email goes out automatically for that
+transaction; compliance staff can still generate and send one manually from the Travel Rule page.
+**This is the one gap in an otherwise-automatic flow**: it depends on the transaction being
+traceable to a registered company client or an `user_email` persisted at submission time, and is most
+likely to bite a dynamically-created (non-company-client) sender if that persistence write failed or
+the database was unavailable at submission time.
+
+Whichever link is generated is emailed automatically — no manual step needed for the common case.
+De-duplication uses two layers: an in-process set (cleared on restart) and a persisted check against
+`travel_rule_status_events` for an existing `websdk_link` row for the same `kytTxnId` (survives
+restarts, and also recognizes a link generated manually). A failed email send is caught and recorded
+with `emailSent=false` plus the error rather than retried automatically — the generated link remains
+available in the status-history record for manual resend.
 
 Verification concludes through the normal `applicantKytTxnApproved` / `applicantKytTxnRejected`
-webhooks (§4.9 describes the same handlers).
+webhooks (§4.9 describes the same handlers); when a §3.2 automation event is involved, its monitoring
+outcome is also advanced to `on_hold`.
 
 ### 3.8 On-chain hash sync-back (all branches, after the transfer confirms)
 
@@ -476,12 +517,9 @@ Fireblocks → Platform : POST /api/fireblocks/webhook
                          Header fireblocks-signature: <verified per Scenario 1.4>
 Platform   → Fireblocks: 200 (returned immediately)
 ```
-Direction is detected from `data.source.type` (external: `UNKNOWN`/`ONE_TIME_ADDRESS`/`EXTERNAL_WALLET`) and `data.destination.type` (`VAULT_ACCOUNT`/`INTERNAL_WALLET`).
-
-> **Removed 2026-08-19**: `POST /api/fireblocks/test/inbound` previously simulated this event. It was
-> deleted — the transaction ID was caller-supplied and fed straight into the real Fireblocks freeze
-> call, so it could freeze any genuine customer transaction (`COMPLIANCE_REVIEW.md` C-03). Use
-> `POST /api/tr/txns/inbound` (§4.6) for a manual inbound submission instead.
+Direction is detected from `data.source.type` (external: `UNKNOWN`/`ONE_TIME_ADDRESS`/`EXTERNAL_WALLET`) and `data.destination.type` (`VAULT_ACCOUNT`/`INTERNAL_WALLET`). An external system does not call
+this endpoint directly in production — Fireblocks calls it. For a manual inbound submission without a
+real Fireblocks transaction, use `POST /api/tr/txns/inbound` (§4.5).
 
 ### 4.1 Counterparty precheck match (Incoming Transfer Request)
 
@@ -713,7 +751,8 @@ wasted request is made for outbound or untracked transactions.
 | POST | `/api/tr/init/in` | External system | Manually trigger the WebSDK path (§4.6) |
 | POST | `/api/tr/webhook` | Sumsub | `applicantKytTxnApproved` / `Rejected` / `OnHold` / `AwaitingUser` |
 | POST | `/api/fireblocks/freeze/register` | External system (ops) | Restore a freeze mapping (§4.4) |
-| POST | `/api/fireblocks/freeze` \| `/unfreeze` | External system (ops) | Manual freeze / unfreeze |
+| POST | `/api/fireblocks/freeze` | External system (ops) | Manual freeze |
+| POST | `/api/fireblocks/unfreeze` | External system (ops) | Manual unfreeze |
 | GET | `/api/tr/txns/{txnId}/status-history` | External system | Full status history for one transaction |
 | GET | `/api/fireblocks/webhook/recent` | External system | Poll recent freeze/unfreeze events |
 

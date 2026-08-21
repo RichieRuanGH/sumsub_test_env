@@ -33,7 +33,7 @@ const trService       = require('./travel-rule-service');
 const pendingPersist   = require('./tr-hash-sync-persistence-service');
 const fbTxnPersist     = require('./fb-transaction-persistence-service');
 const automationEventPersist = require('./automation-event-persistence-service');
-const { disambiguateCandidates } = require('./pending-store-utils');
+const { resolvePendingEntry } = require('./pending-store-utils');
 const sumsubClient    = require('./sumsub-client');
 const requestContext  = require('./sumsub-request-context');
 const trCompletionNotify = require('./tr-completion-notify-service');
@@ -85,12 +85,21 @@ async function registerPendingSync({ fbTxnId, applicantId, env, kytTxnId = null 
  * known once the user completes the WebSDK, Sumsub creates the KYT record, and pushes this webhook.
  */
 async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
-  const applicantId = payload.applicantId;
-  const kytTxnId     = payload.kytTxnId;
-  if (!applicantId || !kytTxnId) return;
+  const kytTxnId = payload.kytTxnId;
+  // applicantId 不再是进入本流程的必要条件——主路径按 payload.kytDataTxnId 直查主键即可定位；
+  // applicantId 只在回退路径里才需要，由 resolvePendingEntry() 内部判断
+  // applicantId is no longer required to enter this flow — the primary path locates the entry by
+  // direct primary-key lookup on payload.kytDataTxnId; applicantId is only needed on the fallback
+  // path, which resolvePendingEntry() checks internally
+  if (!kytTxnId) return;
 
-  const candidates = await pendingPersist.findPendingCandidatesByApplicantId(applicantId);
-  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'TR Hash Sync', payload.kytDataTxnId);
+  const entry = await resolvePendingEntry({
+    payload, kytTxnId, envName,
+    getByFbTxnId  : (fbTxnId) => pendingPersist.getPendingByFbTxnId(fbTxnId),
+    findCandidates: (applicantId) => pendingPersist.findPendingCandidatesByApplicantId(applicantId),
+    getKytTransaction: trService.getKytTransaction,
+    logLabel: 'TR Hash Sync',
+  });
   if (!entry) return; // 非本系统登记的待同步交易，或消歧失败，忽略 / not a pending sync entry this system registered, or disambiguation failed — ignore
 
   console.log(`[TR Hash Sync] 已补全 kytTxnId (fbTxnId=${entry.fb_txn_id}, kytTxnId=${kytTxnId})`);

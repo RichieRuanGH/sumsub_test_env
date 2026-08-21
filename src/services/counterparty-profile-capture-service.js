@@ -40,7 +40,7 @@ const directoryService = require('./counterparty-directory-service');
 const trService       = require('./travel-rule-service');
 const sumsubClient    = require('./sumsub-client');
 const requestContext  = require('./sumsub-request-context');
-const { disambiguateCandidates } = require('./pending-store-utils');
+const { resolvePendingEntry } = require('./pending-store-utils');
 
 /**
  * 出金分支2提交后登记待捕获条目。clientId 同 tr-hash-sync-service.js 的约定，从当前请求的
@@ -58,20 +58,27 @@ async function registerPendingCapture({ fbTxnId, applicantId, senderWallet, coun
 /** Sumsub Webhook: applicantKytTxnCreated（用来补全 kytTxnId） */
 /** Sumsub Webhook: applicantKytTxnCreated (used to fill in kytTxnId) */
 async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
-  const applicantId = payload.applicantId;
-  const kytTxnId     = payload.kytTxnId;
-  if (!applicantId || !kytTxnId) return;
+  const kytTxnId = payload.kytTxnId;
+  if (!kytTxnId) return;
 
-  // 同一 applicantId 下若同时有 ≥2 笔出金都命中分支2（无受益人档案，走 WebSDK），单纯按 applicantId
-  // 取第一条会把这笔 webhook 的 kytTxnId 绑到错误的交易上，导致后面 approved 时把另一笔的受益人
-  // 身份误存成这笔的档案（污染 counterparty-profile 目录，见 pending-store-utils.js 头部注释）
-  // If the same applicantId has 2+ outbound transfers concurrently hitting Branch 2 (no known
-  // beneficiary profile, WebSDK), naively taking the first entry for that applicantId would bind
-  // this webhook's kytTxnId to the wrong transaction, later saving the wrong transaction's
-  // beneficiary identity into this one's profile (poisoning the counterparty-profile directory —
-  // see the header comment in pending-store-utils.js)
-  const candidates = await capturePersist.findPendingCandidatesByApplicantId(applicantId);
-  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'Counterparty Capture', payload.kytDataTxnId);
+  // 定位优先按 payload.kytDataTxnId 直查主键（我方提交时植入的 txnId 回显），回退才按 applicantId
+  // 收集候选消歧——后者存在真实歧义：同一 applicantId 下若同时有 ≥2 笔出金都命中分支2（无受益人
+  // 档案，走 WebSDK），按 applicantId 取错条目会导致后面 approved 时把另一笔的受益人身份误存成
+  // 这笔的档案（污染 counterparty-profile 目录）。详见 pending-store-utils.js 的 resolvePendingEntry()。
+  // Locates primarily by direct primary-key lookup on payload.kytDataTxnId (the echo of the txnId we
+  // planted at submission time), falling back to applicantId candidate-gathering + disambiguation.
+  // The fallback carries real ambiguity: if the same applicantId has 2+ outbound transfers
+  // concurrently hitting Branch 2 (no known beneficiary profile, WebSDK), picking the wrong entry by
+  // applicantId would later save the wrong transaction's beneficiary identity into this one's
+  // profile (poisoning the counterparty-profile directory). See resolvePendingEntry() in
+  // pending-store-utils.js.
+  const entry = await resolvePendingEntry({
+    payload, kytTxnId, envName,
+    getByFbTxnId  : (fbTxnId) => capturePersist.getPendingByFbTxnId(fbTxnId),
+    findCandidates: (applicantId) => capturePersist.findPendingCandidatesByApplicantId(applicantId),
+    getKytTransaction: trService.getKytTransaction,
+    logLabel: 'Counterparty Capture',
+  });
   if (!entry) return; // 非本系统待捕获的出金交易，或多条候选无法消歧，忽略 / not an outbound transaction pending capture in this system, or ambiguous candidates that couldn't be resolved, ignore
 
   await capturePersist.updateKytTxnId(entry.fb_txn_id, kytTxnId);

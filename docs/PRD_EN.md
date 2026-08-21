@@ -159,8 +159,10 @@ Step 4: Send an email only when a real SDK link was produced (sdk_created).
 Sumsub completes the compliance review and pushes a webhook:
   applicantKytTxnApproved → automatically unfreeze the transaction
   applicantKytTxnRejected → keep frozen, flag for manual handling
-  applicantKytOnHold      → keep frozen; if it is an Unhosted Wallet case,
-                            send a separate verification link (see F-17)
+  applicantKytOnHold      → keep frozen; if the sender resolves to a registered company client
+                            (or a persisted generic-branch transaction record), automatically
+                            generate and send a verification/confirmation link (see F-17,
+                            not limited to the Unhosted Wallet case)
 ```
 
 **⚠️ Freeze ordering (2026-08-18 race-condition fix, corrected in v2.5)**
@@ -376,20 +378,47 @@ The first of four planned outbound automation scenarios: the KYB identity and Fi
 
 - **Client registration**: `POST /api/company-clients` manually enters the KYB fields (`type=company`/`nameType`/`fullName`/`fullNameEn`/`address.country`/`ceo`/`residenceCountry`), calls Sumsub to create the company Applicant, and records the `applicantId`
 - **Vault/payment binding**: `POST /api/company-clients/:id/vaults` binds the client's Fireblocks Vault Account / address to the local registry, and calls Sumsub `POST /resources/applicants/{id}/payments` (reusing F-14's `linkWalletToApplicant`) to link it to that client's Applicant
-- **Automated matching and submission**: on an outbound webhook, matches a registered client by `(workspaceId, vaultAccountId)` first, falling back to `(workspaceId, address)`. On a match with KYB already approved:
+- **Automated matching and submission**: on an outbound webhook, matches a registered client by `(workspaceId, vaultAccountId)` first, falling back to `(workspaceId, address)`. On a match where the client **already has a `sumsub_applicant_id`** (written the moment client registration succeeds, independent of the KYB outcome below):
   - An existing counterparty profile (F-13) → submits directly via the Sumsub existing-applicant API, fully automated, skipping the SDK
   - No counterparty profile → falls back to F-03 Branch 2's WebSDK flow, with the link emailed to the client's `notify_email`
-  - KYB not yet approved → submission is deferred and logged as `matched_kyb_pending`, no freeze, no error, retried on the next transaction
+  - Client matched but has no `sumsub_applicant_id` yet (client registration itself hasn't completed) → submission is deferred and logged as `matched_no_applicant`, no freeze, no error, retried on the next transaction
+
+  > **⚠️ Corrected in v2.5**: this entry previously described the gate as "KYB already approved," with the third branch reading "KYB not yet approved → `matched_kyb_pending`" — that description is stale. The code comment states plainly: *"KYB review outcome is no longer a precondition gate for outbound automation … kyb_status now only surfaces review progress on the 'Company Client Management' list, no longer gating this module's automation flow"* (`company-outbound-service.js`, adjustment confirmed by the user). The actual gate is **whether the client has a `sumsub_applicant_id`**, independent of the KYB review outcome (`approved`/`pending`/`rejected`) — once the Applicant exists, submission proceeds automatically (direct or WebSDK) regardless of where KYB review stands. **The inbound side is unaffected**: F-04 Step 0's identity reuse for a registered client still requires `kyb_status === 'approved'` (unchanged in `fireblocks-transaction-service.js`) — this correction applies to outbound Scenario 1 only.
 - **Outcome notification**: once Sumsub returns `applicantKytTxnApproved`/`applicantKytTxnRejected`, an outcome notification email is sent to that client's `notify_email` (configured per client, not the global `DEFAULT_NOTIFY_EMAIL`)
 - **Monitoring panel**: a new "🏢 Company Outbound Automation" tab in `travel-rule.html`, with three sub-panels — client management, Vault/payment binding, and automation event monitoring (`travel_rule_automation_events` table; the `scenario` column is reserved for the three remaining scenarios)
 
-#### F-17: Outbound Unhosted Wallet Ownership Verification (New in v2.4)
+#### F-17: Outbound/Inbound On-Hold Auto-Remediation (New in v2.4, scope description corrected in v2.5)
 
-After an outbound Travel Rule submission, Sumsub automatically runs VASP Attribution; when no counterparty VASP is identified, the wallet is judged unhosted and the transaction moves to `applicantKytOnHold` — an external WebSDK verification link must be generated and sent to the sender to prove ownership of the receiving wallet ([official flow](https://docs.sumsub.com/docs/unhosted-wallet-verification)). The full flow has been verified against a real sandbox account (Section 3.22 of `docs/INTEGRATION_GUIDE.md` records the complete request/response examples).
+After a Travel Rule submission, Sumsub may move a transaction to `applicantKytOnHold` — most
+commonly because VASP Attribution didn't identify a counterparty VASP and judged the wallet
+unhosted, requiring an external WebSDK verification link sent to the sender to prove ownership of
+the receiving wallet ([official flow](https://docs.sumsub.com/docs/unhosted-wallet-verification));
+but Sumsub can also place a transaction on hold for other reasons (asking the sender to
+reconfirm/supply transaction information, etc.). The full Unhosted Wallet flow has been verified
+against a real sandbox account (Section 3.22 of `docs/INTEGRATION_GUIDE.md` records the complete
+request/response examples).
 
-- **Detection**: on `applicantKytOnHold`, fetches `GET /resources/kyt/txns/{id}/one` and judges this scenario applies when `direction=out` and `typedTags` contains "Unhosted Wallet" (or `counterparty.paymentMethod.type === 'unhostedWallet'`) — all other on-hold reasons (e.g. F-04's inbound precheck cross-validation) are handled by the existing handlers running in parallel, without interference
-- **Generating the verification link**: takes `scoringResult.applicantActions[].applicantActionId` → `GET /resources/applicantActions/{actionId}/one` to get `review.levelName` → `POST /resources/sdkIntegrations/levels/{levelName}/websdkLink` to generate the external link; skipped (no duplicate send) when the action's `review.reviewStatus` is already `completed` (the same wallet was verified before and Sumsub cached the result)
-- **Recipient resolution**: reuses existing persistence lookups rather than a new table — checks F-16's `travel_rule_automation_events` first (company-outbound automation scenario) for `notify_email`, falling back to `travel_rule_fireblocks_transactions` (F-02's generic Branch 1/2 scenario, looked up by `tr_txn_id` for `user_email`)
+> **⚠️ Corrected in v2.5**: the file implementing this is still named
+> `unhosted-wallet-service.js` (the original name), but its trigger scope was widened on 2026-08-08
+> (before this document's v2.5 verification pass) to cover **any on-hold reason**, no longer
+> requiring the Unhosted Wallet tag — and to cover **both outbound and inbound**. The title and
+> description below have been corrected accordingly. At submission time (Branch 1/2, F-16 Scenario
+> 1), Sumsub's response `status` is never inspected — `created` and `onHold` both count as a
+> successful submission; whether a hold actually occurred is determined entirely by this separate
+> webhook.
+
+- **Trigger scope**: on `applicantKytOnHold`, fetches `GET /resources/kyt/txns/{id}/one` and enters
+  this flow whenever `direction` is `out` or `in`. For inbound, **only** the self-initiated "After
+  Deposit" scenario is handled (F-04's fallback path when no counterparty precheck record matches)
+  — an inbound precheck actively initiated by the counterparty VASP (a matching row exists in
+  `travel_rule_incoming_requests`) goes through an entirely different compliance-review flow,
+  already handled separately by that table's own processor (which only updates a DB status, never
+  generates a link or sends an email); the two run in parallel without interference
+- **Generating the verification link (two tiers, tried in order)**:
+  1. Prefer the official Unhosted Wallet flow — takes `scoringResult.applicantActions[].applicantActionId` → `GET /resources/applicantActions/{actionId}/one` to get `review.levelName` → `POST /resources/sdkIntegrations/levels/{levelName}/websdkLink` to generate the external link; skipped (no new link generated) when the action's `review.reviewStatus` is already `completed` (the same wallet was verified before and Sumsub cached the result)
+  2. When no usable `applicantAction` is found (meaning the hold isn't a wallet-ownership-verification case, but some other reason), falls back to calling `POST /resources/tr/sdk/init` directly (the same endpoint outbound Branch 2 uses) to generate a generic confirmation link
+- **Recipient resolution (three paths, tried in order)**: checks F-16's `travel_rule_automation_events` first (company-outbound automation scenario) for `notify_email`; falling back to `travel_rule_fireblocks_transactions` (F-02's generic Branch 1/2 scenario, looked up by `tr_txn_id` for `user_email`); falling back further to a reverse lookup of the registered company clients table by the KYT record's `externalUserId` for `notify_email` (covers the "direct submit" panel and other entry points the first two paths can't find). **When none of the three resolves, the notification is silently skipped** (logged only, no alert) — the TR record itself is unaffected, but no notification goes out automatically, requiring compliance staff to generate and resend manually from the page; this is the one non-fully-automated gap in this remediation flow, most likely when the sender is neither a registered company client nor had its submission record successfully persisted (e.g. a database outage at submission time)
+- **De-duplication**: an in-process Set (lost on restart) plus a persistent check (queries `travel_rule_status_events` before sending, for an existing `websdk_link` row for this `kytTxnId`, whether generated automatically by this flow or manually by compliance staff) — doubly guards against duplicate sends from Sumsub webhook redelivery or a restart window
 - **Bundled fix**: to make the fallback lookup above actually work, fixed generic Branch 1 (`direct_submit`)'s return value, which was missing a top-level `trTxnId` and left `tr_txn_id` permanently empty in persistence; also backfilled the previously-missing `tr_txn_id` write in Branch 2's `applicantKytTxnCreated` callback
 - **Outcome closure**: verification pass/fail still lands as `applicantKytTxnApproved`/`applicantKytTxnRejected`, reusing F-16's existing `handleKytOutcome` (outcome notification email) and `freeze-coordinator-service.js` — no new outcome-handling logic was added; on a match against the F-16 scenario, `tr_outcome` is additionally advanced to `on_hold`, which the monitoring panel's existing badge displays with no frontend changes needed
 
@@ -690,9 +719,9 @@ before either writes back.
 | id | SERIAL PK | Auto-increment primary key |
 | sumsub_applicant_id | VARCHAR(64) UNIQUE | Sumsub Applicant ID |
 | external_user_id | VARCHAR(255) | This system's userId |
-| applicant_type | VARCHAR(20) | `individual` \| `company` |
+| applicant_type | VARCHAR(20) | `individual` / `company` |
 | level_name | VARCHAR(255) | KYC/KYB Level used at creation |
-| env | VARCHAR(20) | `sandbox` \| `production` |
+| env | VARCHAR(20) | `sandbox` / `production` |
 | info | JSONB | firstName/lastName/companyName/country, etc. |
 | review_status | VARCHAR(20) | defaults to `approved` |
 | approved_at | TIMESTAMP | Approval timestamp |
@@ -705,11 +734,11 @@ before either writes back.
 | applicant_id | VARCHAR(64) | Sender's (our customer's) Sumsub Applicant ID |
 | sender_wallet_address | VARCHAR(255) | Sender's wallet |
 | counterparty_wallet_address | VARCHAR(255) | Counterparty wallet (jointly unique with applicant_id) |
-| counterparty_type | VARCHAR(20) | `individual` \| `company` |
+| counterparty_type | VARCHAR(20) | `individual` / `company` |
 | counterparty_info | JSONB | Counterparty firstName/lastName or companyName |
 | counterparty_vasp_internal_id | VARCHAR(64) | Counterparty VASP internalId (captured from the completed KYT record) |
 | currency_code / crypto_chain | VARCHAR(20) | Currency/chain |
-| env | VARCHAR(20) | `sandbox` \| `production` |
+| env | VARCHAR(20) | `sandbox` / `production` |
 
 **travel_rule_vasp_cache table** (new in v2.3, backs F-15; standalone utility, not a dependency of the core submission flow)
 
@@ -726,7 +755,7 @@ All three new tables follow the same fail-open convention: when the database is 
 
 | Table | Key fields | Description |
 |------|------|------|
-| `travel_rule_company_clients` | `external_user_id` (unique), `fireblocks_workspace_id`, `sumsub_applicant_id`, `company_info` JSONB, `notify_email`, `kyb_status` (`pending`\|`approved`\|`rejected`), `status` (`draft`\|`applicant_created`\|`active`\|`disabled`), `env` | Our company client registry |
+| `travel_rule_company_clients` | `external_user_id` (unique), `fireblocks_workspace_id`, `sumsub_applicant_id`, `company_info` JSONB, `notify_email`, `kyb_status` (`pending`/`approved`/`rejected`), `status` (`draft`/`applicant_created`/`active`/`disabled`), `env` | Our company client registry |
 | `travel_rule_company_client_vaults` | `company_client_id` FK, `fireblocks_vault_account_id`, `address`, `asset_id` | Client ↔ Fireblocks Vault/address bindings, multiple per client |
 | `travel_rule_automation_events` | `scenario` (fixed to `company_out_company` this round, reserved for future scenarios), `fb_txn_id`, `company_client_id` FK, `match_status`, `tr_txn_id`, `tr_outcome`, `email_sent`/`email_to` | Automation monitoring log, the sole data source for the new monitoring panel |
 
@@ -985,19 +1014,23 @@ Every table below includes a **File** column pointing to the route file that imp
 |--------|------|-------------|------|
 | GET | `/api/fireblocks/workspaces` | Workspace list | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/workspaces` | Create a Workspace (private key encrypted at rest) | `routes/fireblocks-routes.js` |
-| PATCH \| DELETE | `/api/fireblocks/workspaces/:id` | Update / delete | `routes/fireblocks-routes.js` |
+| PATCH | `/api/fireblocks/workspaces/:id` | Update | `routes/fireblocks-routes.js` |
+| DELETE | `/api/fireblocks/workspaces/:id` | Delete | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/workspaces/:id/test-connectivity` | Connectivity test | `routes/fireblocks-routes.js` |
 | PUT | `/api/fireblocks/workspaces/:workspaceId/sumsub-binding` | Bind the Sumsub credential this Workspace uses | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/workspaces/alerts` | Workspace alert list | `routes/fireblocks-routes.js` |
-| POST \| GET | `/api/fireblocks/vault-addresses/sync` \| `/vault-addresses` | Sync / query the Vault address table | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/vault-addresses/sync` | Sync the Vault address table | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/vault-addresses` | Query the Vault address table | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/vault-addresses/:id/unbind` | Unbind an address from a client | `routes/fireblocks-routes.js` |
-| POST \| GET | `/api/fireblocks/whitelist-addresses/sync` \| `/whitelist-addresses` | Sync / query the whitelist address table | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/whitelist-addresses/sync` | Sync the whitelist address table | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/whitelist-addresses` | Query the whitelist address table | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/vault-asset-events` | Vault `asset.added` event list | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/whitelist-wallet-events` | Whitelisted-wallet `asset.added` event list | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/incoming-requests` | F-19 counterparty precheck record list | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/incoming-requests/:kytTxnId/ownership` | Confirm / deny wallet ownership | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/transaction/:txId` | Query a single Fireblocks transaction | `routes/fireblocks-routes.js` |
-| POST | `/api/fireblocks/freeze` \| `/unfreeze` | Manual freeze / unfreeze | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/freeze` | Manual freeze | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/unfreeze` | Manual unfreeze | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/transactions` | Persisted transaction record list | `routes/fireblocks-routes.js` |
 
 ### 7.11 v2.5 addendum: new `/api/tr` and `/api/company-clients` endpoints
@@ -1007,8 +1040,9 @@ Every table below includes a **File** column pointing to the route file that imp
 | POST | `/api/tr/direct-submit` | Manual outbound direct submission (`/resources/applicants/-/kyt/txns/-/data`; no pre-created Applicant needed, `levelName` must be passed explicitly) |
 | GET | `/api/tr/direct-submit/history` | Manual outbound submission history (powers form auto-fill) |
 | GET | `/api/tr/txns/inbound/history` | Manual inbound check submission history |
-| POST | `/api/tr/txns/:txnId/approve` \| `/reject` | Manual approval (GREEN) / rejection (RED) |
-| POST | `/api/tr/txns/:txnId/websdk-link` | Generate a WebSDK verification link (F-17 Unhosted Wallet and similar cases) |
+| POST | `/api/tr/txns/:txnId/approve` | Manual approval (GREEN) |
+| POST | `/api/tr/txns/:txnId/reject` | Manual rejection (RED) |
+| POST | `/api/tr/txns/:txnId/websdk-link` | Generate a WebSDK verification link (F-17 on-hold remediation — lets compliance staff manually regenerate/resend) |
 | GET | `/api/tr/txns/:txnId/status-history` | Full status change history for the transaction (`travel_rule_status_events`) |
 | POST | `/api/tr/txns/:txnId/cancel` | Cancel the transaction |
 | PATCH | `/api/tr/txns/:txnId/hash` | Manually backfill the on-chain hash (success triggers the F-25 completion email) |

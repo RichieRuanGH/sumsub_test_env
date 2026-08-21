@@ -18,7 +18,7 @@ const fbEventLog = require('./fb-event-log');
 const fbTxnPersist = require('./fb-transaction-persistence-service');
 const inboundFreezePersist = require('./inbound-freeze-persistence-service');
 const trService = require('./travel-rule-service');
-const { disambiguateCandidates } = require('./pending-store-utils');
+const { resolvePendingEntry } = require('./pending-store-utils');
 
 // 将冻结/解冻状态回写到对应的 Fireblocks 事件日志条目，供前端事件面板展示；
 // 同时（best-effort，不 await）同步到数据库，让持久化的交易记录反映最新冻结状态。
@@ -172,12 +172,36 @@ async function recordTravelRuleOutcome(payload, envName) {
  * longer depending on the overwrite-prone applicantId fallback key.
  */
 async function handleApplicantKytTxnCreatedWebhook(payload, envName) {
-  const applicantId = payload.applicantId;
-  const kytTxnId     = payload.kytTxnId;
-  if (!applicantId || !kytTxnId) return;
+  const kytTxnId = payload.kytTxnId;
+  // applicantId 不再作为进入本流程的前置条件——主路径靠 kytDataTxnId 直查即可定位，applicantId
+  // 只在回退路径需要（由 resolvePendingEntry() 内部判断）
+  // applicantId is no longer a precondition for entering this flow — the primary path locates the
+  // entry via a direct kytDataTxnId lookup; applicantId is only needed on the fallback path, which
+  // resolvePendingEntry() checks internally
+  if (!kytTxnId) return;
 
-  const candidates = freezeStore.findPendingByApplicantId(applicantId);
-  const entry = await disambiguateCandidates(candidates, kytTxnId, trService.getKytTransaction, envName, 'Freeze Coordinator', payload.kytDataTxnId);
+  // 与 recordTravelRuleOutcome() 保持同一定位策略：payload.kytDataTxnId（我方 fbTxnId 的回显）
+  // 直查 'fb:' key 最可靠，查不到才回退按 applicantId 收集候选消歧。此前本函数只走后者，与同文件
+  // recordTravelRuleOutcome() 的优先级不一致；三个消费方现已统一走 resolvePendingEntry()。
+  // Same lookup strategy as recordTravelRuleOutcome(): a direct 'fb:' key hit on
+  // payload.kytDataTxnId (the echo of our own fbTxnId) is most reliable, falling back to
+  // applicantId candidate-gathering + disambiguation only on a miss. This function previously used
+  // only the latter, inconsistent with recordTravelRuleOutcome() in this same file; all three
+  // consumers now share resolvePendingEntry().
+  const entry = await resolvePendingEntry({
+    payload, kytTxnId, envName,
+    getByFbTxnId  : (fbTxnId) => {
+      const found = freezeStore.get(`fb:${fbTxnId}`);
+      // 与 findPendingByApplicantId() 的候选条件保持一致——仅接受仍冻结中、尚未绑定过 kytTxnId 的
+      // 条目，避免 webhook 重推时重复绑定
+      // Matches findPendingByApplicantId()'s candidate criteria — only accepts entries still frozen
+      // and not yet bound to a kytTxnId, so a webhook redelivery doesn't re-bind
+      return (found && found.frozen && !found.kytTxnId) ? found : null;
+    },
+    findCandidates: (id) => freezeStore.findPendingByApplicantId(id),
+    getKytTransaction: trService.getKytTransaction,
+    logLabel: 'Freeze Coordinator',
+  });
   if (!entry) return; // 非本系统待处理的入金冻结记录，或多条候选无法消歧，忽略 / not a pending inbound freeze registered by this system, or ambiguous candidates that couldn't be resolved, ignore
 
   entry.kytTxnId = kytTxnId;

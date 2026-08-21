@@ -137,7 +137,8 @@ Fireblocks 收到外部转入交易
 Sumsub 完成合规核查，推送 Webhook：
   applicantKytTxnApproved → 自动解冻交易
   applicantKytTxnRejected → 保持冻结，标记人工处理
-  applicantKytOnHold      → 保持冻结；若属 Unhosted Wallet 场景，另发验证链接（见 F-17）
+  applicantKytOnHold      → 保持冻结；能反查到已登记本公司客户（或已持久化的通用分支交易记录）
+                            时，自动生成并发送验证/确认链接（见 F-17，不限 Unhosted Wallet 场景）
 ```
 
 **⚠️ 冻结顺序说明（2026-08-18 竞态修复，v2.5 修正）**
@@ -353,20 +354,51 @@ Fireblocks 出金 webhook 到达时按 Workspace + Vault Account / 地址自动�
 
 - **客户登记**：`POST /api/company-clients` 手动录入 KYB 字段（`type=company`/`nameType`/`fullName`/`fullNameEn`/`address.country`/`ceo`/`residenceCountry`），调用 Sumsub 创建企业 Applicant 并记录 `applicantId`
 - **Vault/Payment 绑定**：`POST /api/company-clients/:id/vaults` 把客户在 Fireblocks 的 Vault Account / 地址绑定到本地登记表，并调用 Sumsub `POST /resources/applicants/{id}/payments`（复用 F-14 的 `linkWalletToApplicant`）关联到该客户的 Applicant
-- **自动匹配与提交**：出金 webhook 到达时，按 `(workspaceId, vaultAccountId)` 优先、`(workspaceId, address)` 兜底匹配已登记客户；命中且 KYB 已通过审核时：
+- **自动匹配与提交**：出金 webhook 到达时，按 `(workspaceId, vaultAccountId)` 优先、`(workspaceId, address)` 兜底匹配已登记客户；命中且该客户**已有 `sumsub_applicant_id`**（客户登记成功那一刻即写入，与下方的 KYB 审核结果无关）时：
   - 已有受益人档案（F-13）→ 直接调用 Sumsub existing-applicant API 全自动提交，跳过 SDK
   - 无受益人档案 → 复用 F-03 分支2 的 WebSDK 兜底逻辑，链接发到该客户的 `notify_email`
-  - KYB 尚未通过审核 → 暂缓提交，登记为 `matched_kyb_pending`，不冻结不报错，等待下次交易重试
+  - 客户命中但尚未拿到 `sumsub_applicant_id`（客户登记本身还没跑通）→ 暂缓提交，登记为 `matched_no_applicant`，不冻结不报错，等待下次交易重试
+
+  > **⚠️ v2.5 更正**：本条目此前把网关条件写成"KYB 已通过审核"，对应分支写成"KYB 尚未通过审核 → `matched_kyb_pending`"——这一描述已过时。代码注释明确记录：*"KYB 审核结果不再作为出金自动化的前置阻塞条件……kyb_status 只在「本公司客户管理」列表上展示审核进度，不再影响本模块的自动化流程"*（`company-outbound-service.js`，用户已确认此调整）。真正的网关条件是**该客户是否已拿到 `sumsub_applicant_id`**，与 KYB 审核结果（`approved`/`pending`/`rejected`）无关——只要 Applicant 已创建，不管 KYB 审到哪一步，都会正常走全自动提交或 WebSDK 兜底。**入金侧的等效逻辑未受影响**：F-04 步骤0 复用已登记客户身份时仍然要求 `kyb_status === 'approved'`（`fireblocks-transaction-service.js` 判断未改），这一条只针对出金场景1。
 - **结果通知**：Sumsub 回传 `applicantKytTxnApproved`/`applicantKytTxnRejected` 后，按该客户的 `notify_email`（逐客户独立配置，不复用全局 `DEFAULT_NOTIFY_EMAIL`）发送结果通知邮件
 - **监控面板**：`travel-rule.html` 新增「🏢 公司出金自动化」Tab，含客户管理、Vault/Payment 绑定、自动化事件监控（`travel_rule_automation_events` 表，`scenario` 字段为后续三个场景预留）三个子面板
 
-#### F-17：出金 Unhosted Wallet 钱包所有权验证（v2.4 新增）
+#### F-17：出/入金 on-hold 自动补救（v2.4 新增，v2.5 修正范围描述）
 
-出金 Travel Rule 提交后，Sumsub 自动执行 VASP Attribution；未识别到对手方 VASP 时判定为 Unhosted Wallet，交易转入 `applicantKytOnHold`，需生成外部 WebSDK 验证链接发给发送方证明其对收款钱包的所有权（[官方流程](https://docs.sumsub.com/docs/unhosted-wallet-verification)）。已用真实沙盒账号验证全流程（`docs/INTEGRATION_GUIDE.md` 3.22 节记录了完整请求/响应示例）。
+Travel Rule 提交后 Sumsub 可能将交易转入 `applicantKytOnHold`——最常见的原因是 VASP Attribution
+未识别到对手方 VASP、判定为 Unhosted Wallet，需生成外部 WebSDK 验证链接发给发送方证明其对收款
+钱包的所有权（[官方流程](https://docs.sumsub.com/docs/unhosted-wallet-verification)）；但 Sumsub
+也可能因其它原因（要求发起人补充/确认交易信息等）将交易置为 on-hold。已用真实沙盒账号验证
+Unhosted Wallet 全流程（`docs/INTEGRATION_GUIDE.md` 3.22 节记录了完整请求/响应示例）。
 
-- **检测**：收到 `applicantKytOnHold` 后取 `GET /resources/kyt/txns/{id}/one`，按 `direction=out` 且 `typedTags` 含 "Unhosted Wallet"（或 `counterparty.paymentMethod.type === 'unhostedWallet'`）判定是否属于本场景，其余 on-hold 原因（如 F-04 入金预检交叉核对）由既有处理器并列处理，互不干扰
-- **生成验证链接**：取 `scoringResult.applicantActions[].applicantActionId` → `GET /resources/applicantActions/{actionId}/one` 拿到 `review.levelName` → `POST /resources/sdkIntegrations/levels/{levelName}/websdkLink` 生成外部链接；action 已 `reviewStatus=completed`（同一钱包此前已验证过，Sumsub 会缓存结果）时跳过，不重复发送
-- **收件人解析**：复用已有持久化查询而非新建表——优先查 F-16 的 `travel_rule_automation_events`（公司出金自动化场景）取 `notify_email`，查不到则回退查 `travel_rule_fireblocks_transactions`（F-02 通用分支1/2 场景，按 `tr_txn_id` 反查 `user_email`）
+> **⚠️ v2.5 更正**：本功能实现所在的文件仍叫 `unhosted-wallet-service.js`（沿用最初的命名），
+> 但触发范围已于 2026-08-08（早于本文档 v2.5 的核对时间）扩大为**任意 on-hold 原因**，不再要求
+> 交易带 Unhosted Wallet 标签；且**同时覆盖出金与入金两个方向**，标题与下述描述已按此更正。
+> 提交时（分支1/2、F-16 场景1）均不检查 Sumsub 响应的 `status` 字段——`created` 与 `onHold`
+> 一律视为提交成功，是否被挂起完全由后续这条 webhook 单独判定。
+
+- **触发范围**：收到 `applicantKytOnHold` 后取 `GET /resources/kyt/txns/{id}/one`，只要
+  `direction` 为 `out` 或 `in` 就进入本流程；入金场景**仅处理**「After Deposit」自主发起
+  （F-04 未命中对手方预检时的兜底流程），对手方 VASP 主动发起的入金预检
+  （`travel_rule_incoming_requests` 表有对应记录）走的是完全不同的合规判断，已由该表专属的
+  处理器单独处理（只更新数据库状态，不生成链接/不发邮件），二者互不干扰
+- **生成验证链接（分两级尝试）**：
+  1. 优先走官方 Unhosted Wallet 流程——取 `scoringResult.applicantActions[].applicantActionId`
+     → `GET /resources/applicantActions/{actionId}/one` 拿到 `review.levelName` →
+     `POST /resources/sdkIntegrations/levels/{levelName}/websdkLink` 生成外部链接；action 已
+     `reviewStatus=completed`（同一钱包此前已验证过，Sumsub 会缓存结果）时跳过，不生成新链接
+  2. 找不到可用 `applicantAction`（说明 on-hold 不是钱包归属权验证场景，而是其它原因）时，退回
+     直接调用 `POST /resources/tr/sdk/init`（与出金分支2同一接口）生成一个通用确认链接
+- **收件人解析（三条路径，依次尝试）**：优先查 F-16 的 `travel_rule_automation_events`（公司
+  出金自动化场景）取 `notify_email`；查不到则回退查 `travel_rule_fireblocks_transactions`
+  （F-02 通用分支1/2 场景，按 `tr_txn_id` 反查 `user_email`）；仍查不到则按 KYT 记录的
+  `externalUserId` 反查本公司客户表取 `notify_email`（覆盖"直接提交"面板等前两条查不到的入口）。
+  **三条均未命中时静默放弃**（仅打日志，不告警）——TR 记录本身不受影响，但不会自动发出通知，
+  需合规人员在页面手动生成补发；这是该自动化流程里唯一非全自动兜底的环节，通常发生在发起人
+  既非已登记本公司客户、其提交记录也因数据库故障未成功持久化的场景
+- **去重**：进程内存 Set（重启丢失）+ 持久化查重（发送前查 `travel_rule_status_events` 是否已有
+  该 `kytTxnId` 的 `websdk_link` 记录，不管是本流程自动生成还是合规人员手动生成的），双重防止
+  Sumsub webhook 重推或服务重启窗口期内重复发信
 - **顺带修复**：为使上一条回退查询生效，修复了通用分支1（`direct_submit`）返回值缺失顶层 `trTxnId` 导致落库时 `tr_txn_id` 恒为空的问题；并在分支2 `applicantKytTxnCreated` 回调里补上此前遗漏的 `tr_txn_id` 回填
 - **结果闭环**：验证通过/拒绝仍以 `applicantKytTxnApproved`/`applicantKytTxnRejected` 收尾，复用 F-16 已有的 `handleKytOutcome`（结果通知邮件）与 `freeze-coordinator-service.js`，未新增结果处理逻辑；命中 F-16 场景时额外把 `tr_outcome` 推进为 `on_hold`，监控面板已有的徽标无需改动即可展示
 
@@ -621,9 +653,9 @@ Fireblocks 可能因超时或人工重发而重投同一事件（顺序重投）
 | id | SERIAL PK | 自增主键 |
 | sumsub_applicant_id | VARCHAR(64) UNIQUE | Sumsub Applicant ID |
 | external_user_id | VARCHAR(255) | 本系统 userId |
-| applicant_type | VARCHAR(20) | `individual` \| `company` |
+| applicant_type | VARCHAR(20) | `individual` / `company` |
 | level_name | VARCHAR(255) | 创建时使用的 KYC/KYB Level |
-| env | VARCHAR(20) | `sandbox` \| `production` |
+| env | VARCHAR(20) | `sandbox` / `production` |
 | info | JSONB | firstName/lastName/companyName/country 等 |
 | review_status | VARCHAR(20) | 默认 `approved` |
 | approved_at | TIMESTAMP | 审核通过时间 |
@@ -636,11 +668,11 @@ Fireblocks 可能因超时或人工重发而重投同一事件（顺序重投）
 | applicant_id | VARCHAR(64) | 发送方（我方客户）Sumsub Applicant ID |
 | sender_wallet_address | VARCHAR(255) | 发送方钱包 |
 | counterparty_wallet_address | VARCHAR(255) | 受益人钱包（与 applicant_id 联合唯一） |
-| counterparty_type | VARCHAR(20) | `individual` \| `company` |
+| counterparty_type | VARCHAR(20) | `individual` / `company` |
 | counterparty_info | JSONB | 受益人 firstName/lastName 或 companyName |
 | counterparty_vasp_internal_id | VARCHAR(64) | 对方 VASP internalId（从已完成的 KYT 记录捕获） |
 | currency_code / crypto_chain | VARCHAR(20) | 币种/链 |
-| env | VARCHAR(20) | `sandbox` \| `production` |
+| env | VARCHAR(20) | `sandbox` / `production` |
 
 **travel_rule_vasp_cache 表**（v2.3 新增，对应 F-15，独立工具，非核心提交流程依赖）
 
@@ -657,7 +689,7 @@ Fireblocks 可能因超时或人工重发而重投同一事件（顺序重投）
 
 | 表 | 关键字段 | 说明 |
 |------|------|------|
-| `travel_rule_company_clients` | `external_user_id`（唯一）、`fireblocks_workspace_id`、`sumsub_applicant_id`、`company_info` JSONB、`notify_email`、`kyb_status`（`pending`\|`approved`\|`rejected`）、`status`（`draft`\|`applicant_created`\|`active`\|`disabled`）、`env` | 本公司客户登记表 |
+| `travel_rule_company_clients` | `external_user_id`（唯一）、`fireblocks_workspace_id`、`sumsub_applicant_id`、`company_info` JSONB、`notify_email`、`kyb_status`（`pending`/`approved`/`rejected`）、`status`（`draft`/`applicant_created`/`active`/`disabled`）、`env` | 本公司客户登记表 |
 | `travel_rule_company_client_vaults` | `company_client_id` FK、`fireblocks_vault_account_id`、`address`、`asset_id` | 客户 ↔ Fireblocks Vault/地址绑定，一个客户可绑定多条 |
 | `travel_rule_automation_events` | `scenario`（本次固定 `company_out_company`，为后续场景预留）、`fb_txn_id`、`company_client_id` FK、`match_status`、`tr_txn_id`、`tr_outcome`、`email_sent`/`email_to` | 自动化流程监控日志，新监控面板的唯一数据源 |
 
@@ -910,19 +942,23 @@ value: { externalUserId, type, info, levelName, env, createdConfirmed: bool, app
 |------|------|------|------|
 | GET | `/api/fireblocks/workspaces` | Workspace 列表 | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/workspaces` | 新增 Workspace（私钥加密入库） | `routes/fireblocks-routes.js` |
-| PATCH \| DELETE | `/api/fireblocks/workspaces/:id` | 修改 / 删除 | `routes/fireblocks-routes.js` |
+| PATCH | `/api/fireblocks/workspaces/:id` | 修改 | `routes/fireblocks-routes.js` |
+| DELETE | `/api/fireblocks/workspaces/:id` | 删除 | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/workspaces/:id/test-connectivity` | 连通性测试 | `routes/fireblocks-routes.js` |
 | PUT | `/api/fireblocks/workspaces/:workspaceId/sumsub-binding` | 绑定该 Workspace 使用的 Sumsub 凭证 | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/workspaces/alerts` | Workspace 告警列表 | `routes/fireblocks-routes.js` |
-| POST \| GET | `/api/fireblocks/vault-addresses/sync` \| `/vault-addresses` | Vault 地址中间表同步 / 查询 | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/vault-addresses/sync` | Vault 地址中间表同步 | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/vault-addresses` | Vault 地址中间表查询 | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/vault-addresses/:id/unbind` | 解除地址与客户的绑定 | `routes/fireblocks-routes.js` |
-| POST \| GET | `/api/fireblocks/whitelist-addresses/sync` \| `/whitelist-addresses` | 白名单地址中间表同步 / 查询 | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/whitelist-addresses/sync` | 白名单地址中间表同步 | `routes/fireblocks-routes.js` |
+| GET | `/api/fireblocks/whitelist-addresses` | 白名单地址中间表查询 | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/vault-asset-events` | Vault `asset.added` 事件列表 | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/whitelist-wallet-events` | 白名单钱包 `asset.added` 事件列表 | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/incoming-requests` | F-19 对手方预检记录列表 | `routes/fireblocks-routes.js` |
 | POST | `/api/fireblocks/incoming-requests/:kytTxnId/ownership` | 确认 / 拒绝钱包归属权 | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/transaction/:txId` | 查询单笔 Fireblocks 交易 | `routes/fireblocks-routes.js` |
-| POST | `/api/fireblocks/freeze` \| `/unfreeze` | 手动冻结 / 解冻 | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/freeze` | 手动冻结 | `routes/fireblocks-routes.js` |
+| POST | `/api/fireblocks/unfreeze` | 手动解冻 | `routes/fireblocks-routes.js` |
 | GET | `/api/fireblocks/transactions` | 持久化交易记录列表 | `routes/fireblocks-routes.js` |
 
 ### 7.11 v2.5 补记：`/api/tr` 与 `/api/company-clients` 新增端点
@@ -932,8 +968,9 @@ value: { externalUserId, type, info, levelName, env, createdConfirmed: bool, app
 | POST | `/api/tr/direct-submit` | 手动出金直接提交（`/resources/applicants/-/kyt/txns/-/data`，无需预建 Applicant，须显式传 `levelName`） |
 | GET | `/api/tr/direct-submit/history` | 手动出金提交历史（供表单一键回填） |
 | GET | `/api/tr/txns/inbound/history` | 手动入金检查提交历史 |
-| POST | `/api/tr/txns/:txnId/approve` \| `/reject` | 人工审批（GREEN）/ 拒绝（RED） |
-| POST | `/api/tr/txns/:txnId/websdk-link` | 生成 WebSDK 验证链接（F-17 Unhosted Wallet 等场景） |
+| POST | `/api/tr/txns/:txnId/approve` | 人工审批（GREEN） |
+| POST | `/api/tr/txns/:txnId/reject` | 人工拒绝（RED） |
+| POST | `/api/tr/txns/:txnId/websdk-link` | 生成 WebSDK 验证链接（F-17 on-hold 补救场景，供合规人员手动重新生成/补发） |
 | GET | `/api/tr/txns/:txnId/status-history` | 该交易的完整状态变化历史（`travel_rule_status_events`） |
 | POST | `/api/tr/txns/:txnId/cancel` | 取消交易 |
 | PATCH | `/api/tr/txns/:txnId/hash` | 手动补录链上哈希（成功后触发 F-25 完成通知邮件） |

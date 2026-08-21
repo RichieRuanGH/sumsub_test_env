@@ -67,34 +67,34 @@ function invalidateDynamicCredential(clientId, env) {
   else dynamicServices.clear();
 }
 
-// envName 不传或无效时回退到 config.sumsub.defaultEnv
-// Falls back to config.sumsub.defaultEnv when envName is not provided or invalid
+// 纯粹的 env 名称归一化（sandbox/production），不涉及凭证是否存在——凭证校验完全交给
+// getService()。envName 不传或无效时回退到 config.sumsub.defaultEnv。
+// Pure env-name normalization (sandbox/production), does not check whether a credential
+// exists for it — that check belongs entirely to getService(). Falls back to
+// config.sumsub.defaultEnv when envName is not provided or invalid.
 function resolveEnv(envName) {
   const key = environments[envName] ? envName : defaultEnv;
-  const envConfig = environments[key];
-  if (!envConfig?.appToken || !envConfig?.secretKey) {
-    throw new Error(`Sumsub 环境 "${key}" 未配置 appToken/secretKey，请检查 .env`);
-  }
-  return { key, ...envConfig };
+  return { key, ...environments[key] };
 }
 
-// 当前请求已通过 runWithClientId() 绑定了 clientId、且该 (clientId, envName) 组合已被
-// ensureDynamicCredential() 预热时，优先使用动态多租户凭证；否则回退到今天的静态 .env 双环境配置
-// （clientId 未设置是绝大多数现有调用点的默认状态，行为与改造前完全一致）。
-// When the current request is bound to a clientId via runWithClientId() and
-// ensureDynamicCredential() has pre-warmed that (clientId, envName) pair, prefer the dynamic
-// multi-tenant credential; otherwise fall back to today's static two-environment .env config
-// (no clientId set is the default state for the overwhelming majority of existing call sites,
-// behavior is unchanged from before this feature).
+// 当前请求必须已通过 runWithClientId() 绑定 clientId、且该 (clientId, envName) 组合已被
+// ensureDynamicCredential() 从 sumsub_credentials 表预热出一条已注册凭证，否则一律报错——
+// 不再回退到静态 .env 双环境配置（那只是多租户凭证体系上线前的开发期脚手架，用户已确认
+// 正式使用后不应再作为兜底，2026-08-20）。
+// The current request must have a clientId bound via runWithClientId(), with
+// ensureDynamicCredential() having pre-warmed a registered credential for that
+// (clientId, envName) pair from the sumsub_credentials table — otherwise this throws. No more
+// falling back to the static two-environment .env config (that was only dev-era scaffolding
+// from before the multi-tenant credential system existed; user confirmed it should no longer
+// serve as a production fallback, 2026-08-20).
 function getService(envName) {
-  const clientId = requestContext.getCurrentClientId();
-  if (clientId) {
-    const dynamicKey = `${clientId}::${envName}`;
-    const dynamicSvc = dynamicServices.get(dynamicKey);
-    if (dynamicSvc) return dynamicSvc;
-  }
   const { key } = resolveEnv(envName);
-  return registry.get(key);
+  const clientId = requestContext.getCurrentClientId();
+  const dynamicSvc = clientId ? dynamicServices.get(`${clientId}::${key}`) : null;
+  if (!dynamicSvc) {
+    throw new Error(`未找到已注册的 Sumsub 凭证（clientId=${clientId || '(未绑定)'} env=${key}），请先在"Sumsub 凭证管理"中注册后重试`);
+  }
+  return dynamicSvc;
 }
 
 function sign(envConfig, method, path, bodyStr = '') {

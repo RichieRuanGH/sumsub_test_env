@@ -597,10 +597,40 @@ router.put('/workspaces/:workspaceId/sumsub-binding', async (req, res) => {
 // address cache card afterward. A sync failure (e.g. insufficient API Key permissions) is only
 // surfaced via vaultSync.error in the response — it doesn't affect the fact that the workspace
 // credential was already added successfully.
+// 2026-08-25 新增：写库前先探测一次这组凭证是否真的能通过 Fireblocks 鉴权（用户明确要求）——
+// 之前只在事后靠"测试连接"按钮手动发现配置错了，这里改成添加当下就能立刻拦住无效凭证，
+// 避免带着一组错误凭证进入 workspaceCache/_services 缓存（见 fireblocks-client.js 的
+// invalidateService() 注释里那次实测复现的坏缓存问题——早一步拦截，从源头减少复现概率）。
+// 探测失败直接 400，不写库、不触发下面的 Vault/白名单同步。
+// 2026-08-25 addition: probes whether this credential pair can actually authenticate against
+// Fireblocks before writing to the database (per explicit user request) — previously a
+// misconfigured credential was only ever discovered after the fact via the "test connectivity"
+// button; this now blocks an invalid pair right at add time, before it ever enters the
+// workspaceCache/_services caches (see the header comment on invalidateService() in
+// fireblocks-client.js for the stale-cache bug this helps avoid reproducing at the source). A
+// failed probe returns 400 outright, without writing to the database or triggering the Vault/
+// whitelist syncs below.
 router.post('/workspaces', async (req, res) => {
   try {
     const { id, label, apiKey, secretKeyPem } = req.body;
-    const entry = workspaceService.add({ id, label, apiKey, secretKeyPem });
+
+    try {
+      await fbClient.testCredentials({ apiKey, privateKey: secretKeyPem });
+    } catch (e) {
+      return res.status(400).json({
+        success: false,
+        error: `配置参数有问题，请检查后重新配置（Fireblocks 鉴权失败: ${e?.response?.data?.message || e?.response?.data || e.message}）`,
+      });
+    }
+
+    // 记下这个 id 之前用的 apiKey（若存在）——增/删都可能改变某个 id 对应的 apiKey，两个都要
+    // 从 _services 缓存里清掉，见 invalidateService() 注释
+    // Records the apiKey this id previously used (if any) — add/remove can both change which apiKey
+    // an id maps to, both need clearing from the _services cache, see invalidateService()'s comment
+    const previousApiKey = workspaceService.getCachedCreds(id)?.apiKey;
+    const entry = await workspaceService.add({ id, label, apiKey, secretKeyPem });
+    if (previousApiKey && previousApiKey !== apiKey) fbClient.invalidateService(previousApiKey);
+    fbClient.invalidateService(apiKey);
 
     let vaultSync = null;
     try {
@@ -706,7 +736,16 @@ router.patch('/workspaces/:id', (req, res) => {
 router.delete('/workspaces/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    const result = workspaceService.remove(id);
+    // 删除前先记下这个 id 当前用的 apiKey，删除成功后拿它清 fireblocks-client.js 的 _services
+    // 缓存——否则同一个 apiKey 之后被重新配置（哪怕换了正确的私钥）也会命中这个旧实例，
+    // 见 invalidateService() 注释里那次实测复现的问题
+    // Records the apiKey this id currently uses before deleting, to clear
+    // fireblocks-client.js's _services cache for it after a successful delete — otherwise
+    // reconfiguring the same apiKey later (even with the correct private key) would still hit this
+    // stale instance, see the header comment on invalidateService() for the reproduced case
+    const removedApiKey = workspaceService.getCachedCreds(id)?.apiKey;
+    const result = await workspaceService.remove(id);
+    if (removedApiKey) fbClient.invalidateService(removedApiKey);
 
     const warnings = [];
     let deletedVaultAddresses = 0;

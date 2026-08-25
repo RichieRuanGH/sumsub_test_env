@@ -317,9 +317,59 @@ async function testConnectivity(workspaceId) {
   return { accountCount: (data?.accounts || []).length };
 }
 
+/**
+ * 清除 _services 缓存里指定 apiKey 对应的已构建客户端实例——2026-08-25 修复：新增/删除一个
+ * Workspace 只更新了 fireblocks-workspace-service.js 自己的 workspaceCache（原始凭证），从未
+ * 通知过本文件这层"已用私钥构建好的签名客户端实例"缓存（第37行 _services，缓存键是 apiKey，
+ * 不感知私钥是否变过）。实测复现过：同一个 apiKey 先配错私钥、再删除、重新用同一个 apiKey
+ * 配上正确私钥，请求依然用第一次构建的（私钥错误的）旧实例签名，一直报 invalid signature，
+ * 直到进程重启才恢复——因为 cacheKey 是 apiKey，私钥变了但 apiKey 没变，命中的还是旧实例。
+ * 调用方（fireblocks-routes.js 的 POST/DELETE /workspaces 路由）在增/删凭证成功后调用本函数，
+ * 传入涉及到的 apiKey（增：新旧 apiKey 都传；删：被删除的 apiKey），下次 service() 调用时
+ * 因为缓存未命中会用最新的 workspaceCache 内容重新构建。
+ *
+ * Clears the already-built client instance cached under the given apiKey in _services — fixed
+ * 2026-08-25: adding/removing a Workspace only ever updated
+ * fireblocks-workspace-service.js's own workspaceCache (the raw credentials), never notifying this
+ * file's separate cache of "already-built, private-key-signed client instances" (the _services Map
+ * at line 37, keyed by apiKey, oblivious to whether the private key itself changed). Reproduced in
+ * practice: the same apiKey was first configured with a wrong private key, then deleted, then
+ * reconfigured with the correct private key under the same apiKey — requests kept signing with the
+ * first (wrong-key) instance, reporting invalid signature indefinitely, only recovering after a
+ * process restart — because the cache key is apiKey, and apiKey never changed even though the
+ * private key did. Callers (the POST/DELETE /workspaces routes in fireblocks-routes.js) call this
+ * after a credential add/delete succeeds, passing whichever apiKey(s) were involved (add: both the
+ * old and new apiKey; delete: the apiKey being removed) — the next service() call misses the cache
+ * and rebuilds fresh from the current workspaceCache contents.
+ */
+function invalidateService(apiKey) {
+  if (apiKey) _services.delete(apiKey);
+}
+
+/**
+ * 校验一组尚未保存的 apiKey+私钥是否能通过 Fireblocks 鉴权——供"添加 Workspace"表单在真正写库前
+ * 先做一次探测（2026-08-25 新增，用户明确要求），跟 testConnectivity() 的区别是那个测的是"已保存
+ * 到某个 workspaceId 下的凭证"，这个测的是"表单里刚填的、还没保存的一组凭证"，所以不经过
+ * resolveCreds(workspaceId)/_services 缓存，直接一次性构建一个用完即弃的客户端实例，不缓存、
+ * 不影响任何已保存 workspace 的现有实例。鉴权失败时原样把异常向上抛，由调用方决定如何提示。
+ *
+ * Validates a not-yet-saved apiKey+private-key pair against Fireblocks — used by the "Add
+ * Workspace" form to probe before actually writing to the database (added 2026-08-25 per explicit
+ * user request). Differs from testConnectivity(), which tests credentials already saved under a
+ * workspaceId — this tests a pair fresh out of the form, not yet saved, so it bypasses
+ * resolveCreds(workspaceId)/the _services cache entirely and builds a disposable, uncached client
+ * instance for this one check only, never touching any already-saved workspace's existing instance.
+ * On auth failure the exception is rethrown as-is, the caller decides how to surface it.
+ */
+async function testCredentials({ apiKey, privateKey, apiUrl }) {
+  const instance = FireblocksAuthModule.forRoot({ apiKey, privateKey, apiUrl: apiUrl || 'https://api.fireblocks.io' }).service;
+  const data = await instance.get('/v1/vault/accounts_paged?limit=1');
+  return { accountCount: (data?.accounts || []).length };
+}
+
 module.exports = {
   isConfigured, isKnownWorkspace, getVaultAddress, listVaultAccounts, getTransaction,
   freezeTransaction, unfreezeTransaction, createTransaction, getService, getSupportedAssets,
   getExternalWalletAsset, getInternalWalletAsset, listExternalWallets, listInternalWallets,
-  getAssetDetails, testConnectivity,
+  getAssetDetails, testConnectivity, invalidateService, testCredentials,
 };

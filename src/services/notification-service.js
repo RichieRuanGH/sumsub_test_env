@@ -97,4 +97,6 @@ module.exports = {
   sendTrApplicationApprovedEmail: async (...args) => (await pickModule()).sendTrApplicationApprovedEmail(...args),
   sendTrApplicationOnHoldEmail: async (...args) => (await pickModule()).sendTrApplicationOnHoldEmail(...args),
   sendTrApplicationRejectedEmail: async (...args) => (await pickModule()).sendTrApplicationRejectedEmail(...args),
+  sendTrSubmissionFailedEmail: async (...args) => (await pickModule()).sendTrSubmissionFailedEmail(...args),
+  sendTrApplicationCancelledEmail: async (...args) => (await pickModule()).sendTrApplicationCancelledEmail(...args),
 };

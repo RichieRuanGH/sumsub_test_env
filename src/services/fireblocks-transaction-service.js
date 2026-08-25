@@ -24,6 +24,7 @@ const companyClientPersist       = require('./company-client-persistence-service
 const counterpartyDirectory      = require('./counterparty-directory-service');
 const inboundFreezePersist       = require('./inbound-freeze-persistence-service');
 const levelSettings              = require('./level-settings-service');
+const trApplicationNotify        = require('./tr-application-notify-service');
 
 /**
  * 解析 source/destination 其中一端(entity)的原始链上地址,当 webhook payload 未直接带
@@ -326,17 +327,17 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     let sdkUrl           = null;
     let sumsubApplicantId = null;
     // Step 0 命中的已登记公司客户（若有），在函数末尾发邮件时也会用到（收件邮箱优先用其
-    // notify_email、称呼优先用其 company name）——声明在这个外层作用域，与下面 userId 复用逻辑
-    // 各自独立判断：identity 复用要求 KYB 已通过（身份安全考量），但邮件称呼/收件地址只要求
-    // "是已登记客户"这一件事，不看 KYB 状态（与出金自动化的 KYB 网关调整保持同一逻辑，见
-    // company-outbound-service.js 2026-08-07 的修复）。
+    // notify_email、称呼优先用其 company name）——声明在这个外层作用域。identity 复用（下面
+    // userId 赋值）和邮件称呼/收件地址现在用的是同一个判断依据——"是不是已登记客户"（有
+    // sumsub_applicant_id），都不看 KYB 状态（与出金自动化 company-outbound-service.js
+    // 2026-08-07 的调整、以及本文件 2026-08-24 的修复保持一致）。
     // The registered company client matched in Step 0 (if any) — also used when sending the email
     // at the end of this function (prefer its notify_email as the recipient, its company name as
-    // the greeting). Declared in this outer scope; judged independently from the userId-reuse logic
-    // below: identity reuse requires KYB already approved (an identity-safety concern), but the
-    // email greeting/recipient only cares about "is this a registered client", regardless of KYB
-    // status (consistent with the KYB-gate adjustment on the outbound automation side, see the
-    // 2026-08-07 fix in company-outbound-service.js).
+    // the greeting). Declared in this outer scope. Identity reuse (the userId assignment below) and
+    // the email greeting/recipient now share the same criterion — "is this a registered client"
+    // (has a sumsub_applicant_id) — neither looks at KYB status (consistent with the 2026-08-07
+    // adjustment on the outbound automation side in company-outbound-service.js, and this file's
+    // own 2026-08-24 fix).
     let inboundClient = null;
 
     // 步骤0：收款地址若命中已登记的本公司客户 Payment Method，复用其已审核通过的身份，
@@ -345,25 +346,35 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     // 登记表 + 同一个 findClientByVaultOrAddress() 查询，只是这里按入金收款方
     // destinationVaultAccountId/toWallet 匹配，出金那边按发送方 sourceVaultAccountId/fromWallet
     // 匹配——实现"登记的客户资料 + Payment Method 出入金两个方向都会被检查"。
-    // 只在 KYB 已通过时才复用（未通过说明 Sumsub 那边的 applicant 可能还未创建/审核完成，
-    // 直接复用反而会让下面的直接提交 API 报错，不如让原有的匿名兜底流程接管更安全）。
+    // 2026-08-24 修复：不再要求 KYB 已通过才复用身份——只要 Sumsub 侧已经有这个客户的
+    // sumsub_applicant_id（客户创建成功那一刻就写入，不依赖 KYB 审核结果），就可以复用；
+    // kyb_status 只用于「本公司客户管理」列表展示审核进度，不再作为本处的前置阻塞条件。
+    // 与出金 companyOutboundService.tryHandle() 2026-08-07 的同一调整保持一致（用户已确认）——
+    // 这行之前一直写着"与出金 KYB 网关调整保持同一逻辑"，但代码实际从未跟上，是遗留下来的
+    // 不一致，用户 2026-08-24 指出后修复。
     // Step 0: if the recipient address matches an already-registered company client's Payment
-    // Method, reuse its already-approved identity instead of falling back to a freshly generated
-    // fb_${txnId} placeholder that creates a brand-new anonymous applicant.
+    // Method, reuse its identity instead of falling back to a freshly generated fb_${txnId}
+    // placeholder that creates a brand-new anonymous applicant.
     // Reuses the same travel_rule_company_client_vaults registry + the same
     // findClientByVaultOrAddress() lookup as outbound's companyOutboundService.tryHandle() — just
     // matched via the inbound recipient's destinationVaultAccountId/toWallet instead of outbound's
     // sender-side sourceVaultAccountId/fromWallet — so the registered client + Payment Method
     // records get checked on both the inbound and outbound side.
-    // Only reused when KYB is already approved (not yet approved may mean the Sumsub-side applicant
-    // doesn't exist yet / hasn't finished review — reusing it would just make the direct-submit API
-    // below error out; safer to let the existing anonymous fallback flow take over).
+    //
+    // Fixed 2026-08-24: no longer requires KYB to be approved before reusing identity — as long as
+    // Sumsub already has this client's sumsub_applicant_id (written the moment the client is
+    // created, independent of the KYB review outcome), it can be reused; kyb_status now only
+    // surfaces review progress on the "Company Client Management" list, no longer a precondition
+    // gate here. Matches the same 2026-08-07 adjustment already made on the outbound side in
+    // companyOutboundService.tryHandle() (user-confirmed) — this comment always claimed parity with
+    // that fix, but the code itself never actually caught up until the user flagged the mismatch on
+    // 2026-08-24.
     try {
       inboundClient = await companyClientPersist.findClientByVaultOrAddress(
         txnInfo.workspaceId, txnInfo.destinationVaultAccountId, txnInfo.toWallet
       );
-      if (inboundClient && inboundClient.kyb_status === 'approved') {
-        console.log(`[FB] 入金：收款地址命中已登记公司客户 (clientId=${inboundClient.id}, externalUserId=${inboundClient.external_user_id})`);
+      if (inboundClient && inboundClient.sumsub_applicant_id) {
+        console.log(`[FB] 入金：收款地址命中已登记公司客户 (clientId=${inboundClient.id}, externalUserId=${inboundClient.external_user_id}, kybStatus=${inboundClient.kyb_status})`);
         txnInfo.userId = inboundClient.external_user_id;
       }
     } catch (e) {
@@ -550,6 +561,20 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
         } catch (sdkErr) {
           console.error('[FB] 入金：WebSDK 生成失败:', sdkErr?.response?.data || sdkErr.message);
           trStatus = 'error';
+          // 直接 API 和 WebSDK 兜底都失败——彻底没有任何链接/记录产生，下面步骤4的邮件逻辑
+          // 会因为 sdkUrl 为空直接跳过（"暂无需客户操作的链接，跳过通知邮件"），这是四个提交
+          // 入口里唯一一个连提交失败都完全没有通知的场景，单独在这里补一封
+          // Both the direct API and the WebSDK fallback failed — nothing at all was produced. Step
+          // 4's email logic below will skip outright since sdkUrl stays empty ("no link needing
+          // customer action, skipping notification email") — this was the one submission entry
+          // point out of four where an outright submission failure had zero notification; added here
+          await trApplicationNotify.notifySubmissionFailed({
+            scenario: 'automated_inbound', direction: 'in',
+            applicantLabel: inboundClient?.company_info?.companyName || txnInfo.userId, applicantWallet: txnInfo.toWallet,
+            counterpartyLabel: txnInfo.counterpartyDirectoryEntry?.label, counterpartyWallet: txnInfo.fromWallet,
+            amount: txnInfo.amount, currencyCode: txnInfo.currencyCode, cryptoChain: txnInfo.cryptoChain,
+            errorMessage: JSON.stringify(sdkErr?.response?.data || sdkErr.message),
+          });
         }
       }
     } else if (!existingIn.found) {
@@ -697,7 +722,27 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
 
   if (counterpartyProfile) {
     console.log(`[FB] 分支1（全自动）：已有受益人档案 (applicantId=${applicant.id})，直接提交 TR`);
-    const result = await trService.submitTravelRuleAutomated(applicant, txnInfo, counterpartyProfile, envName);
+    // 此前这里没有 try/catch——提交失败会一路冒泡到 webhook 顶层的 catch-all，只打日志，没有任何
+    // 通知，是四个提交入口里唯一一个连"提交失败"都完全无声的。补上，失败仍然继续往上抛（不改变
+    // 既有的错误传播行为，只是在抛出前补一封内部通知邮件，见 tr-application-notify-service.js）。
+    // No try/catch previously existed here — a submission failure would bubble all the way up to
+    // the webhook's top-level catch-all, only logged, with zero notification — the one submission
+    // entry point out of four that was completely silent even on outright failure. Added here; the
+    // error still propagates afterward (existing propagation behavior unchanged), just with an
+    // internal notification email sent first (see tr-application-notify-service.js).
+    let result;
+    try {
+      result = await trService.submitTravelRuleAutomated(applicant, txnInfo, counterpartyProfile, envName);
+    } catch (e) {
+      await trApplicationNotify.notifySubmissionFailed({
+        scenario: 'automated_outbound_branch1', direction: 'out',
+        applicantLabel: applicant.id, applicantWallet: txnInfo.fromWallet,
+        counterpartyLabel: counterpartyProfile.counterparty_info?.fullName, counterpartyWallet: txnInfo.toWallet,
+        amount: txnInfo.amount, currencyCode: txnInfo.currencyCode, cryptoChain: txnInfo.cryptoChain,
+        errorMessage: JSON.stringify(e?.response?.data || e.message),
+      });
+      throw e;
+    }
     console.log(`[FB] 分支1 完成：applicantId=${applicant.id}`);
 
     // 登记待回传哈希条目：全自动提交此时已知 Sumsub KYT 记录 ID，只等链上交易完成

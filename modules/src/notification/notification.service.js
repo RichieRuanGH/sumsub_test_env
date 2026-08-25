@@ -863,6 +863,90 @@ class NotificationService {
     console.log(`[NotificationModule] TR 拒绝通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
     return mailInfo;
   }
+
+  /**
+   * 提交阶段本身就失败（还没拿到 kytTxnId，Sumsub 连交易记录都没建成功）的通知邮件——覆盖
+   * Created/Approved/OnHold/Rejected 四个 webhook 驱动的通知永远够不到的盲区（那四个都要求先有
+   * kytTxnId）。四条提交入口（手动出金/手动入金/自动化出金场景1/通用分支1、自动化入金）传入的
+   * 身份/钱包信息形状各不相同（有的是完整 applicant 对象，有的只有 wallet 字符串），所以这里用
+   * 扁平的字符串字段而不是 buildTrCommonRows() 期望的 Sumsub record 形状，调用方按各自实际能拿到
+   * 的信息填，拿不到就留空，本方法只管展示。
+   *
+   * Notification for when the submission itself fails (before a kytTxnId is ever obtained — Sumsub
+   * never even created a transaction record) — covers the blind spot the four webhook-driven
+   * notifications (Created/Approved/OnHold/Rejected) can never reach (all four require a kytTxnId to
+   * exist first). The four submission entry points (manual outbound / manual inbound / automated
+   * outbound Scenario 1 & generic Branch 1 / automated inbound) each have differently-shaped
+   * identity/wallet info on hand at the point of failure (some have a full applicant object, some
+   * only a wallet string) — so this uses flat string fields instead of the Sumsub record shape
+   * buildTrCommonRows() expects; callers fill in whatever they actually have, leaving the rest
+   * blank, and this method only renders.
+   */
+  async sendTrSubmissionFailedEmail({
+    toEmail, scenario, direction, errorMessage,
+    applicantLabel, applicantWallet, counterpartyLabel, counterpartyWallet,
+    amount, currencyCode, cryptoChain,
+  }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const attemptedAt = new Date().toISOString().replace('T', ' ').replace('Z', ' UTC');
+    const rows = [
+      ['Flow', scenario || '-'],
+      ['Direction', direction ? direction.toUpperCase() : '-'],
+      ['Amount', amount != null ? `${amount} ${currencyCode || ''}` : '-'],
+      ['Chain', cryptoChain || currencyCode || '-'],
+      ['Our Client (Applicant)', `${applicantLabel || '-'}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${applicantWallet || '-'}</span>`],
+      ['Counterparty', `${counterpartyLabel || '-'}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${counterpartyWallet || '-'}</span>`],
+      ['Error', errorMessage || '-'],
+      ['Attempted At', attemptedAt],
+    ];
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '🛑', title: 'Travel Rule Submission Failed',
+      subtitle: 'Sumsub never created a transaction record for this attempt',
+      gradientFrom: '#991b1b', gradientTo: '#450a0a', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Submission Failed (${scenario || 'unknown flow'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] TR 提交失败通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  /**
+   * 出金/入金 Travel Rule 记录被人工取消（POST /txns/:txnId/cancel 成功）后的内部通知邮件——
+   * cancelled 是 travelRuleInfo.status 的终态之一，跟 Created/Approved/OnHold/Rejected 四个
+   * webhook 驱动的通知平级，但取消不是 Sumsub 推 webhook 告诉我们的，是我们自己调用取消接口后
+   * 才知道的，所以由调用方（tr-routes.js 的 cancel 路由）在取消成功后直接调用，而不是走
+   * handleTrWebhookPayload() 那套 webhook 分发。
+   *
+   * Internal notification for when an outbound/inbound Travel Rule record is manually cancelled
+   * (POST /txns/:txnId/cancel succeeds) — cancelled is one of the terminal travelRuleInfo.status
+   * values, on par with the four webhook-driven Created/Approved/OnHold/Rejected notifications, but
+   * cancellation isn't something Sumsub pushes a webhook to tell us about — we only know because we
+   * ourselves called the cancel endpoint — so the caller (the cancel route in tr-routes.js) invokes
+   * this directly right after a successful cancel, rather than going through
+   * handleTrWebhookPayload()'s webhook dispatch.
+   */
+  async sendTrApplicationCancelledEmail({ toEmail, record }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const data = record?.data || {};
+    const rows = this.buildTrCommonRows(record);
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '🚫', title: 'Travel Rule Application Cancelled',
+      subtitle: 'Sender decided not to proceed with the on-chain transfer',
+      gradientFrom: '#6b7280', gradientTo: '#374151', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Application Cancelled (${data.txnId || record?.id || 'N/A'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] TR 取消通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
 }
 
 module.exports = { NotificationService };

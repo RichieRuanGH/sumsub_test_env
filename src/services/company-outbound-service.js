@@ -25,6 +25,7 @@ const trHashSync        = require('./tr-hash-sync-service');
 const counterpartyCapture = require('./counterparty-profile-capture-service');
 const notify             = require('./notification-service');
 const levelSettings      = require('./level-settings-service');
+const trApplicationNotify = require('./tr-application-notify-service');
 
 const SCENARIO = 'company_out_company';
 
@@ -182,6 +183,13 @@ async function tryHandle(txnInfo, envName) {
         scenario: SCENARIO, fbTxnId: txnInfo.txnId, companyClientId: client.id,
         sumsubApplicantId: client.sumsub_applicant_id, fromWallet: txnInfo.fromWallet, toWallet: txnInfo.toWallet,
         amount: txnInfo.amount, currencyCode: txnInfo.currencyCode, matchStatus: 'error',
+        errorMessage: JSON.stringify(e?.response?.data || e.message),
+      });
+      await trApplicationNotify.notifySubmissionFailed({
+        scenario: 'automated_outbound_scenario1', direction: 'out',
+        applicantLabel: client.company_info?.companyName, applicantWallet: txnInfo.fromWallet,
+        counterpartyLabel: counterpartyProfile.counterparty_info?.fullName, counterpartyWallet: txnInfo.toWallet,
+        amount: txnInfo.amount, currencyCode: txnInfo.currencyCode, cryptoChain: txnInfo.cryptoChain,
         errorMessage: JSON.stringify(e?.response?.data || e.message),
       });
       return { handled: true, action: 'company_auto_submit_error', applicantId: client.sumsub_applicant_id, txnInfo };

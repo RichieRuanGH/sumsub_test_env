@@ -206,4 +206,74 @@ async function notifyRejected(payload, record, envName) {
   }
 }
 
-module.exports = { isProjectInitiated, notifyCreated, notifyApproved, notifyOnHold, notifyRejected };
+/**
+ * 提交阶段本身就失败（Sumsub 连交易记录/kytTxnId 都没建成功）的通知——覆盖 Created/Approved/
+ * OnHold/Rejected 四个 webhook 驱动的通知永远够不到的盲区，那四个的前置条件都是"先有 kytTxnId"，
+ * 而提交失败根本拿不到这个 ID。四个提交入口（手动出金/手动入金/自动化出金场景1、通用分支1/
+ * 自动化入金两次失败）各自在自己的 catch 块里直接调用本函数，不经过 handleTrWebhookPayload()。
+ * 不做"是否本项目发起"判断（调用方本身就是本项目的四个提交入口，不存在对手方触发的可能）、
+ * 也不去重（每次真实的提交尝试失败都是独立事件，不存在 webhook 重推的概念）。
+ *
+ * Notification for when the submission itself fails (Sumsub never even created a transaction
+ * record / kytTxnId) — covers the blind spot the four webhook-driven notifications
+ * (Created/Approved/OnHold/Rejected) can never reach, since all four require a kytTxnId to exist
+ * first, and a failed submission never gets one. The four submission entry points (manual outbound
+ * / manual inbound / automated outbound Scenario 1 & generic Branch 1 / automated inbound's second
+ * failure) each call this directly from their own catch block, bypassing
+ * handleTrWebhookPayload() entirely. No "initiated by this project" check (the callers are
+ * themselves this project's four submission entry points — there's no possibility of a
+ * counterparty-triggered call here) and no dedup (each real submission failure is its own distinct
+ * event — there's no webhook-redelivery concept to guard against).
+ */
+async function notifySubmissionFailed({
+  scenario, direction, errorMessage,
+  applicantLabel, applicantWallet, counterpartyLabel, counterpartyWallet,
+  amount, currencyCode, cryptoChain,
+}) {
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return;
+  try {
+    await notify.sendTrSubmissionFailedEmail({
+      toEmail, scenario, direction, errorMessage,
+      applicantLabel, applicantWallet, counterpartyLabel, counterpartyWallet,
+      amount, currencyCode, cryptoChain,
+    });
+  } catch (e) {
+    console.error(`[TR Application Notify] 提交失败通知邮件发送失败 (scenario=${scenario}):`, e?.response?.data || e.message);
+  }
+}
+
+/**
+ * TR 记录被人工取消（POST /txns/:txnId/cancel 成功）后的通知——cancelled 不是 Sumsub 推 webhook
+ * 告诉我们的，是调用取消接口成功那一刻才知道，所以由 tr-routes.js 的 cancel 路由在取消成功后
+ * 直接调用，不经过 handleTrWebhookPayload()。调用方本身就是操作员对着本项目自己的交易点取消，
+ * 不存在"是不是本项目发起"的疑问，跳过 isProjectInitiated() 判断；去重仍然保留——同一笔交易
+ * 理论上不应该被取消两次，但防止 Sumsub 一侧偶发重复响应导致的重复调用。
+ *
+ * Notification for when a TR record is manually cancelled (POST /txns/:txnId/cancel succeeds) —
+ * cancellation isn't something Sumsub pushes a webhook to tell us about, we only know the instant
+ * the cancel call itself succeeds, so the cancel route in tr-routes.js calls this directly right
+ * after, bypassing handleTrWebhookPayload(). The caller is by definition an operator cancelling one
+ * of this project's own transactions, so there's no "initiated by this project" question —
+ * isProjectInitiated() is skipped; dedup is still kept — a transaction shouldn't be cancellable
+ * twice, but this guards against an occasional duplicate call on Sumsub's side.
+ */
+async function notifyCancelled(kytTxnId, record, envName) {
+  if (!kytTxnId) return;
+  if (await alreadyNotified(kytTxnId, 'notify_cancelled')) return;
+
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return;
+
+  try {
+    await notify.sendTrApplicationCancelledEmail({ toEmail, record });
+    await markNotified(kytTxnId, envName, 'notify_cancelled');
+  } catch (e) {
+    console.error(`[TR Application Notify] 取消通知邮件发送失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+}
+
+module.exports = {
+  isProjectInitiated, notifyCreated, notifyApproved, notifyOnHold, notifyRejected,
+  notifySubmissionFailed, notifyCancelled,
+};

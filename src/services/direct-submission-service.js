@@ -28,6 +28,7 @@
 const { sumsubPost } = require('./sumsub-client');
 const dbClient = require('./db-client');
 const levelSettings = require('./level-settings-service');
+const trApplicationNotify = require('./tr-application-notify-service');
 
 /** 按 individual/company 类型组装身份字段（firstName/lastName 或 fullName，及其 En 变体） */
 /** Assembles identity fields by individual/company type (firstName/lastName or fullName, plus their En variants) */
@@ -154,6 +155,21 @@ async function submitDirect(params) {
     return { ...result, _requestBody: requestBody };
   } catch (e) {
     await persistAttempt({ scenario, direction, env, applicant, counterparty, amount, currencyCode, cryptoChain, contractAddress, requestBody, responseBody: e?.response?.data || { message: e.message }, success: false });
+    // 提交失败还拿不到 kytTxnId，四个 webhook 驱动的通知够不到这里，单独补一封内部通知邮件
+    // （见 tr-application-notify-service.js 头部注释），不影响本函数原有的异常传播行为
+    // A failed submission never gets a kytTxnId, so the four webhook-driven notifications can't
+    // reach this case — send a standalone internal notification email here (see the header comment
+    // on tr-application-notify-service.js); doesn't change this function's existing exception
+    // propagation
+    await trApplicationNotify.notifySubmissionFailed({
+      scenario: 'manual_outbound', direction: direction || 'out',
+      applicantLabel: applicant.fullName || [applicant.firstName, applicant.lastName].filter(Boolean).join(' ') || applicant.externalUserId,
+      applicantWallet: applicant.accountId,
+      counterpartyLabel: counterparty.fullName || [counterparty.firstName, counterparty.lastName].filter(Boolean).join(' '),
+      counterpartyWallet: counterparty.accountId,
+      amount, currencyCode, cryptoChain,
+      errorMessage: JSON.stringify(e?.response?.data || e.message),
+    });
     throw e;
   }
 }

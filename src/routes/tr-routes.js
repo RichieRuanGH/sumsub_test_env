@@ -608,6 +608,13 @@ router.post('/txns/inbound', wrap(async req => {
       }));
     } catch (e) {
       await inboundCheckSubmission.persistAttempt({ ...persistParams, responseBody: e?.response?.data || { message: e.message }, success: false });
+      await trApplicationNotify.notifySubmissionFailed({
+        scenario: 'manual_inbound', direction: 'in',
+        applicantLabel: userName, applicantWallet: toWallet,
+        counterpartyWallet: fromWallet,
+        amount: parseFloat(amount), currencyCode, cryptoChain,
+        errorMessage: JSON.stringify(e?.response?.data || e.message),
+      });
       throw e;
     }
 
@@ -630,6 +637,13 @@ router.post('/txns/inbound', wrap(async req => {
         tokenData = await trService.initInboundWebSDK({ ...txnInfo, levelName: await levelSettings.getTrLevelName() }, resolvedEnv);
       } catch (e) {
         await inboundCheckSubmission.persistAttempt({ ...persistParams, applicantId: applicant?.id, responseBody: e?.response?.data || { message: e.message }, success: false });
+        await trApplicationNotify.notifySubmissionFailed({
+          scenario: 'manual_inbound', direction: 'in',
+          applicantLabel: userName, applicantWallet: toWallet,
+          counterpartyWallet: fromWallet,
+          amount: parseFloat(amount), currencyCode, cryptoChain,
+          errorMessage: JSON.stringify(e?.response?.data || e.message),
+        });
         throw e;
       }
 
@@ -670,6 +684,13 @@ router.post('/txns/inbound', wrap(async req => {
       return result;
     } catch (e) {
       await inboundCheckSubmission.persistAttempt({ ...persistParams, applicantId: applicant?.id, responseBody: e?.response?.data || { message: e.message }, success: false });
+      await trApplicationNotify.notifySubmissionFailed({
+        scenario: 'manual_inbound', direction: 'in',
+        applicantLabel: userName, applicantWallet: toWallet,
+        counterpartyLabel: directoryEntry.label, counterpartyWallet: fromWallet,
+        amount: parseFloat(amount), currencyCode, cryptoChain,
+        errorMessage: JSON.stringify(e?.response?.data || e.message),
+      });
       throw e;
     }
   });
@@ -889,9 +910,23 @@ router.get('/txns/:txnId/status-history', wrap(async req => withResolvedCredenti
 // {txnId} here is Sumsub's own transaction id (i.e. kytTxnId)
 router.post('/txns/:txnId/cancel', wrap(async req => {
   const env = req.query.env || req.body?.env;
-  return withResolvedCredential(req, env, async (resolvedEnv) =>
-    sumsubPost(`/resources/api/tr/${encodeURIComponent(await resolveTxnId(req.params.txnId, resolvedEnv))}/cancel`, {}, resolvedEnv)
-  );
+  return withResolvedCredential(req, env, async (resolvedEnv) => {
+    const kytTxnId = await resolveTxnId(req.params.txnId, resolvedEnv);
+    const result = await sumsubPost(`/resources/api/tr/${encodeURIComponent(kytTxnId)}/cancel`, {}, resolvedEnv);
+    // 取消不是 webhook 推来的，是这次调用成功那一刻才知道——查一次交易详情供通知邮件展示，
+    // 查询失败不影响取消本身已经成功这个事实，只是通知邮件里的字段会缺失
+    // Cancellation isn't pushed via webhook — we only know the instant this call succeeds. Fetches
+    // the transaction detail for the notification email's display fields; a fetch failure doesn't
+    // affect the fact that the cancellation itself already succeeded, it just leaves those fields blank
+    let record = null;
+    try {
+      record = await trService.getKytTransaction(kytTxnId, resolvedEnv);
+    } catch (e) {
+      console.warn(`[TR Route] 取消后查询交易详情失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+    }
+    await trApplicationNotify.notifyCancelled(kytTxnId, record, resolvedEnv);
+    return result;
+  });
 }));
 
 // PATCH /api/tr/txns/:txnId/hash — 手动补全区块链交易 Hash（paymentTxnId），使状态从 completed 变为 finished

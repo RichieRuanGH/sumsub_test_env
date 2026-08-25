@@ -40,6 +40,7 @@ const sumsubClient = require('../services/sumsub-client');
 const requestContext = require('../services/sumsub-request-context');
 const levelSettings = require('../services/level-settings-service');
 const trCompletionNotify = require('../services/tr-completion-notify-service');
+const trApplicationNotify = require('../services/tr-application-notify-service');
 
 const router = express.Router();
 
@@ -1011,13 +1012,40 @@ async function handleTrWebhookPayload(payload, envName) {
   // Every TR-related webhook carrying a kytTxnId gets a status-event row (regardless of which
   // branch below handles it), feeding GET /api/tr/txns/:txnId/status-history; runs alongside the
   // specific business handling below without affecting it
+  // 供本函数末尾各 notifyXxx() 调用复用，避免同一个 kytTxnId 在同一次 webhook 处理里被
+  // getKytTransaction() 查两次——见下面 if 块内的赋值
+  // Reused by the notifyXxx() calls further down in this function, avoiding a second
+  // getKytTransaction() call for the same kytTxnId within one webhook's processing — see the
+  // assignment inside the if block below
+  let trDetail = null;
   if (payload.kytTxnId) {
+    // "TR实时监控"面板需要每条事件都带上 direction + travelRuleInfo.status 子状态——这两个字段
+    // 都不在 webhook payload 本身里，需要额外查一次交易详情（GET /resources/kyt/txns/{id}/one）。
+    // 独立的一次查询，不复用下面分支各自的查询结果（各分支查询时机/条件不同，见各自注释），
+    // 失败静默降级（该笔记录这两个字段留空，不影响其余字段落库，也不影响下方业务处理）。
+    // The "TR real-time monitor" panel needs every event to carry direction + the
+    // travelRuleInfo.status sub-status — neither is in the webhook payload itself, both require an
+    // extra transaction-detail fetch. A standalone query, not reused from the branch-specific
+    // queries below (different timing/conditions per branch, see their own comments); fails
+    // silently (this row's two fields are left blank, doesn't affect the rest of the row or the
+    // business handling below).
+    let direction = null, travelRuleStatus = null;
+    try {
+      trDetail = await trService.getKytTransaction(payload.kytTxnId, envName);
+      direction = trDetail?.data?.info?.direction || null;
+      travelRuleStatus = trDetail?.travelRuleInfo?.status || null;
+    } catch (e) {
+      console.warn(`[TR Webhook] 监控面板补充字段查询失败 (kytTxnId=${payload.kytTxnId}):`, e?.response?.data || e.message);
+    }
     await trStatusEvents.record({
       kytTxnId: payload.kytTxnId, env: envName,
       eventType: 'webhook', webhookType: trType, reviewStatus: trType,
       reviewAnswer: trType === 'applicantKytTxnApproved' ? 'GREEN'
                    : trType === 'applicantKytTxnRejected' ? 'RED' : null,
       rawPayload: payload,
+      applicantId: payload.applicantId || null,
+      fbTxnId: payload.kytDataTxnId || null,
+      direction, travelRuleStatus,
     });
   }
 
@@ -1073,6 +1101,9 @@ async function handleTrWebhookPayload(payload, envName) {
       // 写入数据库供下次同一 (applicant, 对方钱包) 命中新分支1（全自动）
       // and write it to the database so the next transaction with the same (applicant, counterparty wallet) hits the new Branch 1 (fully automated)
       await counterpartyCapture.handleApplicantKytTxnApprovedWebhook(payload);
+      await trApplicationNotify.notifyApproved(payload, trDetail, envName);
+    } else {
+      await trApplicationNotify.notifyRejected(payload, trDetail, envName);
     }
   } else if (trType === 'applicantKytOnHold') {
     // 交易被挂起，需人工审核（入金预检 Step 4 交叉核对结果之一）——保持冻结，标记待人工处理
@@ -1088,6 +1119,7 @@ async function handleTrWebhookPayload(payload, envName) {
     // internally first to decide, returns immediately on no match), running alongside the two
     // on-hold handlers above without interfering
     await unhostedWalletService.handleOnHold(payload, envName);
+    await trApplicationNotify.notifyOnHold(payload, trDetail, envName);
   } else if (trType === 'applicantKytTxnDataChanged') {
     // 交易数据发生变更 —— 仅刷新预检记录快照，不触发状态跳转
     // Transaction data changed — only refreshes the precheck record snapshot, no state transition
@@ -1127,6 +1159,7 @@ async function handleTrWebhookPayload(payload, envName) {
     await trHashSync.handleApplicantKytTxnCreatedWebhook(payload, envName);
     await counterpartyCapture.handleApplicantKytTxnCreatedWebhook(payload, envName);
     await freezeCoordinator.handleApplicantKytTxnCreatedWebhook(payload, envName);
+    await trApplicationNotify.notifyCreated(payload, trDetail, envName);
     // 若以上两个都判定"非本系统自主提交" → 视为对手方主动发起的入金预检请求，
     // 走 Step 2-3（取详情 + 钱包归属权确认）并登记预检记录（内部会自行判断是否需要介入）
     // If both of the above determine "not one of our own self-initiated submissions" → treat as a
@@ -1142,5 +1175,18 @@ async function handleTrWebhookPayload(payload, envName) {
 router.get('/webhook/recent', (req, res) => {
   res.json({ success: true, data: trEventLog.recent(20) });
 });
+
+// GET /api/tr/status-events — "TR实时监控"面板：跨交易分页浏览全量状态事件流（每条 webhook
+// 落一条独立记录，不覆盖，见 trStatusEvents.record() 头部注释），支持按方向/webhook类型/各类ID筛选。
+// GET /api/tr/status-events — "TR real-time monitor" panel: cross-transaction paginated browsing of
+// the full status-event stream (every webhook gets its own row, never overwritten — see the header
+// comment on trStatusEvents.record()), filterable by direction/webhook type/various IDs.
+router.get('/status-events', wrap(async req => {
+  const { direction, webhookType, kytTxnId, applicantId, fbTxnId, txnId, env, limit, offset } = req.query;
+  return trStatusEvents.listFiltered({
+    direction, webhookType, kytTxnId, applicantId, fbTxnId, txnId, env,
+    limit: limit ? parseInt(limit) : 50, offset: offset ? parseInt(offset) : 0,
+  });
+}));
 
 module.exports = router;

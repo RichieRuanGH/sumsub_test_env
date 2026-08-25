@@ -1,0 +1,209 @@
+'use strict';
+/**
+ * 本项目发起的每一笔 Travel Rule 申请（自动化出入金 + 手动出入金）在 Created/Approved/OnHold/
+ * Rejected 四个阶段的内部通知邮件——收件人固定是 Level 配置页设置的 completionNotifyEmail
+ * （运营/合规内部邮箱），不是客户。用户在 2026-08-22 明确要求：不论自动化还是手动补单，只要是
+ * 我们自己提交/触发的 Travel Rule 记录都要覆盖；跟 Travel Rule 无关的 KYC 类 KYT 事件、以及
+ * 对手方 VASP 主动发起的入金预检（不是"我们发起"的）都不算。
+ *
+ * "是不是本项目发起"的判断复用了"TR实时监控"面板（见 tr-status-event-service.js 的
+ * listFiltered()）验证过的同一套规则，按来源分两条路径：
+ *   - kytTxnType==='travelRule'（排除 KYC 等无关事件，两条路径都必须满足）
+ *   - 且 (kytDataTxnId 是 direct_/manual_in_ 前缀的手动补单  或  kytTxnId 能在
+ *     travel_rule_fireblocks_transactions 查到对应真实 Fireblocks 交易)
+ *
+ * 每种通知各自去重：同一 kytTxnId 只发一次，靠 travel_rule_status_events 里专属的
+ * notify_created/notify_approved/notify_onhold/notify_rejected 这几个 event_type 值做标记
+ * （与 unhosted-wallet-service.js 的 alreadySentWebSdkLink() 同一套思路），避免 Sumsub webhook
+ * 重推导致重复发信。
+ *
+ * This project's every Travel Rule application (automated + manual, both directions) — internal
+ * notification emails at each of the Created/Approved/OnHold/Rejected stages. Recipient is always
+ * the fixed completionNotifyEmail configured on the Level Config page (an internal ops/compliance
+ * mailbox), never a customer. Per the user's explicit 2026-08-22 requirement: covers every Travel
+ * Rule record we ourselves submitted/triggered, whether automated or manually backfilled; excludes
+ * KYC-type KYT noise and counterparty-VASP-initiated inbound prechecks (not "initiated by us").
+ *
+ * "Initiated by this project" reuses the exact rule already validated for the "TR real-time
+ * monitor" panel (see listFiltered() in tr-status-event-service.js), split by source:
+ *   - kytTxnType==='travelRule' (excludes KYC etc., required either way)
+ *   - AND (kytDataTxnId prefixed direct_/manual_in_ (manual backfill) OR kytTxnId resolves to a
+ *     real Fireblocks transaction in travel_rule_fireblocks_transactions)
+ *
+ * Each notification type dedups independently: at most one send per kytTxnId, tracked via
+ * dedicated notify_created/notify_approved/notify_onhold/notify_rejected event_type markers in
+ * travel_rule_status_events (same approach as alreadySentWebSdkLink() in
+ * unhosted-wallet-service.js), avoiding duplicate sends on a Sumsub webhook redelivery.
+ */
+const notify = require('./notification-service');
+const levelSettings = require('./level-settings-service');
+const trStatusEvents = require('./tr-status-event-service');
+const fbTxnPersist = require('./fb-transaction-persistence-service');
+const companyClientPersist = require('./company-client-persistence-service');
+
+// travelRuleInfo.status 的简短人类可读说明，跟 docs/TR_STATUS_HANDLING.md 保持一致，用于拒绝通知邮件；
+// 查不到的值原样展示状态码本身，不因为不在列表里就丢信息。
+// Short human-readable descriptions of travelRuleInfo.status, kept consistent with
+// docs/TR_STATUS_HANDLING.md, used in the rejection email; a value not in this list is shown as-is,
+// never dropped just because it's unlisted.
+const STATUS_DESCRIPTIONS = {
+  expired: 'Counterparty did not respond within the configured timeout',
+  unconfirmedOwnership: 'Counterparty VASP indicated it does not manage this wallet',
+  counterpartyUnconfirmedOwnership: 'Received a negative wallet-ownership response from the counterparty',
+  counterpartyMismatchedData: 'Counterparty reported a data mismatch after verification',
+  counterpartyVaspNotFound: 'Counterparty VASP could not be identified, or the destination is an unhosted wallet',
+  counterpartyVaspNotReachable: 'Counterparty VASP was identified but could not be reached via a supported protocol',
+  counterpartyVaspGeneralDecline: 'Counterparty VASP explicitly declined this transaction',
+  notEnoughCounterpartyData: 'Not enough counterparty information to continue the data exchange',
+};
+
+/** 判断这笔 kytTxnId 是不是本项目手动补单产生的（direct-submit / 入金检查StepB） */
+/** Determines whether this kytTxnId originated from this project's manual backfill (direct-submit / inbound check Step B) */
+function isManualBackfill(payload) {
+  const kdid = payload?.kytDataTxnId || '';
+  return kdid.startsWith('direct_') || kdid.startsWith('manual_in_');
+}
+
+/**
+ * "是不是本项目发起"的完整判断——见文件头注释。
+ *
+ * 2026-08-22 修复：自动化出金场景1（company_auto_submit）实测复现过一次时序竞争——我们自己提交
+ * 给 Sumsub 后，Sumsub 几乎立即异步推回 applicantKytTxnCreated webhook，而我们自己往
+ * travel_rule_fireblocks_transactions 写入这行记录（fireblocks-routes.js 的 recordEvent()）碰巧
+ * 慢了一点点，被 webhook 抢先到达——那一刻查不到对应行，创建通知被误判为"不合格"而跳过（实测
+ * 相差 1 秒多，kytTxnId=6a88c5f6d2c3fa8369fd31d1）。之后的 OnHold/Approved/Rejected webhook 因为
+ * 到达时间晚得多，那时这行记录早已写好，不受影响——只有 Created 这一步会撞上。加一个有限次数、
+ * 短间隔的重试：webhook 处理这条路在调用方 tr-routes.js 里早已经先给 Sumsub 回了 200，重试不会有
+ * 超时压力，也不会拖慢 Sumsub 那边的响应。手动补单场景（isManualBackfill 命中）没有这个竞争，直接
+ * return，不会多余等待。
+ *
+ * The full "initiated by this project" determination — see file header comment.
+ *
+ * Fixed 2026-08-22: a real race was reproduced for automated outbound Scenario 1
+ * (company_auto_submit) — right after we submit to Sumsub, it pushes the applicantKytTxnCreated
+ * webhook back almost immediately, while our own write into
+ * travel_rule_fireblocks_transactions (recordEvent() in fireblocks-routes.js) happened to lag
+ * slightly behind and lost the race — at that instant the row didn't exist yet, so the created
+ * notification was wrongly judged "not qualifying" and skipped (measured gap: over 1 second,
+ * kytTxnId=6a88c5f6d2c3fa8369fd31d1). The later OnHold/Approved/Rejected webhooks arrive much later,
+ * by which point the row is long since written — only Created can hit this. Adds a bounded,
+ * short-interval retry: by the time this webhook path reaches here, the caller (tr-routes.js) has
+ * already responded 200 to Sumsub, so retrying adds no timeout pressure and doesn't slow Sumsub's
+ * own response. Manual backfill (isManualBackfill hit) has no such race and returns immediately, no
+ * extra wait.
+ */
+async function isProjectInitiated(payload) {
+  if (payload?.kytTxnType !== 'travelRule') return false;
+  if (isManualBackfill(payload)) return true;
+  if (!payload?.kytTxnId) return false;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const fbTxn = await fbTxnPersist.findByTrTxnId(payload.kytTxnId);
+    if (fbTxn) return true;
+    if (attempt < 5) await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
+}
+
+/** 去重：这个 kytTxnId 是不是已经发过这种类型的通知了 */
+/** Dedup: has this kytTxnId already been sent this notification type */
+async function alreadyNotified(kytTxnId, eventType) {
+  const history = await trStatusEvents.listByTxn({ kytTxnId });
+  return history.some((e) => e.event_type === eventType);
+}
+
+async function markNotified(kytTxnId, env, eventType) {
+  await trStatusEvents.record({ kytTxnId, env, eventType });
+}
+
+async function notifyCreated(payload, record, envName) {
+  const kytTxnId = payload?.kytTxnId;
+  if (!kytTxnId || !(await isProjectInitiated(payload))) return;
+  if (await alreadyNotified(kytTxnId, 'notify_created')) return;
+
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return; // 未配置，静默跳过 / not configured, silently skip
+
+  try {
+    await notify.sendTrApplicationCreatedEmail({ toEmail, record });
+    await markNotified(kytTxnId, envName, 'notify_created');
+  } catch (e) {
+    console.error(`[TR Application Notify] 创建通知邮件发送失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+}
+
+async function notifyApproved(payload, record, envName) {
+  const kytTxnId = payload?.kytTxnId;
+  if (!kytTxnId || !(await isProjectInitiated(payload))) return;
+  if (await alreadyNotified(kytTxnId, 'notify_approved')) return;
+
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return;
+
+  try {
+    await notify.sendTrApplicationApprovedEmail({ toEmail, record });
+    await markNotified(kytTxnId, envName, 'notify_approved');
+  } catch (e) {
+    console.error(`[TR Application Notify] 通过通知邮件发送失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+}
+
+async function notifyOnHold(payload, record, envName) {
+  const kytTxnId = payload?.kytTxnId;
+  if (!kytTxnId || !(await isProjectInitiated(payload))) return;
+  if (await alreadyNotified(kytTxnId, 'notify_onhold')) return;
+
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return;
+
+  const matchedRules = record?.scoringResult?.matchedRules || [];
+  const holdReason = matchedRules.filter((r) => r.action === 'onHold').map((r) => r.title).join('; ') || null;
+  const pendingActionId = record?.scoringResult?.applicantActions?.[0]?.applicantActionId || null;
+
+  try {
+    await notify.sendTrApplicationOnHoldEmail({ toEmail, record, holdReason, pendingActionId });
+    await markNotified(kytTxnId, envName, 'notify_onhold');
+  } catch (e) {
+    console.error(`[TR Application Notify] 挂起通知邮件发送失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+}
+
+/** 反查客户自己的邮箱，仅用于在拒绝通知邮件正文里展示——查不到就留空，不影响邮件本身发送 */
+/** Resolves the customer's own email, shown in the rejection email body only — a miss leaves it blank, doesn't block the email itself */
+async function resolveCustomerEmail(record) {
+  try {
+    const externalUserId = record?.externalUserId;
+    if (externalUserId) {
+      const client = await companyClientPersist.findClientByExternalUserId(externalUserId);
+      if (client?.notify_email) return client.notify_email;
+    }
+    const fbTxn = await fbTxnPersist.findByTrTxnId(record?.id);
+    if (fbTxn?.user_email) return fbTxn.user_email;
+  } catch (e) {
+    console.warn('[TR Application Notify] 反查客户邮箱失败:', e.message);
+  }
+  return null;
+}
+
+async function notifyRejected(payload, record, envName) {
+  const kytTxnId = payload?.kytTxnId;
+  if (!kytTxnId || !(await isProjectInitiated(payload))) return;
+  if (await alreadyNotified(kytTxnId, 'notify_rejected')) return;
+
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return;
+
+  const statusCode = record?.travelRuleInfo?.status || null;
+  const rejectReason = statusCode
+    ? `${statusCode} — ${STATUS_DESCRIPTIONS[statusCode] || 'See Sumsub dashboard for details'}`
+    : null;
+  const customerEmail = await resolveCustomerEmail(record);
+
+  try {
+    await notify.sendTrApplicationRejectedEmail({ toEmail, record, customerEmail, rejectReason });
+    await markNotified(kytTxnId, envName, 'notify_rejected');
+  } catch (e) {
+    console.error(`[TR Application Notify] 拒绝通知邮件发送失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+}
+
+module.exports = { isProjectInitiated, notifyCreated, notifyApproved, notifyOnHold, notifyRejected };

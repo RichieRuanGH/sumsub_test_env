@@ -116,6 +116,8 @@ services:
       - ./docker/init_travel_rule_applicants_info.sql:/docker-entrypoint-initdb.d/32_init_travel_rule_applicants_info.sql
       - ./docker/init_counterparty_directory_asset_dedup.sql:/docker-entrypoint-initdb.d/33_init_counterparty_directory_asset_dedup.sql
       - ./docker/init_counterparty_directory_wallet_id.sql:/docker-entrypoint-initdb.d/34_init_counterparty_directory_wallet_id.sql
+      - ./docker/init_tr_status_events_monitor_fields.sql:/docker-entrypoint-initdb.d/35_init_tr_status_events_monitor_fields.sql
+      - ./docker/init_fb_txn_tr_txn_id_index.sql:/docker-entrypoint-initdb.d/36_init_fb_txn_tr_txn_id_index.sql
     networks:
       - sumsub-network
     restart: unless-stopped

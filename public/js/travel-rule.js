@@ -1006,36 +1006,6 @@ async function patchTxnHash() {
   } catch(e) { show('h-res', {error:e.message}, 'er'); }
 }
 
-// ── Webhook log ───────────────────────────────────────
-function logWebhook(type, data) {
-  const log = g('wlog');
-  if (log.children[0]?.style?.color) log.innerHTML = '';
-  const t = new Date().toLocaleTimeString();
-  const el = document.createElement('div');
-  el.className = 'wle';
-  el.innerHTML = `<span class="wt">[${t}]</span><span class="wk">${type}</span><pre style="margin-top:4px;color:#e2e8f0">${JSON.stringify(data,null,2)}</pre>`;
-  log.insertBefore(el, log.firstChild);
-}
-
-function clearLog() { g('wlog').innerHTML = '<div style="color:#6b7280;font-size:13px">已清空</div>'; }
-
-// ── 轮询服务端 webhook ────────────────────────────────
-// Poll server-side webhook
-let lastSeen = '';
-async function pollHooks() {
-  try {
-    const d = await api('/api/tr/webhook/recent');
-    if (d.success && d.data?.length) {
-      const newest = d.data[0]?._receivedAt;
-      if (newest && newest !== lastSeen) {
-        d.data.filter(x => x._receivedAt > lastSeen)
-              .forEach(x => logWebhook(x.type || 'webhook', x));
-        lastSeen = newest;
-      }
-    }
-  } catch {}
-}
-
 // ── 尝试从 ngrok 获取公网地址 ────────────────────────
 // Attempt to obtain the public address from ngrok
 // async function setWebhookUrl() {
@@ -3378,8 +3348,8 @@ function onSelectInboundCheckBeneficiaryWallet() {
 const TRR_PAGE_SIZE = 15;
 let _trrFbPage = 1, _trrDsPage = 1, _trrAePage = 1, _trrIcPage = 1, _trrIccPage = 1;
 
-function trrPager(idPrefix, total, page, loaderFnName) {
-  const totalPages = Math.max(Math.ceil(total / TRR_PAGE_SIZE), 1);
+function trrPager(idPrefix, total, page, loaderFnName, pageSize = TRR_PAGE_SIZE) {
+  const totalPages = Math.max(Math.ceil(total / pageSize), 1);
   return `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
       <span style="color:#9ca3af;font-size:11px">共 ${total} 条，第 ${page}/${totalPages} 页</span>
@@ -3653,6 +3623,71 @@ function renderTrrIc(list, total) {
     </table>
     </div>
     ${trrPager('trr-ic', total, _trrIcPage, 'loadTrrIc')}`;
+}
+
+// ── TR 实时监控（跨交易全量状态事件流，每条 webhook 独立一行，不覆盖）──
+// TR real-time monitor (cross-transaction full status-event stream, every webhook is its own row, never overwritten)
+const TRM_PAGE_SIZE = 50;
+let _trmPage = 1;
+
+async function loadTrMonitor(page) {
+  if (page) _trmPage = page;
+  const params = new URLSearchParams();
+  const direction = v('trm-direction'), webhookType = v('trm-type'), env = v('trm-env'),
+        kytTxnId = v('trm-kyttxnid'), applicantId = v('trm-applicantid'),
+        fbTxnId = v('trm-fbtxnid'), txnId = v('trm-txnid');
+  if (direction)   params.set('direction', direction);
+  if (webhookType) params.set('webhookType', webhookType);
+  if (env)         params.set('env', env);
+  if (kytTxnId)    params.set('kytTxnId', kytTxnId);
+  if (applicantId) params.set('applicantId', applicantId);
+  if (fbTxnId)      params.set('fbTxnId', fbTxnId);
+  if (txnId)        params.set('txnId', txnId);
+  params.set('limit', TRM_PAGE_SIZE);
+  params.set('offset', (_trmPage - 1) * TRM_PAGE_SIZE);
+
+  g('trm-list').innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">查询中...</div>';
+  try {
+    const d = await api(`/api/tr/status-events?${params.toString()}`);
+    if (!d.success) { g('trm-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">查询失败：${d.error || '未知错误'}</div>`; return; }
+    renderTrMonitor(d.data?.items || [], d.data?.total || 0);
+  } catch (e) { g('trm-list').innerHTML = `<div style="color:#991b1b;font-size:13px;padding:12px;text-align:center">${e.message}</div>`; }
+}
+
+const TRM_DIRECTION_LABEL = { out: '🔼 出金', in: '🔽 入金' };
+const TRM_ANSWER_COLOR = { GREEN: '#059669', RED: '#991b1b' };
+
+function renderTrMonitor(list, total) {
+  const el = g('trm-list');
+  if (!list.length) { el.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">${total ? '该页无数据' : '无匹配记录'}</div>`; return; }
+  el.innerHTML = `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:1100px">
+      <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
+        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">方向</th>
+        <th style="padding:6px 4px">Webhook 类型</th><th style="padding:6px 4px">TR 子状态</th>
+        <th style="padding:6px 4px">结果</th><th style="padding:6px 4px">kytTxnId</th>
+        <th style="padding:6px 4px">applicantId</th><th style="padding:6px 4px">fbTxnId / 提交txnId</th>
+        <th style="padding:6px 4px">txnId</th><th style="padding:6px 4px">详情</th>
+      </tr></thead>
+      <tbody>
+        ${list.map(r => `
+          <tr style="border-bottom:1px solid #f3f4f6">
+            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af;white-space:nowrap')}
+            ${wrapCell(r.direction ? TRM_DIRECTION_LABEL[r.direction] || r.direction : '-')}
+            ${wrapCell(r.webhook_type || r.event_type || '-')}
+            ${wrapCell(r.travel_rule_status || '-')}
+            ${wrapCell(r.review_answer || '-', r.review_answer ? `color:${TRM_ANSWER_COLOR[r.review_answer] || '#6b7280'};font-weight:700` : '')}
+            ${wrapCell(r.kyt_txn_id || '-')}
+            ${wrapCell(r.applicant_id || '-')}
+            ${wrapCell(r.fb_txn_id || '-')}
+            ${wrapCell(r.txn_id || '-')}
+            <td style="padding:6px 4px"><details><summary style="cursor:pointer;color:#4f6ef7;font-size:11px">查看</summary><pre style="margin-top:4px;font-size:11px;max-width:400px;white-space:pre-wrap;word-break:break-all">${JSON.stringify(r.raw_payload, null, 2)}</pre></details></td>
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+    ${trrPager('trm', total, _trmPage, 'loadTrMonitor', TRM_PAGE_SIZE)}`;
 }
 
 // ── 启动 ─────────────────────────────────────────────

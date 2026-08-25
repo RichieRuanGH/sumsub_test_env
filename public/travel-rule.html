@@ -162,9 +162,9 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div class="nav-dropdown">
       <button data-tab="query" onclick="tab('query',this)">🔍 查询交易</button>
       <button data-tab="trrecords" onclick="tab('trrecords',this)">🧾 TR记录</button>
+      <button data-tab="trmonitor" onclick="tab('trmonitor',this);loadTrMonitor(1)">📊 TR实时监控</button>
     </div>
   </div>
-  <button data-tab="hook" onclick="tab('hook',this)">📡 Webhook</button>
   <button data-tab="auditlog" onclick="tab('auditlog',this);loadAuditLog()">📜 操作日志</button>
 </nav>
 <div id="nav-breadcrumb"></div>
@@ -819,30 +819,50 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
   </div>
 </div>
 
-<!-- ══ Webhook ════════════════════════════════════════ -->
-<div id="p-hook" class="panel">
+<!-- ══ TR实时监控 ════════════════════════════════════ -->
+<div id="p-trmonitor" class="panel">
+  <div class="info">
+    <strong>📊 TR 实时监控</strong>
+    来自 <code>travel_rule_status_events</code>——每收到一次 Sumsub Travel Rule webhook（不论出金/入金，
+    不论最终走到哪个业务处理分支）都新增一条独立记录，不覆盖历史，用于逐条监控每一笔出入金记录的
+    完整状态流转轨迹。方向/travelRuleInfo.status 子状态需要额外查一次交易详情才能拿到，若该次查询
+    失败会留空，不影响其余字段。
+  </div>
   <div class="card">
     <div class="ctitle" style="justify-content:space-between">
-      <span>📡 Webhook 日志</span>
-      <div style="display:flex;gap:8px">
-        <button class="btn p" onclick="pollHooks()" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
-        <button class="btn g" onclick="clearLog()" style="padding:5px 12px;font-size:12px">清空</button>
+      <span>📊 状态事件流</span>
+      <button class="btn p" onclick="loadTrMonitor(1)" style="padding:5px 12px;font-size:12px">🔍 查询</button>
+    </div>
+    <div class="row">
+      <div class="col"><label>方向</label>
+        <select id="trm-direction">
+          <option value="">全部</option>
+          <option value="out">出金 Outbound</option>
+          <option value="in">入金 Inbound</option>
+        </select>
       </div>
+      <div class="col"><label>Webhook 类型</label>
+        <select id="trm-type">
+          <option value="">全部</option>
+          <option value="applicantKytTxnCreated">applicantKytTxnCreated</option>
+          <option value="applicantKytTxnApproved">applicantKytTxnApproved</option>
+          <option value="applicantKytTxnRejected">applicantKytTxnRejected</option>
+          <option value="applicantKytOnHold">applicantKytOnHold</option>
+          <option value="applicantKytTxnAwaitingUser">applicantKytTxnAwaitingUser</option>
+          <option value="applicantKytTxnDataChanged">applicantKytTxnDataChanged</option>
+          <option value="applicantKytTxnReviewed">applicantKytTxnReviewed</option>
+          <option value="applicantKytTxnDeleted">applicantKytTxnDeleted</option>
+        </select>
+      </div>
+      <div class="col"><label>Env</label><select id="trm-env"><option value="">全部</option><option value="sandbox">sandbox</option><option value="production">production</option></select></div>
     </div>
-    <div class="info">
-      <strong>Webhook Target（填入 Sumsub 控制台 → Developer → Webhooks）</strong>
-      <code id="wh-url">（ngrok URL）/api/tr/webhook</code>
+    <div class="row">
+      <div class="col"><label>kytTxnId</label><input id="trm-kyttxnid" placeholder="Sumsub 侧交易ID"/></div>
+      <div class="col"><label>applicantId</label><input id="trm-applicantid"/></div>
+      <div class="col"><label>fbTxnId</label><input id="trm-fbtxnid" placeholder="我方 Fireblocks 交易ID / 提交时的txnId"/></div>
+      <div class="col"><label>txnId</label><input id="trm-txnid" placeholder="调用方自定义 txnId"/></div>
     </div>
-    <div id="wlog"><div style="color:#6b7280;font-size:13px">等待事件推送...</div></div>
-  </div>
-
-  <div class="card">
-    <div class="ctitle">📋 Travel Rule Webhook 类型说明</div>
-    <div style="font-size:13px;line-height:2;color:#374151">
-      <div>✅ <strong>applicantKytTxnApproved</strong> — 交易审核通过（GREEN），数据交换完成</div>
-      <div>❌ <strong>applicantKytTxnRejected</strong> — 交易被拒绝（RED），数据交换失败</div>
-      <div>⏸️ <strong>applicantKytOnHold</strong> — 交易挂起，进入人工审核队列</div>
-    </div>
+    <div id="trm-list"><div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">点击「查询」加载记录</div></div>
   </div>
 </div>
 

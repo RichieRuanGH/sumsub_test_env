@@ -623,50 +623,18 @@ class NotificationService {
   }
 
   /**
-   * 出金 Travel Rule「完成通知」邮件：链上哈希成功回传/补录给 Sumsub 后发出，收件人是运营/合规
-   * 内部配置的固定邮箱（见宿主项目 level-settings-service.js 的 completionNotifyEmail），不是客户，
-   * 所以跟 sendVaultUnboundAlertEmail 一样不复用 formatRecipients() 的 toName 称呼逻辑。
-   * record 是 Sumsub GET /resources/kyt/txns/{id}/one 返回的完整交易详情（宿主项目
-   * travel-rule-service.js 的 getKytTransaction()），本方法只读取展示所需字段,不做任何业务判断
-   * （是否只对出金发送、邮箱是否已配置等,由调用方 tr-completion-notify-service.js 决定）。
-   *
-   * Outbound Travel Rule "completion notification" email: sent once the on-chain hash has been
-   * successfully synced/backfilled to Sumsub. The recipient is a fixed internal ops/compliance
-   * mailbox configured by the host project (see level-settings-service.js's completionNotifyEmail),
-   * not a customer — so, like sendVaultUnboundAlertEmail, this doesn't reuse formatRecipients()'s
-   * toName greeting logic. record is the full transaction detail returned by Sumsub's GET
-   * /resources/kyt/txns/{id}/one (the host project's travel-rule-service.js's getKytTransaction()) —
-   * this method only reads the fields needed for display and makes no business decisions itself
-   * (whether to only send for outbound, whether an email is configured, etc. are decided by the
-   * caller, tr-completion-notify-service.js).
+   * 内部运营/合规邮箱专用的"状态表格"邮件渲染——共享布局，5 个状态通知方法
+   * （sendTrCompletionEmail 及新增的 sendTrApplication{Created,Approved,OnHold,Rejected}Email）
+   * 各自只提供标题/主题色/行数据，不重复这份 HTML 骨架。收件人固定是内部配置邮箱，不是客户，
+   * 所以不复用 formatRecipients() 的 toName 称呼逻辑（同 sendVaultUnboundAlertEmail）。
+   * Shared "status table" email renderer for the internal ops/compliance mailbox — the 5 status
+   * notification methods (sendTrCompletionEmail and the new
+   * sendTrApplication{Created,Approved,OnHold,Rejected}Email) each supply only their own
+   * title/theme color/row data, without repeating this HTML skeleton. Recipient is always the fixed
+   * internal mailbox, not a customer, so this doesn't reuse formatRecipients()'s toName greeting
+   * logic (same as sendVaultUnboundAlertEmail).
    */
-  async sendTrCompletionEmail({ toEmail, record }) {
-    if (!this.isConfigured()) {
-      console.warn('[NotificationModule] 邮件未配置,跳过发送');
-      return null;
-    }
-    const data = record?.data || {};
-    const info = data.info || {};
-    const applicant = data.applicant || {};
-    const counterparty = data.counterparty || {};
-    const applicantName = applicant.fullName || [applicant.firstName, applicant.lastName].filter(Boolean).join(' ') || '-';
-    const counterpartyName = counterparty.fullName || [counterparty.firstName, counterparty.lastName].filter(Boolean).join(' ') || '-';
-    const completedAt = new Date().toISOString().replace('T', ' ').replace('Z', ' UTC');
-    const chain = info.cryptoParams?.cryptoChain || info.currencyCode || '-';
-
-    const rows = [
-      ['Direction', (info.direction || '-').toUpperCase()],
-      ['Amount', `${info.amount ?? '-'} ${info.currencyCode || ''}`],
-      ['Chain', chain],
-      ['Sender (Applicant)', `${applicantName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${applicant.paymentMethod?.accountId || '-'}</span>`],
-      ['Beneficiary (Counterparty)', `${counterpartyName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${counterparty.paymentMethod?.accountId || '-'}</span>`],
-      ['On-chain Tx Hash', info.paymentTxnId || '-'],
-      ['Internal Transaction ID', data.txnId || '-'],
-      ['Sumsub KYT Record ID', record?.id || '-'],
-      ['Transaction Date', data.txnDate || '-'],
-      ['Completed At', completedAt],
-    ];
-
+  renderStatusTableEmail({ icon, title, subtitle, gradientFrom, gradientTo, rows }) {
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="UTF-8"/></head>
@@ -675,9 +643,9 @@ class NotificationService {
 <tr><td align="center" style="padding:32px 16px">
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
-  <tr><td style="background:linear-gradient(135deg,#0f766e,#065f46);padding:28px 32px">
-    <h1 style="margin:0;color:#fff;font-size:1.15rem">✅ Outbound Travel Rule Completed</h1>
-    <p style="margin:6px 0 0;color:rgba(255,255,255,.7);font-size:13px">On-chain hash has been synced to Sumsub</p>
+  <tr><td style="background:linear-gradient(135deg,${gradientFrom},${gradientTo});padding:28px 32px">
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">${icon} ${title}</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.7);font-size:13px">${subtitle}</p>
   </td></tr>
   <tr><td style="padding:32px">
     <table width="100%" cellpadding="0" cellspacing="0"
@@ -697,21 +665,202 @@ class NotificationService {
 </table>
 </body>
 </html>`;
-
     const text = [
-      'Outbound Travel Rule Completed — on-chain hash has been synced to Sumsub.',
+      `${title} — ${subtitle}`,
       '',
       ...rows.map(([label, value]) => `${label}: ${String(value).replace(/<br\/>/g, ' ').replace(/<[^>]+>/g, '')}`),
     ].join('\n');
+    return { html, text };
+  }
 
+  /**
+   * 出金/入金共用：从 GET /resources/kyt/txns/{id}/one 的完整交易详情里，提取 5 个状态通知邮件
+   * 共有的展示行（方向/金额/链/我方客户/对手方/内部txnId/Sumsub记录ID/交易时间）。direction 未知
+   * 时（如交易刚创建那一刻的详情）标签保持中性，不假设方向。
+   * Shared by outbound/inbound: extracts the display rows common to all 5 status notification
+   * emails (direction/amount/chain/our client/counterparty/internal txnId/Sumsub record id/txn
+   * date) from the full transaction detail returned by GET /resources/kyt/txns/{id}/one. Labels stay
+   * direction-neutral (not "Sender"/"Beneficiary") since these fire for both directions.
+   */
+  buildTrCommonRows(record) {
+    const data = record?.data || {};
+    const info = data.info || {};
+    const applicant = data.applicant || {};
+    const counterparty = data.counterparty || {};
+    const applicantName = applicant.fullName || [applicant.firstName, applicant.lastName].filter(Boolean).join(' ') || '-';
+    const counterpartyName = counterparty.fullName || [counterparty.firstName, counterparty.lastName].filter(Boolean).join(' ') || '-';
+    const chain = info.cryptoParams?.cryptoChain || info.currencyCode || '-';
+    return [
+      ['Direction', (info.direction || '-').toUpperCase()],
+      ['Amount', `${info.amount ?? '-'} ${info.currencyCode || ''}`],
+      ['Chain', chain],
+      ['Our Client (Applicant)', `${applicantName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${applicant.paymentMethod?.accountId || '-'}</span>`],
+      ['Counterparty', `${counterpartyName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${counterparty.paymentMethod?.accountId || '-'}</span>`],
+      ['Internal Transaction ID', data.txnId || '-'],
+      ['Sumsub KYT Record ID', record?.id || '-'],
+      ['Transaction Date', data.txnDate || '-'],
+    ];
+  }
+
+  /**
+   * 出金 Travel Rule「完成通知」邮件：链上哈希成功回传/补录给 Sumsub 后发出，收件人是运营/合规
+   * 内部配置的固定邮箱（见宿主项目 level-settings-service.js 的 completionNotifyEmail），不是客户。
+   * record 是 Sumsub GET /resources/kyt/txns/{id}/one 返回的完整交易详情（宿主项目
+   * travel-rule-service.js 的 getKytTransaction()），本方法只读取展示所需字段,不做任何业务判断
+   * （是否只对出金发送、邮箱是否已配置等,由调用方 tr-completion-notify-service.js 决定）。
+   *
+   * Outbound Travel Rule "completion notification" email: sent once the on-chain hash has been
+   * successfully synced/backfilled to Sumsub. The recipient is a fixed internal ops/compliance
+   * mailbox configured by the host project (see level-settings-service.js's completionNotifyEmail),
+   * not a customer. record is the full transaction detail returned by Sumsub's GET
+   * /resources/kyt/txns/{id}/one (the host project's travel-rule-service.js's getKytTransaction()) —
+   * this method only reads the fields needed for display and makes no business decisions itself
+   * (whether to only send for outbound, whether an email is configured, etc. are decided by the
+   * caller, tr-completion-notify-service.js).
+   */
+  async sendTrCompletionEmail({ toEmail, record }) {
+    if (!this.isConfigured()) {
+      console.warn('[NotificationModule] 邮件未配置,跳过发送');
+      return null;
+    }
+    const data = record?.data || {};
+    const info = data.info || {};
+    const completedAt = new Date().toISOString().replace('T', ' ').replace('Z', ' UTC');
+    const rows = [
+      ...this.buildTrCommonRows(record),
+      ['On-chain Tx Hash', info.paymentTxnId || '-'],
+      ['Completed At', completedAt],
+    ];
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '✅', title: 'Outbound Travel Rule Completed',
+      subtitle: 'On-chain hash has been synced to Sumsub',
+      gradientFrom: '#0f766e', gradientTo: '#065f46', rows,
+    });
     const mailInfo = await this.getMailer().sendMail({
       from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
       to: this.formatRecipients(toEmail),
       subject: `[Travel Rule] Outbound Transaction Completed (${data.txnId || record?.id || 'N/A'})`,
-      html,
-      text,
+      html, text,
     });
     console.log(`[NotificationModule] TR 完成通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  /**
+   * 以下 4 个方法覆盖本项目发起的每一笔 Travel Rule 申请（自动化出入金 + 手动出入金，不含 KYC
+   * 等无关 KYT 事件、不含对手方主动发起的入金预检）在 Created/Approved/OnHold/Rejected 四个阶段
+   * 各自的内部通知邮件，收件人同样固定是 completionNotifyEmail，不是客户。是否满足"本项目发起"
+   * 这个前提、要不要发送、方向判断等业务逻辑均由宿主项目的 tr-application-notify-service.js 决定，
+   * 这里只管渲染。
+   *
+   * The following 4 methods cover this project's every Travel Rule application (automated +
+   * manual, both directions; excludes KYC-type KYT noise and counterparty-initiated inbound
+   * prechecks) at each of the Created/Approved/OnHold/Rejected stages — same fixed
+   * completionNotifyEmail recipient, not a customer. Whether the "initiated by this project"
+   * precondition holds, whether to send, direction handling, etc. are all decided by the host
+   * project's tr-application-notify-service.js; these methods only render.
+   */
+  async sendTrApplicationCreatedEmail({ toEmail, record }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const data = record?.data || {};
+    const rows = [...this.buildTrCommonRows(record), ['Created At', data.txnDate || '-']];
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '🆕', title: 'New Travel Rule Application Created',
+      subtitle: 'A new Travel Rule data exchange has been submitted to Sumsub',
+      gradientFrom: '#2563eb', gradientTo: '#1e3a8a', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] New Application Created (${data.txnId || record?.id || 'N/A'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] TR 创建通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  async sendTrApplicationApprovedEmail({ toEmail, record }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const data = record?.data || {};
+    const rows = this.buildTrCommonRows(record);
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '✅', title: 'Travel Rule Application Approved',
+      subtitle: 'Counterparty data exchange completed (reviewAnswer: GREEN)',
+      gradientFrom: '#059669', gradientTo: '#065f46', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Application Approved (${data.txnId || record?.id || 'N/A'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] TR 通过通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  /**
+   * holdReason: 命中的 onHold 规则标题列表（如"Verify undiscovered wallets as unhosted"），
+   * pendingActionId: scoringResult.applicantActions[0].applicantActionId（若存在，说明客户需要
+   * 完成一次钱包归属权验证之类的操作），两者均由调用方从同一份 record 里提取好传入，本方法只负责
+   * 渲染成邮件里的两行。
+   * holdReason: titles of the matched onHold-triggering rules (e.g. "Verify undiscovered wallets as
+   * unhosted"); pendingActionId: scoringResult.applicantActions[0].applicantActionId (when present,
+   * meaning the customer needs to complete something like wallet-ownership verification) — both are
+   * extracted by the caller from the same record and passed in; this method only renders them as
+   * two extra rows.
+   */
+  async sendTrApplicationOnHoldEmail({ toEmail, record, holdReason, pendingActionId }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const data = record?.data || {};
+    const rows = [
+      ...this.buildTrCommonRows(record),
+      ['Hold Reason (matched rule)', holdReason || '-'],
+      ['Pending Applicant Action ID', pendingActionId || '-'],
+    ];
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '⏸️', title: 'Travel Rule Application On Hold',
+      subtitle: 'Flagged for manual review — action may be required',
+      gradientFrom: '#d97706', gradientTo: '#92400e', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Application On Hold — Action Needed (${data.txnId || record?.id || 'N/A'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] TR 挂起通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  /**
+   * customerEmail: 客户自己的邮箱（若能反查到，仅用于在邮件正文里展示，不代表已经发给客户本人——
+   * 本次实现不含转发功能，调用方另有安排）；rejectReason: travelRuleInfo.status 的具体值 + 人类可读
+   * 描述，均由调用方从同一份 record 提取好传入。
+   * customerEmail: the customer's own email if resolvable (shown in the body only — not sent to the
+   * customer; forwarding is out of scope for this implementation, the caller may add that
+   * separately later); rejectReason: the specific travelRuleInfo.status value plus a human-readable
+   * description, both extracted by the caller from the same record.
+   */
+  async sendTrApplicationRejectedEmail({ toEmail, record, customerEmail, rejectReason }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const data = record?.data || {};
+    const rows = [
+      ...this.buildTrCommonRows(record),
+      ['Customer Email', customerEmail || '-'],
+      ['Rejection Reason (travelRuleInfo.status)', rejectReason || '-'],
+    ];
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '❌', title: 'Travel Rule Application Rejected',
+      subtitle: 'Counterparty data exchange failed (reviewAnswer: RED)',
+      gradientFrom: '#dc2626', gradientTo: '#7f1d1d', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Application Rejected (${data.txnId || record?.id || 'N/A'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] TR 拒绝通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
     return mailInfo;
   }
 }

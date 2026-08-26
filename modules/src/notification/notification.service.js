@@ -947,6 +947,142 @@ class NotificationService {
     console.log(`[NotificationModule] TR 取消通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
     return mailInfo;
   }
+
+  /**
+   * 入金：命中对手方 VASP 主动发起的 Incoming Transfer Request 预检记录，且该预检已确认归属+批准
+   * → Fireblocks 交易直接放行、未经过我方冻结（宿主项目 fireblocks-transaction-service.js 的
+   * action: 'inbound_precheck_released'）。2026-08-26 按用户要求新增：以往这类事件完全没有留痕——
+   * 合规判定在资金到账前就已经通过 applicantKytTxnApproved webhook 完成，而"是否本项目发起"的
+   * 判断要求 kytTxnId 能在本地登记表里查到，对手方发起的预检永远查不到，因而被当噪音过滤，运营
+   * 无法得知已有资金落地。record（完整 Sumsub KYT 详情，GET /resources/kyt/txns/{id}/one）是否
+   * 查得到都要发信——那是纯网络调用，可能失败，查不到时退回调用方（result.txnInfo）已有的字段。
+   *
+   * Inbound: matched a counterparty-VASP-initiated Incoming Transfer Request precheck that was
+   * already ownership-confirmed + approved → the Fireblocks transaction is released outright, never
+   * frozen by us (the host project's fireblocks-transaction-service.js action:
+   * 'inbound_precheck_released'). Added 2026-08-26 per the user's request: previously left zero trace
+   * — this compliance decision completes before funds arrive, via the applicantKytTxnApproved
+   * webhook, while the "initiated by this project" check requires the kytTxnId to resolve in a local
+   * registry, which a counterparty-initiated precheck never will, so it was filtered out as noise and
+   * ops had no idea funds had landed. Sends regardless of whether record (the full Sumsub KYT detail
+   * via GET /resources/kyt/txns/{id}/one) could be fetched — that's a plain network call and can
+   * fail, falling back to whatever the caller already has on result.txnInfo when it does.
+   */
+  async sendTrInboundPrecheckReleasedEmail({ toEmail, record, result }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const ti = result?.txnInfo || {};
+    const rows = record ? this.buildTrCommonRows(record) : [
+      ['Direction', 'IN'],
+      ['Amount', `${ti.amount ?? '-'} ${ti.currencyCode || ''}`],
+      ['Chain', ti.cryptoChain || ti.currencyCode || '-'],
+      ['From Wallet', ti.fromWallet || '-'],
+      ['To Wallet (Ours)', ti.toWallet || '-'],
+      ['Internal Transaction ID', ti.txnId || '-'],
+      ['Sumsub KYT Record ID', result?.trTxnId || '-'],
+    ];
+    rows.push(['Counterparty Travel Rule Check', 'Already submitted and approved before the on-chain transfer (Incoming Transfer Request)']);
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '📥', title: 'Inbound Deposit Released — Counterparty Travel Rule Already Verified',
+      subtitle: 'Counterparty pre-submitted Travel Rule data via Sumsub; released without freezing',
+      gradientFrom: '#0891b2', gradientTo: '#164e63', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Inbound Deposit Released (Precheck Verified) (${ti.txnId || result?.trTxnId || 'N/A'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] 入金预检放行通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  /**
+   * 入金：命中了对手方 VASP 主动发起的预检记录，但预检未确认归属/被拒绝/仍待定，资金却仍然到账
+   * ——宿主项目 fireblocks-transaction-service.js 的 action: 'inbound_precheck_mismatch'，属于
+   * "不得入账"场景，已被冻结并打上 complianceFlag，需要人工尽快复核决定解冻还是没收。2026-08-26
+   * 按用户要求新增：只发送通知邮件，不改变现有的冻结/合规标记逻辑本身（那部分已经在
+   * fireblocks-transaction-service.js 里正确处理，这里只是把这件事告诉运营，此前完全静默）。
+   *
+   * Inbound: matched a counterparty-VASP-initiated precheck record, but it was
+   * unconfirmed-ownership/rejected/still-pending, and the funds arrived anyway — the host project's
+   * fireblocks-transaction-service.js action: 'inbound_precheck_mismatch', a "must not be credited"
+   * scenario that's already been frozen and flagged with complianceFlag, needing prompt manual review
+   * to decide whether to unfreeze or forfeit. Added 2026-08-26 per the user's request: sends a
+   * notification email only, without changing the existing freeze/compliance-flag logic itself (that
+   * part is already handled correctly in fireblocks-transaction-service.js — this just tells ops
+   * about it, which was previously silent).
+   */
+  async sendTrInboundPrecheckComplianceReviewEmail({ toEmail, record, result }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const ti = result?.txnInfo || {};
+    const rows = record ? this.buildTrCommonRows(record) : [
+      ['Direction', 'IN'],
+      ['Amount', `${ti.amount ?? '-'} ${ti.currencyCode || ''}`],
+      ['Chain', ti.cryptoChain || ti.currencyCode || '-'],
+      ['From Wallet', ti.fromWallet || '-'],
+      ['To Wallet (Ours)', ti.toWallet || '-'],
+      ['Internal Transaction ID', ti.txnId || '-'],
+      ['Sumsub KYT Record ID', result?.trTxnId || '-'],
+    ];
+    rows.push(['Precheck Outcome', result?.trStatus || '-']);
+    rows.push(['Frozen', result?.frozen ? 'Yes — pending manual review' : 'No']);
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '🚨', title: 'Inbound Deposit — Compliance Review Required',
+      subtitle: 'Funds arrived despite an unconfirmed/rejected/pending counterparty Travel Rule precheck',
+      gradientFrom: '#b91c1c', gradientTo: '#450a0a', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Inbound Deposit Needs Compliance Review (${ti.txnId || result?.trTxnId || 'N/A'})`,
+      html, text,
+    });
+    console.log(`[NotificationModule] 入金预检合规复核通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  /**
+   * Level 配置页"完成通知邮箱"字段旁边的测试发信——在正式保存前，先确认这个地址真的能收到、
+   * 用的是哪种邮件模式投递（跟其它 5 个状态通知邮件走的是完全同一套 mailer 选择逻辑，见宿主项目
+   * notification-service.js 的 pickModule()，不是另开一条独立通道，所以测试结果才能真实反映
+   * "真的发信时会发生什么"）。mailModeLabel 由调用方（宿主项目）算好传入——具体是 mailtrap 还是
+   * real（+real 下走 smtp/graph 哪一种）属于宿主项目 mail-settings-service.js 的运行时开关，
+   * 这个模块本身不感知。
+   *
+   * Test send for the "completion notify email" field on the Level Config page — before actually
+   * saving, confirms the address really can receive mail, and which mail mode delivered it (goes
+   * through the exact same mailer-selection logic as the other 5 status notification emails, see the
+   * host project's pickModule() in notification-service.js — not a separate channel — so the test
+   * result genuinely reflects "what happens on a real send"). mailModeLabel is computed and passed in
+   * by the caller (the host project) — which mode (mailtrap vs real, and real's smtp/graph choice) is
+   * a runtime toggle owned by the host project's mail-settings-service.js; this module has no
+   * awareness of it itself.
+   */
+  async sendLevelSettingsTestEmail({ toEmail, kycLevelIndividual, kycLevelCompany, trLevelNames, mailModeLabel }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const sentAt = new Date().toISOString().replace('T', ' ').replace('Z', ' UTC');
+    const rows = [
+      ['Mail Delivery Mode', mailModeLabel || '-'],
+      ['kycLevelIndividual', kycLevelIndividual || '-'],
+      ['kycLevelCompany', kycLevelCompany || '-'],
+      ['TR Level Candidates', (Array.isArray(trLevelNames) ? trLevelNames : []).join(', ') || '-'],
+      ['Completion Notify Email (this field)', toEmail],
+      ['Sent At', sentAt],
+    ];
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '🧪', title: 'Level Settings — Test Email',
+      subtitle: 'Confirms this mailbox and the currently active mail delivery mode both work',
+      gradientFrom: '#4338ca', gradientTo: '#312e81', rows,
+    });
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: '[Travel Rule] Level Settings Test Email',
+      html, text,
+    });
+    console.log(`[NotificationModule] Level 配置测试邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
 }
 
 module.exports = { NotificationService };

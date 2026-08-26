@@ -398,6 +398,81 @@ async function findClientByVaultOrAddress(workspaceId, vaultAccountId, address) 
   }
 }
 
+/**
+ * 判断"这个 vault 账户下的这一个具体资产"是否已经登记过绑定——账户、地址、资产三个维度都匹配
+ * 才算命中。不比较 crypto_chain（网络展示名）——见下方 2026-08-26 的修正说明。
+ *
+ * 用于替代 handleVaultAssetAddedWebhook() 里原来复用 findClientByVaultOrAddress() 做的"已绑定"
+ * 判断——那个函数是为出/入金主流程"这个 vault 账户/地址整体属于哪个客户"这个所有权问题设计的，
+ * 按 vaultAccountId 或 address 任一匹配即可命中，这在所有权判断场景下是对的（同一 vault 账户
+ * 不管转的是哪种资产，都属于同一个客户）。但用来判断"这一次新增的资产是否需要新建 Sumsub 支付
+ * 绑定"就太粗了：Fireblocks 里同一个 vault 账户可以同时挂载多种资产（这份表本身的唯一约束
+ * `(company_client_id, fireblocks_vault_account_id, address)` 也印证了这一点——地址级别去重，
+ * 不是账户级别），只按 vaultAccountId 匹配会把"账户下其它资产已经绑过"误判成"这个新资产也绑过"，
+ * 导致新资产的 Sumsub 绑定被跳过（2026-08-26 排查一次 XRP_TEST 新增 webhook 未自动绑定时发现）。
+ *
+ * 2026-08-26 修正：最初版本还要求 crypto_chain（网络）一起匹配，实测发现会引入新的漏判——
+ * crypto_chain 在这个项目里不是稳定标识：手动"从缓存批量绑定"路径把它写成 Fireblocks 原始
+ * assetId（如 "BTC_TEST"），而这条自动绑定路径把它写成 getAssetDetails() 实时解析出的人类可读
+ * 网络名（如 "Test Bitcoin"）——同一个资产因为走的路径不同，落库的 crypto_chain 字面值不一样，
+ * 四个维度精确匹配就会把"其实已经绑过"误判成"没绑过"，重复调用一次 Sumsub 关联接口（实测复现：
+ * 对已手动绑定的 BTC_TEST 重放一次 webhook，因为 crypto_chain 对不上而被误判成新资产，多绑了
+ * 一条重复的 Sumsub payment）。改为只匹配账户+地址+currency_code：currency_code 存的就是
+ * Fireblocks 原始 assetId（如 "USDC_ETH" 和 "USDC_TRX" 本身就是两个不同的 assetId），这一个字段
+ * 本身已经完整承载了"资产+所在网络"这个复合维度，不需要再叠加一个不稳定的展示字段。
+ *
+ * Determines whether "this specific asset under this vault account" already has a registered
+ * binding — account, address, and asset must all match. Does NOT compare crypto_chain (a network
+ * display label) — see the 2026-08-26 correction note below.
+ *
+ * Replaces the "already bound" check that handleVaultAssetAddedWebhook() used to reuse
+ * findClientByVaultOrAddress() for — that function was designed to answer the outbound/inbound main
+ * flow's ownership question ("which client does this vault account/address as a whole belong to"),
+ * where matching on either vaultAccountId or address alone is correct (the same vault account
+ * belongs to the same client regardless of which asset moves through it). Reusing it to decide
+ * "does this newly-added asset need a new Sumsub payment binding" was too coarse: a single
+ * Fireblocks vault account can carry multiple assets at once (this table's own unique constraint,
+ * `(company_client_id, fireblocks_vault_account_id, address)`, confirms this — dedup is scoped to
+ * address, not account), so matching on vaultAccountId alone mistook "some other asset on this
+ * account is already bound" for "this new asset is already bound too," silently skipping the new
+ * asset's Sumsub binding (found 2026-08-26 while debugging an XRP_TEST asset-added webhook that
+ * never got auto-bound).
+ *
+ * 2026-08-26 correction: the first version also required crypto_chain (network) to match, which in
+ * practice introduced a new false-negative — crypto_chain isn't a stable identifier in this
+ * codebase: the manual "bulk bind from cache" path stores it as Fireblocks' raw assetId (e.g.
+ * "BTC_TEST"), while this auto-bind path stores it as the human-readable network name resolved live
+ * via getAssetDetails() (e.g. "Test Bitcoin") — the same asset ends up with different crypto_chain
+ * literals depending on which path bound it, so exact-matching on all four fields mistook "actually
+ * already bound" for "not yet bound," triggering a duplicate Sumsub linking call (reproduced: replaying
+ * a webhook for an already manually-bound BTC_TEST asset was misjudged as new because crypto_chain
+ * didn't match, adding a redundant duplicate Sumsub payment). Narrowed to account + address +
+ * currency_code only: currency_code holds Fireblocks' raw assetId (e.g. "USDC_ETH" and "USDC_TRX" are
+ * already distinct assetIds), which alone fully captures the "asset + its specific network" composite
+ * dimension — no need to also require an unstable display-label field to match.
+ */
+async function findExistingVaultAssetBinding(workspaceId, vaultAccountId, address, currencyCode) {
+  if (!dbClient.isConfigured() || !vaultAccountId || !address) return null;
+  try {
+    const result = await dbClient.query(
+      `SELECT ${CLIENT_COLUMNS_PREFIXED}
+       FROM travel_rule_company_clients c
+       JOIN travel_rule_company_client_vaults v ON v.company_client_id = c.id
+       WHERE c.fireblocks_workspace_id = $1
+         AND v.fireblocks_vault_account_id = $2
+         AND v.address = $3
+         AND v.currency_code = $4
+         AND c.status != 'disabled'
+       LIMIT 1`,
+      [workspaceId, vaultAccountId, address, currencyCode]
+    );
+    return result.rows[0] || null;
+  } catch (e) {
+    console.warn(`[Company Client Persist] findExistingVaultAssetBinding 查询失败 (workspaceId=${workspaceId}):`, e.message);
+    return null;
+  }
+}
+
 module.exports = {
   createClient,
   markApplicantCreated,
@@ -414,4 +489,5 @@ module.exports = {
   listVaultBindings,
   deleteVaultBinding,
   findClientByVaultOrAddress,
+  findExistingVaultAssetBinding,
 };

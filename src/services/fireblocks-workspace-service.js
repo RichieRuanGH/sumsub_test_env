@@ -89,7 +89,7 @@ async function reloadCache() {
     return;
   }
   const result = await dbClient.query(
-    `SELECT id, label, api_key, secret_key_pem_enc, api_url FROM fireblocks_workspaces`
+    `SELECT id, label, api_key, secret_key_pem_enc, api_url, webhook_id FROM fireblocks_workspaces`
   );
   const next = new Map();
   for (const row of result.rows) {
@@ -99,6 +99,7 @@ async function reloadCache() {
         apiKey: row.api_key,
         privateKey: credentialCrypto.decrypt(row.secret_key_pem_enc),
         apiUrl: row.api_url,
+        webhookId: row.webhook_id || null,
       });
     } catch (e) {
       console.error(`[FB Workspace] 解密失败，跳过 (id=${row.id}):`, e.message);
@@ -140,6 +141,16 @@ function list() {
       secretConfigured: true,
       secretKeyFile   : '(已加密存储于数据库)',
       isDefault       : false,
+      // 2026-08-26 新增：入站 webhook 验证改用这个字段（见文件头部注释），跟私钥一样不在列表里
+      // 明文展示，只标"是否已配置"——这个值虽然不是私钥，但功能上是一个共享密钥，泄露了就等于
+      // 谁都能伪造这个 workspace 的 webhook，展示上比照私钥的处理方式，不直接回显原文。
+      // 2026-08-26 addition: inbound webhook verification now uses this field (see the file header
+      // comment) — like the private key, not shown in plaintext in the list, only whether it's
+      // configured. Though not literally a private key, functionally it behaves as a shared
+      // secret — leaking it lets anyone forge webhooks for this workspace, so it's displayed the
+      // same cautious way as the private key rather than echoed back as-is.
+      webhookIdConfigured: !!ws.webhookId,
+      webhookIdMasked    : ws.webhookId ? maskApiKey(ws.webhookId) : null,
     });
   }
   // 旧文件式配置里尚未迁移进数据库的 workspace（数据库缓存里没有同 id 的条目才展示，避免同一个
@@ -161,9 +172,27 @@ function list() {
   return items;
 }
 
-/** 新增/覆盖一个 workspace 的凭证 */
-/** Adds/overwrites the credentials for one workspace */
-async function add({ id, label, apiKey, secretKeyPem }) {
+/**
+ * 新增/覆盖一个 workspace 的凭证。
+ * webhookId 是这个 workspace 在 Fireblocks 控制台配置的 webhook 订阅本身的固定ID（见
+ * fireblocks-signature.js 头部注释，2026-08-26 新增，用来替代之前从未真正生效过的签名验证）——
+ * 不强制必填，是考虑到"只想轮换 API Key/私钥、这次不想重填 webhookId"这种场景：不传/传空时用
+ * COALESCE 保留数据库里已有的值，不会被静默清空；真的想清空只能显式传空字符串（前端目前没有
+ * 提供清空入口，只有"新增/更新"表单）。新增一个全新 workspace 时如果留空，这个 workspace 在
+ * 补上 webhookId 之前收不到任何真实 webhook——这是有意的（宁可"收不到"也不要"不验证就收"）。
+ *
+ * Adds/overwrites the credentials for one workspace.
+ * webhookId is the fixed ID of this workspace's configured webhook subscription in the Fireblocks
+ * console (see the header comment on fireblocks-signature.js; added 2026-08-26 to replace the
+ * signature check that turned out to have never actually worked) — not required, to accommodate
+ * "just rotating the API Key/private key, don't want to re-enter webhookId this time": omitting it
+ * COALESCEs to the existing database value rather than silently wiping it; actually clearing it
+ * requires explicitly passing an empty string (the frontend currently only offers an add/update
+ * form, no clear action). Leaving it blank on a brand-new workspace means that workspace receives
+ * no real webhooks until webhookId is filled in — this is intentional (better to receive nothing
+ * than to accept unverified).
+ */
+async function add({ id, label, apiKey, secretKeyPem, webhookId }) {
   if (!id)      throw new Error('workspaceId is required');
   if (!apiKey)  throw new Error('apiKey is required');
   if (!secretKeyPem || !secretKeyPem.includes('PRIVATE KEY')) {
@@ -175,19 +204,23 @@ async function add({ id, label, apiKey, secretKeyPem }) {
   const apiUrl = 'https://api.fireblocks.io';
   const encrypted = credentialCrypto.encrypt(secretKeyPem);
 
-  await dbClient.query(
-    `INSERT INTO fireblocks_workspaces (id, label, api_key, secret_key_pem_enc, api_url, updated_at)
-     VALUES ($1, $2, $3, $4, $5, NOW())
+  const result = await dbClient.query(
+    `INSERT INTO fireblocks_workspaces (id, label, api_key, secret_key_pem_enc, api_url, webhook_id, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW())
      ON CONFLICT (id) DO UPDATE SET
        label = EXCLUDED.label, api_key = EXCLUDED.api_key,
-       secret_key_pem_enc = EXCLUDED.secret_key_pem_enc, api_url = EXCLUDED.api_url, updated_at = NOW()`,
-    [id, resolvedLabel, apiKey, encrypted, apiUrl]
+       secret_key_pem_enc = EXCLUDED.secret_key_pem_enc, api_url = EXCLUDED.api_url,
+       webhook_id = COALESCE(NULLIF(EXCLUDED.webhook_id, ''), fireblocks_workspaces.webhook_id),
+       updated_at = NOW()
+     RETURNING webhook_id`,
+    [id, resolvedLabel, apiKey, encrypted, apiUrl, webhookId || null]
   );
+  const resolvedWebhookId = result.rows[0]?.webhook_id || null;
 
   // 立即在内存中生效，同一进程内其它请求马上就能用这个新 workspace，不用等下次 reloadCache()
   // Takes effect immediately in memory — other requests within the same process can use this new
   // workspace right away, no need to wait for the next reloadCache()
-  workspaceCache.set(id, { label: resolvedLabel, apiKey, privateKey: secretKeyPem, apiUrl });
+  workspaceCache.set(id, { label: resolvedLabel, apiKey, privateKey: secretKeyPem, apiUrl, webhookId: resolvedWebhookId });
 
   // 如果这个 id 之前是走旧文件式配置的，数据库里现在有了更新的一份，内存里的旧文件配置条目
   // 不再需要（列表展示时优先取数据库缓存，见 list()），这里不必特意清理 config.fireblocks.workspaces。
@@ -195,7 +228,10 @@ async function add({ id, label, apiKey, secretKeyPem }) {
   // the old in-memory file-config entry no longer needs cleanup here (list() already prefers the DB
   // cache when displaying), so there's no need to specifically clear config.fireblocks.workspaces.
 
-  return { id, label: resolvedLabel, apiKeyMasked: maskApiKey(apiKey), secretConfigured: true, isDefault: false };
+  return {
+    id, label: resolvedLabel, apiKeyMasked: maskApiKey(apiKey), secretConfigured: true, isDefault: false,
+    webhookIdConfigured: !!resolvedWebhookId, webhookIdMasked: resolvedWebhookId ? maskApiKey(resolvedWebhookId) : null,
+  };
 }
 
 /**
@@ -245,24 +281,40 @@ async function remove(id) {
   return { id, deleted: true };
 }
 
-/** 只改 label，不动凭证本身（apiKey/私钥不变）——凭证轮换必须走 add() */
-/** Renames only the label, leaving the credentials themselves untouched (apiKey/private key unchanged) — rotating credentials must go through add() */
-async function updateLabel(id, label) {
+/**
+ * 只改 label（和可选的 webhookId），不动凭证本身（apiKey/私钥不变）——凭证轮换必须走 add()。
+ * webhookId 传 undefined 表示不改；传空字符串会清空（用于收回一个填错的值）。加 webhookId 参数
+ * 是为了让已有 workspace（比如已经在跑生产流量的 CloudTech-Staging）能单独补一次 webhookId，
+ * 不必重新走一遍"选私钥文件"的 add() 流程。
+ *
+ * Renames only the label (and optionally webhookId), leaving credentials themselves untouched
+ * (apiKey/private key unchanged) — rotating credentials must go through add(). webhookId as
+ * undefined means "leave unchanged"; an empty string clears it (for retracting a mistaken value).
+ * The webhookId param exists so an existing workspace (e.g. CloudTech-Staging, already carrying
+ * live production traffic) can have its webhookId filled in separately, without going through
+ * add()'s "pick a private-key file" flow again.
+ */
+async function updateLabel(id, label, webhookId) {
   if (!id || id === '(default)') throw new Error('cannot rename the default/single-workspace credentials');
   if (!label) throw new Error('label is required');
 
   const cached = workspaceCache.get(id);
   if (cached) {
     if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法更新 Workspace');
-    await dbClient.query(`UPDATE fireblocks_workspaces SET label = $2, updated_at = NOW() WHERE id = $1`, [id, label]);
+    if (webhookId !== undefined) {
+      await dbClient.query(`UPDATE fireblocks_workspaces SET label = $2, webhook_id = $3, updated_at = NOW() WHERE id = $1`, [id, label, webhookId || null]);
+      cached.webhookId = webhookId || null;
+    } else {
+      await dbClient.query(`UPDATE fireblocks_workspaces SET label = $2, updated_at = NOW() WHERE id = $1`, [id, label]);
+    }
     cached.label = label;
-    return { id, label, apiKeyMasked: maskApiKey(cached.apiKey), secretConfigured: true, isDefault: false };
+    return { id, label, apiKeyMasked: maskApiKey(cached.apiKey), secretConfigured: true, isDefault: false, webhookIdConfigured: !!cached.webhookId, webhookIdMasked: cached.webhookId ? maskApiKey(cached.webhookId) : null };
   }
 
   const legacyEntry = config.fireblocks.workspaces[id];
   if (!legacyEntry) throw new Error(`workspace not found: ${id}`);
   legacyEntry.label = label; // 旧文件式配置只在内存里改名，不再写回 JSON 文件 / old file-based config is renamed in memory only, no longer written back to the JSON file
-  return { id, label, apiKeyMasked: maskApiKey(legacyEntry.apiKey), secretConfigured: true, isDefault: false };
+  return { id, label, apiKeyMasked: maskApiKey(legacyEntry.apiKey), secretConfigured: true, isDefault: false, webhookIdConfigured: false, webhookIdMasked: null };
 }
 
 module.exports = { list, add, remove, updateLabel, reloadCache, getCachedCreds, hasCached };

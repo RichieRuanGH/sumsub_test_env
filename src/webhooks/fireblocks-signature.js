@@ -1,29 +1,35 @@
 'use strict';
 /**
- * Fireblocks Webhook 签名验证（RSA-SHA512）+ payload 解析。
- * Fireblocks webhook signature verification (RSA-SHA512) + payload parsing.
+ * Fireblocks Webhook payload 解析。
+ * Fireblocks webhook payload parsing.
  *
- * 支持 Fireblocks Webhook 事件格式：
- * Supports the following Fireblocks webhook event formats:
- *   新格式: { eventType: "transaction.created", resourceId: "...", data: {...} }
- *   New format: { eventType: "transaction.created", resourceId: "...", data: {...} }
- *   旧格式: { type: "TRANSACTION_CREATED", data: {...} }
- *   Old format: { type: "TRANSACTION_CREATED", data: {...} }
+ * 2026-08-26 移除了原来这里的 RSA-SHA512 "verifyFireblocksSignature()"——排查一次入站
+ * webhook 一直被拒绝的问题时确认：那套验证用的公钥其实是 Fireblocks **Co-Signer Callback
+ * Handler** 的验证公钥（另一个完全独立的 Fireblocks 功能，交易签名审批回调用的），从来就不是
+ * 给 Workspace Webhook（也就是本文件处理的这些 transaction.created/vault_account.asset.added
+ * 之类的事件）设计的——Fireblocks 的 Workspace Webhook 请求头里根本不带任何签名，这一路验证
+ * 从项目一开始就在等一个永远不会出现的签名头。实测过：本地这次会话收到的每一条真实 Fireblocks
+ * webhook，`signature` 字段全部是 absent，从来没有真正验证过一次。
+ * 替代方案见 fireblocks-routes.js 的 webhook 处理器：改用 payload 里的 webhookId 字段
+ * （下面新增解析出来）跟 Workspace 管理里登记的值比对——webhookId 经用户实测确认对同一个
+ * Fireblocks 配置的 webhook 订阅永远是同一个值，功能上类似共享密钥，虽然不是真正的密码学签名，
+ * 但至少是跟"这个 workspace 配置的这一条 webhook 订阅"强绑定的一个值，比完全不验证要好。
+ *
+ * 2026-08-26: removed the RSA-SHA512 "verifyFireblocksSignature()" that used to live here — while
+ * debugging a persistently-rejected inbound webhook, confirmed the public key it checked against
+ * was actually the verification key for Fireblocks' **Co-Signer Callback Handler** (an entirely
+ * separate Fireblocks feature, used for transaction-signing approval callbacks) — never the right
+ * key for Workspace Webhooks (the transaction.created/vault_account.asset.added-style events this
+ * file handles). Fireblocks Workspace Webhooks carry no signature header at all; this check had
+ * been waiting on a header that would never arrive since the project's inception. Confirmed in
+ * practice: every real Fireblocks webhook received locally this session had `signature` absent —
+ * genuine verification never once actually ran.
+ * Replacement lives in fireblocks-routes.js's webhook handler: compares the payload's webhookId
+ * field (parsed below) against the value registered for that workspace in Workspace management —
+ * user-verified to stay constant for a given Fireblocks webhook subscription. Functionally more
+ * like a shared secret than a cryptographic signature, but it's at least tied to "this workspace's
+ * configured webhook subscription," an improvement over no check at all.
  */
-const crypto = require('crypto');
-const config = require('../config');
-
-function verifyFireblocksSignature(rawBodyStr, signature) {
-  try {
-    const verifier = crypto.createVerify('RSA-SHA512');
-    verifier.write(rawBodyStr);
-    verifier.end();
-    return verifier.verify(config.fireblocks.publicKey, signature, 'base64');
-  } catch (e) {
-    console.error('[FB] 签名验证异常:', e.message);
-    return false;
-  }
-}
 
 // 公共工具：解析 webhook payload，提取事件类型 + data + resourceId
 // Common utility: parse webhook payload, extract event type + data + resourceId
@@ -44,6 +50,14 @@ function parseWebhookPayload(rawBody) {
   // 多 workspace 场景下用于选择对应的 Fireblocks API Key/私钥（见 config.js 的 fireblocks.workspaces）
   // Used in multi-workspace setups to select the matching Fireblocks API Key/private key (see fireblocks.workspaces in config.js)
   const workspaceId = payload.workspaceId || null;
+  // 这个 Fireblocks Workspace 配置的 webhook 订阅本身的固定 ID（不是 payload.id——那个是"这一次
+  // 事件"的唯一ID，每次都不同；webhookId 才是"这条 webhook 订阅"的ID，同一个订阅下永远不变，
+  // 见本文件头部注释——现在用它做验证，见 fireblocks-routes.js 的 webhook 处理器
+  // The fixed ID of this Fireblocks Workspace's configured webhook subscription itself — not
+  // payload.id (that's the unique ID of *this one event*, different every time); webhookId is the
+  // ID of *the subscription*, constant for a given subscription — see this file's header comment,
+  // now used for verification in fireblocks-routes.js's webhook handler
+  const webhookId = payload.webhookId || null;
 
   // 交易状态更新事件，且已进入链上确认完成状态（此时 data.txHash 才会真正出现）
   // Transaction status update event that has reached on-chain confirmed/completed status (only then does data.txHash actually appear)
@@ -72,10 +86,9 @@ function parseWebhookPayload(rawBody) {
   const isWalletAssetAdded = eventType === 'internal_wallet.asset.added'
                           || eventType === 'external_wallet.asset.added';
 
-  return { payload, eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId };
+  return { payload, eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId, webhookId };
 }
 
 module.exports = {
-  verifyFireblocksSignature,
   parseWebhookPayload,
 };

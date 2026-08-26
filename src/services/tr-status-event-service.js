@@ -180,6 +180,24 @@ async function listFiltered({
                        OR e.kyt_txn_id IN (
                          SELECT tr_txn_id FROM travel_rule_fireblocks_transactions WHERE tr_txn_id IS NOT NULL
                        )
+                       -- 对手方 VASP 主动发起的 Incoming Transfer Request 预检本来不算"本项目发起"，
+                       -- 但一旦这笔预检真的促成了一笔真实入账（tr-application-notify-service.js 的
+                       -- notifyInboundPrecheckReleased() 落的这个专属 event_type），就不再是噪音，
+                       -- 而是一笔有真实资金变动的入金记录，需要在监控面板里可见——这行一旦写入，
+                       -- 同一 kyt_txn_id 下更早的 applicantKytTxnCreated/Approved 等原始 webhook 记录
+                       -- 也会一并变为可见，形成这笔预检从发起到放行的完整时间线。
+                       -- A counterparty-VASP-initiated Incoming Transfer Request precheck doesn't
+                       -- count as "initiated by this project" on its own, but once it actually results
+                       -- in a real deposit being released (the dedicated event_type written by
+                       -- notifyInboundPrecheckReleased() in tr-application-notify-service.js), it's no
+                       -- longer noise — it's an inbound record with real funds movement, and needs to
+                       -- be visible on the monitor panel. Once this row exists, the earlier raw
+                       -- applicantKytTxnCreated/Approved webhook rows under the same kyt_txn_id become
+                       -- visible too, forming the full timeline from precheck to release.
+                       OR e.kyt_txn_id IN (
+                         SELECT DISTINCT kyt_txn_id FROM travel_rule_status_events
+                         WHERE event_type = 'inbound_precheck_released'
+                       )
                      )
                      -- notify_created/notify_approved/notify_onhold/notify_rejected 是
                      -- tr-application-notify-service.js 的内部去重标记行，没有 webhook_type/raw_payload，

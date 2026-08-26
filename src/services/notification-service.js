@@ -86,6 +86,18 @@ async function pickModule() {
   return transport === 'graph' ? realGraphModule : realSmtpModule;
 }
 
+/** 人类可读的当前邮件投递模式描述，供 Level 配置页的测试邮件展示——跟 pickModule() 用的是
+ *  同一次查询结果，确保测试邮件里显示的模式就是真正拿去发这封信的那个模式，不会两边不一致 */
+/** Human-readable description of the currently active mail delivery mode, shown in the Level Config
+ *  page's test email — reads the exact same query result pickModule() uses, so the mode displayed in
+ *  the test email always matches the mode that actually delivered it */
+async function describeMailMode() {
+  const mode = await mailSettings.getMode();
+  if (mode !== 'real') return 'Mailtrap (test/sandbox)';
+  const transport = await mailSettings.getRealTransport();
+  return transport === 'graph' ? 'Real — Microsoft Graph' : 'Real — SMTP';
+}
+
 module.exports = {
   sendOutboundManualEmail: async (...args) => (await pickModule()).sendOutboundManualEmail(...args),
   sendTransactionEmail: async (...args) => (await pickModule()).sendTransactionEmail(...args),
@@ -99,4 +111,10 @@ module.exports = {
   sendTrApplicationRejectedEmail: async (...args) => (await pickModule()).sendTrApplicationRejectedEmail(...args),
   sendTrSubmissionFailedEmail: async (...args) => (await pickModule()).sendTrSubmissionFailedEmail(...args),
   sendTrApplicationCancelledEmail: async (...args) => (await pickModule()).sendTrApplicationCancelledEmail(...args),
+  sendTrInboundPrecheckReleasedEmail: async (...args) => (await pickModule()).sendTrInboundPrecheckReleasedEmail(...args),
+  sendTrInboundPrecheckComplianceReviewEmail: async (...args) => (await pickModule()).sendTrInboundPrecheckComplianceReviewEmail(...args),
+  sendLevelSettingsTestEmail: async ({ toEmail, kycLevelIndividual, kycLevelCompany, trLevelNames }) => {
+    const mailModeLabel = await describeMailMode();
+    return (await pickModule()).sendLevelSettingsTestEmail({ toEmail, kycLevelIndividual, kycLevelCompany, trLevelNames, mailModeLabel });
+  },
 };

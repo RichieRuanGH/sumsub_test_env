@@ -40,6 +40,7 @@ const levelSettings = require('./level-settings-service');
 const trStatusEvents = require('./tr-status-event-service');
 const fbTxnPersist = require('./fb-transaction-persistence-service');
 const companyClientPersist = require('./company-client-persistence-service');
+const trService = require('./travel-rule-service');
 
 // travelRuleInfo.status 的简短人类可读说明，跟 docs/TR_STATUS_HANDLING.md 保持一致，用于拒绝通知邮件；
 // 查不到的值原样展示状态码本身，不因为不在列表里就丢信息。
@@ -273,7 +274,122 @@ async function notifyCancelled(kytTxnId, record, envName) {
   }
 }
 
+/**
+ * 入金：命中对手方 VASP 主动发起的 Incoming Transfer Request 预检记录，且已确认归属+批准
+ * → fireblocks-transaction-service.js 直接放行、不冻结（action: 'inbound_precheck_released'）。
+ * 2026-08-26 按用户要求新增：这类事件此前完全没有留痕——合规判定在资金到账前就已经通过
+ * applicantKytTxnApproved webhook 完成，而上面 isProjectInitiated() 要求 kytTxnId 能在
+ * travel_rule_fireblocks_transactions 查到，对手方发起的预检永远查不到，因而被当噪音过滤掉，
+ * 运营无法得知已有资金落地——所以本函数不复用/不判断 isProjectInitiated()，调用方
+ * （fireblocks-routes.js）本身就是在处理一笔已确认属于这个场景的真实 Fireblocks 入账事件。
+ *
+ * 落地两件事：
+ *   1. 写一条监控面板可见的 travel_rule_status_events 记录（event_type='inbound_precheck_released'，
+ *      rawPayload 自带 kytTxnType='travelRule' 标记，不依赖也不等待其它行的写入时序），
+ *      标记"对方已提供并通过"的状态说明——见 tr-status-event-service.js listFiltered() 的过滤规则
+ *      为此新增的第三个 OR 分支
+ *   2. 发一封通知邮件到配置的完成通知邮箱——record（完整 Sumsub KYT 详情）查询失败不影响发信，
+ *      退回 result.txnInfo 里已有的字段
+ *
+ * Inbound: matched a counterparty-VASP-initiated Incoming Transfer Request precheck that was already
+ * ownership-confirmed + approved → fireblocks-transaction-service.js releases it outright without
+ * freezing (action: 'inbound_precheck_released'). Added 2026-08-26 per the user's request: this class
+ * of event previously left zero trace — the compliance decision completes before funds arrive, via
+ * the applicantKytTxnApproved webhook, while isProjectInitiated() above requires the kytTxnId to
+ * resolve in travel_rule_fireblocks_transactions, which a counterparty-initiated precheck never will,
+ * so it was filtered out as noise and ops had no idea funds had landed — so this function doesn't
+ * reuse/check isProjectInitiated() at all; the caller (fireblocks-routes.js) is itself already
+ * handling a real Fireblocks deposit event confirmed to belong to this scenario.
+ *
+ * Does two things:
+ *   1. Writes a monitor-panel-visible travel_rule_status_events row
+ *      (event_type='inbound_precheck_released', rawPayload carrying its own kytTxnType='travelRule'
+ *      marker, not depending on/waiting for any other row's write timing) — marking the "counterparty
+ *      already provided and passed" status; see the third OR branch added for this in
+ *      listFiltered()'s filter rule in tr-status-event-service.js
+ *   2. Sends a notification email to the configured completion-notify mailbox — a failed record (the
+ *      full Sumsub KYT detail) lookup doesn't block sending, falling back to whatever's already on
+ *      result.txnInfo
+ */
+async function notifyInboundPrecheckReleased(result, envName) {
+  const kytTxnId = result?.trTxnId;
+  if (!kytTxnId) return;
+  if (await alreadyNotified(kytTxnId, 'notify_precheck_released')) return;
+
+  const ti = result.txnInfo || {};
+  try {
+    await trStatusEvents.record({
+      kytTxnId, txnId: ti.txnId || null, env: envName,
+      eventType: 'inbound_precheck_released',
+      reviewStatus: 'approvedPrecheck', reviewAnswer: 'GREEN',
+      rawPayload: { kytTxnType: 'travelRule', source: 'inbound_precheck_released' },
+      applicantId: result.sumsubApplicantId || null,
+      fbTxnId: ti.txnId || null,
+      direction: 'in', travelRuleStatus: 'completed',
+    });
+  } catch (e) {
+    console.warn(`[TR Application Notify] 入金预检放行监控记录写入失败 (kytTxnId=${kytTxnId}):`, e.message);
+  }
+
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return;
+
+  let record = null;
+  try {
+    record = await trService.getKytTransaction(kytTxnId, envName);
+  } catch (e) {
+    console.warn(`[TR Application Notify] 入金预检放行邮件查详情失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+
+  try {
+    await notify.sendTrInboundPrecheckReleasedEmail({ toEmail, record, result });
+    await markNotified(kytTxnId, envName, 'notify_precheck_released');
+  } catch (e) {
+    console.error(`[TR Application Notify] 入金预检放行通知邮件发送失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+}
+
+/**
+ * 入金：命中了对手方 VASP 主动发起的预检记录，但未确认归属/被拒绝/仍待定，资金却仍然到账
+ * → fireblocks-transaction-service.js 已冻结并打上 complianceFlag（action:
+ * 'inbound_precheck_mismatch'），需要人工尽快复核决定解冻还是没收。按用户明确要求：这里只发通知
+ * 邮件，不写监控面板记录、不改变现有的冻结/合规标记逻辑本身（那部分已经在
+ * fireblocks-transaction-service.js 里正确处理，此前完全静默，运营只能靠自己去前端翻）。
+ *
+ * Inbound: matched a counterparty-VASP-initiated precheck record, but it was
+ * unconfirmed-ownership/rejected/still-pending, and funds arrived anyway →
+ * fireblocks-transaction-service.js has already frozen it and set complianceFlag (action:
+ * 'inbound_precheck_mismatch'), needing prompt manual review to decide whether to unfreeze or
+ * forfeit. Per the user's explicit request: this only sends a notification email — no monitor-panel
+ * row, no change to the existing freeze/compliance-flag logic itself (already handled correctly in
+ * fireblocks-transaction-service.js; previously silent, leaving ops to discover it only by manually
+ * checking the frontend).
+ */
+async function notifyInboundPrecheckMismatch(result, envName) {
+  const kytTxnId = result?.trTxnId;
+  if (!kytTxnId) return;
+  if (await alreadyNotified(kytTxnId, 'notify_precheck_mismatch')) return;
+
+  const toEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!toEmail) return;
+
+  let record = null;
+  try {
+    record = await trService.getKytTransaction(kytTxnId, envName);
+  } catch (e) {
+    console.warn(`[TR Application Notify] 入金合规复核邮件查详情失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+
+  try {
+    await notify.sendTrInboundPrecheckComplianceReviewEmail({ toEmail, record, result });
+    await markNotified(kytTxnId, envName, 'notify_precheck_mismatch');
+  } catch (e) {
+    console.error(`[TR Application Notify] 入金合规复核通知邮件发送失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+  }
+}
+
 module.exports = {
   isProjectInitiated, notifyCreated, notifyApproved, notifyOnHold, notifyRejected,
   notifySubmissionFailed, notifyCancelled,
+  notifyInboundPrecheckReleased, notifyInboundPrecheckMismatch,
 };

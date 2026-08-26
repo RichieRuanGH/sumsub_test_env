@@ -606,7 +606,18 @@ async function handleVaultAssetAddedWebhook(data, workspaceId, env) {
     return { action: 'skipped', reason: 'address_not_resolved', vaultAccountId, assetId };
   }
 
-  const existing = await companyClientPersist.findClientByVaultOrAddress(workspaceId, String(vaultAccountId), cached.address);
+  // 账户+地址+资产三个维度都匹配才算"这个资产已经绑过"，避免同一 vault 账户下其它资产的既有
+  // 绑定把这次新增的资产误判成重复处理（见 findExistingVaultAssetBinding() 头部注释，含
+  // 2026-08-26 为什么不比较 crypto_chain 的修正说明）。currencyCode 要和下面真正写入
+  // addVaultBinding() 的值完全一致。
+  // Requires account + address + asset to all match before treating this asset as "already bound,"
+  // avoiding a false match from some other asset's existing binding on the same vault account (see
+  // findExistingVaultAssetBinding()'s header comment, including the 2026-08-26 note on why
+  // crypto_chain is deliberately excluded). currencyCode here must exactly match what's actually
+  // written via addVaultBinding() below.
+  const currencyCode = assetId;
+  const cryptoChain  = cached.network || assetId;
+  const existing = await companyClientPersist.findExistingVaultAssetBinding(workspaceId, String(vaultAccountId), cached.address, currencyCode);
   if (existing) {
     return { action: 'already_bound', clientId: existing.id, cached };
   }
@@ -650,10 +661,23 @@ async function handleVaultAssetAddedWebhook(data, workspaceId, env) {
     paymentType   : 'cryptoWallet',
     vaultAccountId: String(vaultAccountId),
     address        : cached.address,
-    currencyCode   : assetId,
-    cryptoChain    : cached.network || assetId,
+    currencyCode,
+    cryptoChain,
     env            : env || client.env,
   });
+  // 回写缓存表的归属标记——手动"从缓存选择绑定"路径（bindVaultAddressesFromCache()）一直都会调用
+  // setOwner()，这条自动绑定路径之前漏掉了，导致"从 Vault 地址缓存选择绑定"面板的「绑定状态」列
+  // 对 webhook 自动绑定的地址永远显示"未绑定"（2026-08-26 用户反查一条 SOL_TEST 地址时发现）。
+  // best-effort：cached.id 缺失（数据库不可用等极端情况）时静默跳过，不影响上面已经成功的绑定本身。
+  // Writes back the cache table's ownership flag — the manual "bind from cache" path
+  // (bindVaultAddressesFromCache()) has always called setOwner(), this auto-bind path was missing it,
+  // causing the "bind from Vault address cache" panel's "bound status" column to always show
+  // webhook-auto-bound addresses as unbound (found 2026-08-26 while the user was looking into a
+  // SOL_TEST address). Best-effort: silently skips if cached.id is missing (e.g. the database was
+  // unavailable), without affecting the binding that already succeeded above.
+  if (cached.id) {
+    await vaultAddressService.setOwner(cached.id, client.external_user_id);
+  }
   return { action: 'auto_bound', clientId: client.id, binding, sumsubPayment, cached };
 }
 

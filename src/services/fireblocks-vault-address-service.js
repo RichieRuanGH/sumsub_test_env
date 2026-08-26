@@ -144,7 +144,7 @@ async function upsertFromAssetAddedEvent({ workspaceId, vaultAccountId, vaultAcc
     console.warn(`[FB Vault Addr] vault_account.asset.added: 获取资产详情失败 asset=${assetId}，链信息留空:`, e?.response?.data || e.message);
   }
 
-  await dbClient.query(
+  const upserted = await dbClient.query(
     `INSERT INTO fireblocks_vault_addresses
        (address, asset_id, network, blockchain_id, asset_class, vault_account_id, vault_account_name, workspace_id, synced_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
@@ -154,12 +154,22 @@ async function upsertFromAssetAddedEvent({ workspaceId, vaultAccountId, vaultAcc
        asset_class        = EXCLUDED.asset_class,
        vault_account_id   = EXCLUDED.vault_account_id,
        vault_account_name = EXCLUDED.vault_account_name,
-       synced_at          = NOW()`,
+       synced_at          = NOW()
+     RETURNING id`,
     [address, assetId, network, blockchainId, assetClass, String(vaultAccountId), vaultAccountName || null, workspaceId || null]
   );
 
   console.log(`[FB Vault Addr] vault_account.asset.added 已缓存: vault=${vaultAccountId} asset=${assetId} → ${address} (chain=${network || blockchainId || '未知'})`);
-  return { address, assetId, network, blockchainId, assetClass, vaultAccountId: String(vaultAccountId), vaultAccountName: vaultAccountName || null, workspaceId: workspaceId || null };
+  // id 供调用方（handleVaultAssetAddedWebhook()）在自动绑定成功后回写 bound_external_user_id——
+  // 此前一直没有回写，导致"从 Vault 地址缓存选择绑定"面板的「绑定状态」列对 webhook 自动绑定的
+  // 地址永远显示"未绑定"，即使 travel_rule_company_client_vaults 里已经有对应的真实绑定记录
+  // （2026-08-26 用户反查一条 SOL_TEST 地址时发现）。见 setOwner() 的调用点。
+  // id is returned so the caller (handleVaultAssetAddedWebhook()) can write back
+  // bound_external_user_id once auto-binding succeeds — this was never done before, so the "bind from
+  // Vault address cache" panel's "bound status" column always showed webhook-auto-bound addresses as
+  // unbound, even though a real binding already existed in travel_rule_company_client_vaults
+  // (found 2026-08-26 while the user was looking into a SOL_TEST address). See the setOwner() call site.
+  return { id: upserted.rows[0]?.id, address, assetId, network, blockchainId, assetClass, vaultAccountId: String(vaultAccountId), vaultAccountName: vaultAccountName || null, workspaceId: workspaceId || null };
 }
 
 /**

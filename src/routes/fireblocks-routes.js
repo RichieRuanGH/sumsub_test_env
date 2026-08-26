@@ -26,9 +26,10 @@ const whitelistAddressService = require('../services/fireblocks-whitelist-addres
 const incomingReqPersist  = require('../services/incoming-request-persistence-service');
 const incomingTransfer    = require('../services/incoming-transfer-service');
 const companyClientService = require('../services/company-client-service');
+const trApplicationNotify = require('../services/tr-application-notify-service');
 const vaultAssetLog       = require('../services/fb-vault-asset-log');
 const whitelistWalletAssetLog = require('../services/fb-whitelist-wallet-asset-log');
-const { verifyFireblocksSignature, parseWebhookPayload } = require('../webhooks/fireblocks-signature');
+const { parseWebhookPayload } = require('../webhooks/fireblocks-signature');
 const sumsubCredentialService = require('../services/sumsub-credential-service');
 const sumsubClient   = require('../services/sumsub-client');
 const requestContext = require('../services/sumsub-request-context');
@@ -129,7 +130,7 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     const signature = req.headers['fireblocks-signature'];
     const rawStr    = Buffer.isBuffer(rawBody) ? rawBody.toString() : JSON.stringify(rawBody);
 
-    const { eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId } = parseWebhookPayload(rawBody);
+    const { eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId, webhookId } = parseWebhookPayload(rawBody);
 
     // 提前解析这条事件归属哪个 Sumsub 环境（复用 isCreate/isVaultAssetAdded 分支本来就要做的
     // workspaceId → 绑定凭证解析，顺带把"是否 production"这个判断结果提到签名校验之前）——
@@ -142,73 +143,49 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
     const envName   = boundCred ? boundCred.env : config.sumsub.defaultEnv;
 
-    // ── 签名校验策略（2026-08-19 安全修复，见 docs/COMPLIANCE_REVIEW.md C-02）──────────────
-    // 这是唯一对外暴露、无需登录即可访问的接口，一旦被伪造 payload 命中就会触发真实的自动化
-    // TR 提交/发邮件/冻结解冻联动（分支1/场景1本身就是全自动、跳过人工 WebSDK 确认）。
+    // ── Webhook 验证策略（2026-08-26 重新设计，见 src/webhooks/fireblocks-signature.js 头部
+    // 注释——原来 2026-08-19 那次 C-02 修复做的是"RSA 签名 strict/lenient 判定"，排查一次入站
+    // webhook 一直被拒绝的问题时发现那套验证用的公钥其实是 Fireblocks Co-Signer Callback
+    // Handler 的公钥，从来不是 Workspace Webhook 该用的东西——Fireblocks 的 Workspace Webhook
+    // 请求头里根本不带任何签名，那道校验从项目一开始就在等一个不会出现的东西，实测本地这次会话
+    // 收到的每一条真实 webhook `signature` 都是 absent。
     //
-    // 判据从「是 production 才严格」反转为「**只有能明确解析出一条 active 的 sandbox 凭证**
-    // 才宽松」，其余情况一律强制验签。
+    // 改用 payload 里的 webhookId 字段（Fireblocks 对"这个 workspace 配置的这条 webhook 订阅"
+    // 分配的固定 ID，同一订阅下的每次事件都相同，经用户实测确认）跟 Workspace 管理里登记的值
+    // 比对——这是唯一还剩下的、真正能用来验证"这条请求确实来自我们自己在 Fireblocks 后台配置的
+    // 那条 webhook"的字段。功能上更接近共享密钥而非密码学签名（拿到过一条真实 payload 就能拿到
+    // 这个值），但仍然强制要求：查不到这个 workspace 登记的 webhookId、或者对不上，一律拒绝——
+    // 延续 C-02 的"无法确认安全就从严"原则，不再有任何"sandbox 就宽松放行"的例外分支。
     //
-    // 修复前的问题：宽松/严格取决于 envName，而 envName = boundCred ? boundCred.env :
-    // config.sumsub.defaultEnv，且 defaultEnv 默认就是 'sandbox'。resolveForWorkspace() 在
-    // 以下任一情况返回 null，都会回退成 'sandbox' 而走宽松分支：
-    //   1. payload 未携带 workspaceId —— 该字段完全由请求方提供，攻击者只要不带它，
-    //      就必然落到 defaultEnv='sandbox'，**从而完全跳过签名校验**（这是主要绕过路径）
-    //   2. 该 workspace 未绑定 Sumsub 凭证
-    //   3. 绑定的凭证被停用（查询带 c.is_active = true 过滤）—— 实测中 CloudTech-Staging
-    //      绑的是 production 凭证但该凭证 is_active=false，因而被当作 sandbox 宽松处理
-    //   4. 数据库未配置/不可用
-    // 即：一个安全控制的强度，取决于一张业务配置表是否被正确填写。反转后，"解析不出来"
-    // 一律视为"无法确认安全"→ 从严，而不是"当作 sandbox"→ 放行。
+    // Webhook verification policy (redesigned 2026-08-26, see the header comment on
+    // src/webhooks/fireblocks-signature.js) — the original 2026-08-19 C-02 fix implemented an RSA
+    // signature strict/lenient check; while debugging a persistently-rejected inbound webhook, the
+    // public key that check used turned out to belong to Fireblocks' Co-Signer Callback Handler,
+    // never the right key for Workspace Webhooks — Fireblocks Workspace Webhooks carry no signature
+    // header at all, so that check had been waiting on something that would never arrive since the
+    // project's inception; confirmed in practice that every real webhook received locally this
+    // session had `signature` absent.
     //
-    // Signature verification policy (security fix 2026-08-19, see docs/COMPLIANCE_REVIEW.md C-02).
-    // This is the only publicly exposed, auth-free endpoint; a forged payload reaching it triggers
-    // real automated TR submission/emails/freeze-unfreeze (Branch 1/Scenario 1 is fully automated,
-    // skipping human WebSDK confirmation).
-    //
-    // The test is inverted from "strict only when production" to "lenient **only** when an active
-    // sandbox credential positively resolves"; everything else requires a valid signature.
-    //
-    // The bug being fixed: leniency hinged on envName, where envName = boundCred ? boundCred.env :
-    // config.sumsub.defaultEnv — and defaultEnv is 'sandbox' by default. resolveForWorkspace()
-    // returns null in any of these cases, each falling back to 'sandbox' and thus the lenient branch:
-    //   1. the payload carries no workspaceId — a caller-controlled field, so simply omitting it
-    //      always landed on defaultEnv='sandbox' and **skipped signature verification entirely**
-    //      (the primary bypass)
-    //   2. the workspace has no bound Sumsub credential
-    //   3. the bound credential is deactivated (the query filters on c.is_active = true) — observed
-    //      in practice: CloudTech-Staging is bound to a production credential whose is_active is
-    //      false, so it was being handled leniently as sandbox
-    //   4. the database is unconfigured/unavailable
-    // In short: the strength of a security control depended on a business configuration table being
-    // filled in correctly. After the inversion, "cannot resolve" means "cannot confirm it is safe"
-    // → strict, rather than "assume sandbox" → pass.
-    const isKnownSandbox = !!boundCred && boundCred.env === 'sandbox';
-    const signatureValid = signature ? verifyFireblocksSignature(rawStr, signature) : false;
+    // Replaced with a comparison of the payload's webhookId field (the fixed ID Fireblocks assigns
+    // to "this workspace's configured webhook subscription," constant across every event from that
+    // subscription — user-verified) against the value registered in Workspace management — the only
+    // field left that can genuinely verify "this request really came from the webhook we ourselves
+    // configured in the Fireblocks console." Functionally closer to a shared secret than a
+    // cryptographic signature (observing one real payload reveals the value), but still enforced
+    // strictly: no registered webhookId for this workspace, or a mismatch, is rejected outright —
+    // carrying forward C-02's "cannot confirm safety → reject" principle, with no more
+    // "sandbox → lenient" exception branch of any kind.
+    const registeredWorkspace = workspaceService.getCachedCreds(workspaceId);
+    const expectedWebhookId = registeredWorkspace?.webhookId || null;
+    const webhookIdValid = !!expectedWebhookId && !!webhookId && expectedWebhookId === webhookId;
 
-    // 观测日志：把每次校验的输入与判定结果完整记一行，供上生产前确认真实 webhook 是否携带签名
-    // （容器日志会滚动，此前查不到历史；这行是后续排查"严格模式会不会挡住真实流量"的唯一依据）。
-    // Observability: logs the full input and outcome of every check, so that before going to
-    // production it can be confirmed whether real webhooks actually carry a signature (container
-    // logs roll over and no history was available; this line is the sole basis for later judging
-    // whether strict mode would block genuine traffic).
-    console.log(`[FB] 签名校验 | workspaceId=${workspaceId || '(none)'} | boundCred=${boundCred ? `${boundCred.clientId}/${boundCred.env}` : '(unresolved)'} | mode=${isKnownSandbox ? 'lenient(sandbox)' : 'strict'} | signature=${signature ? (signatureValid ? 'valid' : 'invalid') : 'absent'}`);
+    console.log(`[FB] Webhook ID 校验 | workspaceId=${workspaceId || '(none)'} | boundCred=${boundCred ? `${boundCred.clientId}/${boundCred.env}` : '(unresolved)'} | expected=${expectedWebhookId ? '(已配置)' : '(未配置)'} | received=${webhookId || '(none)'} | valid=${webhookIdValid}`);
 
-    if (!isKnownSandbox) {
-      if (!signatureValid) {
-        console.error(`[FB] 🚨 签名缺失或无效，拒绝处理 (workspaceId=${workspaceId || '-'}, clientId=${boundCred?.clientId || '-'}, env=${envName})`);
-        return;
-      }
-      console.log('[FB] 签名验证通过 ✅ (strict)');
-    } else if (signature) {
-      if (!signatureValid) {
-        console.warn('[FB] 签名无效，忽略本次请求');
-        return;
-      }
-      console.log('[FB] 签名验证通过 ✅ (sandbox)');
-    } else {
-      console.warn('[FB] 无签名头 —— sandbox 宽松模式放行（仅当已绑定 active sandbox 凭证时可达）');
+    if (!webhookIdValid) {
+      console.error(`[FB] 🚨 webhookId 缺失或不匹配，拒绝处理 (workspaceId=${workspaceId || '-'}, clientId=${boundCred?.clientId || '-'}, env=${envName})`);
+      return;
     }
+    console.log('[FB] Webhook ID 验证通过 ✅');
 
     console.log(`[FB] 收到事件: ${eventType} | resourceId=${resourceId || '-'} | id=${data?.id || '-'} | workspaceId=${workspaceId || '-'}`);
     checkKnownWorkspace(workspaceId, { eventType, resourceId, txnId: data?.id || resourceId || null, source: 'real' });
@@ -259,6 +236,17 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         const run = async () => {
           const result = await txnService.handleTransactionCreated(data, envName, resourceId, workspaceId);
           recordEvent(result, envName, 'real');
+          // 命中对手方 VASP 主动发起的入金预检记录的两种结果——此前完全没有 TR 监控记录/通知邮件
+          // （见 tr-application-notify-service.js 里这两个函数头部注释），2026-08-26 按用户要求补上
+          // Two outcomes of matching a counterparty-VASP-initiated inbound precheck record —
+          // previously had zero TR monitor record/notification email (see the header comments on
+          // these two functions in tr-application-notify-service.js), added 2026-08-26 per the
+          // user's request
+          if (result.action === 'inbound_precheck_released') {
+            await trApplicationNotify.notifyInboundPrecheckReleased(result, envName);
+          } else if (result.action === 'inbound_precheck_mismatch') {
+            await trApplicationNotify.notifyInboundPrecheckMismatch(result, envName);
+          }
         };
         if (boundCred) {
           await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
@@ -612,7 +600,7 @@ router.put('/workspaces/:workspaceId/sumsub-binding', async (req, res) => {
 // whitelist syncs below.
 router.post('/workspaces', async (req, res) => {
   try {
-    const { id, label, apiKey, secretKeyPem } = req.body;
+    const { id, label, apiKey, secretKeyPem, webhookId } = req.body;
 
     try {
       await fbClient.testCredentials({ apiKey, privateKey: secretKeyPem });
@@ -628,7 +616,7 @@ router.post('/workspaces', async (req, res) => {
     // Records the apiKey this id previously used (if any) — add/remove can both change which apiKey
     // an id maps to, both need clearing from the _services cache, see invalidateService()'s comment
     const previousApiKey = workspaceService.getCachedCreds(id)?.apiKey;
-    const entry = await workspaceService.add({ id, label, apiKey, secretKeyPem });
+    const entry = await workspaceService.add({ id, label, apiKey, secretKeyPem, webhookId });
     if (previousApiKey && previousApiKey !== apiKey) fbClient.invalidateService(previousApiKey);
     fbClient.invalidateService(apiKey);
 
@@ -685,12 +673,12 @@ router.post('/workspaces/:id/test-connectivity', async (req, res) => {
   }
 });
 
-// PATCH /api/fireblocks/workspaces/:id — 只改 label，不动凭证本身
-// PATCH /api/fireblocks/workspaces/:id — renames only the label, credentials untouched
-// body: { label }
-router.patch('/workspaces/:id', (req, res) => {
+// PATCH /api/fireblocks/workspaces/:id — 改 label，和/或补录 webhookId，不动 apiKey/私钥
+// PATCH /api/fireblocks/workspaces/:id — updates label and/or backfills webhookId, apiKey/private key untouched
+// body: { label, webhookId? }
+router.patch('/workspaces/:id', async (req, res) => {
   try {
-    const entry = workspaceService.updateLabel(req.params.id, req.body.label);
+    const entry = await workspaceService.updateLabel(req.params.id, req.body.label, req.body.webhookId);
     res.json({ success: true, data: entry });
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });

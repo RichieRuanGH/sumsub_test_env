@@ -323,6 +323,22 @@ async function saveLevelSettings() {
   } catch (e) { show('lvl-res', { error: e.message }, 'er'); }
 }
 
+// 测试"完成通知邮箱"字段当前填写的地址（不要求已保存）——点一下就知道这个地址能不能收到信、
+// 当前生效的是哪种邮件投递模式，不用先保存再去翻真实的出金完成通知邮件才能确认
+// Tests whatever address is currently typed into the "completion notify email" field (doesn't need
+// to be saved first) — one click confirms whether this address can receive mail and which delivery
+// mode is currently active, instead of having to save first and wait for a real outbound completion
+// email to find out
+async function sendLevelSettingsTestEmail() {
+  const email = v('lvl-completion-email');
+  if (!email) { alert('请先填写完成通知邮箱'); return; }
+  show('lvl-test-email-res', { status: '发送中...' }, 'info');
+  try {
+    const d = await api('/api/level-settings/test-email', 'POST', { email });
+    show('lvl-test-email-res', d, d.success ? 'ok' : 'er');
+  } catch (e) { show('lvl-test-email-res', { error: e.message }, 'er'); }
+}
+
 async function setMailTransport(transport) {
   const prev = MAIL_SETTINGS.realTransport;
   try {
@@ -1144,8 +1160,9 @@ function renderFbWorkspaceList(list) {
       <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
         <th style="padding:6px 4px">Workspace ID</th><th style="padding:6px 4px">备注</th>
         <th style="padding:6px 4px">API Key</th><th style="padding:6px 4px">私钥文件（auth/）</th>
+        <th style="padding:6px 4px">Webhook ID（入站校验）</th>
         <th style="padding:6px 4px">绑定的 Sumsub 凭证（自动化出/入金用）</th>
-        <th style="padding:6px 4px"></th>
+        <th style="padding:6px 4px;width:1%;white-space:nowrap">操作</th>
       </tr></thead>
       <tbody>
         ${list.map(w => `
@@ -1159,17 +1176,25 @@ function renderFbWorkspaceList(list) {
                 : `<span style="color:#991b1b">❌ 缺失</span> <code style="font-size:11px;color:#9ca3af">${w.secretKeyFile || '-'}</code>`}
             </td>
             <td style="padding:6px 4px">
+              ${w.webhookIdConfigured
+                ? `<span style="color:#059669">✅</span> <code style="font-size:11px">${w.webhookIdMasked || '-'}</code>`
+                : `<span style="color:#991b1b">❌ 未配置（入站 webhook 会被拒绝）</span>`}
+            </td>
+            <td style="padding:6px 4px">
               <select style="font-size:11px;padding:3px 6px" onchange="bindWorkspaceCredential('${w.id}', this.value)">
                 <option value="">（未绑定，走系统默认凭证）</option>
                 ${CREDENTIALS.map(c => `<option value="${c.id}" ${w.sumsubCredential?.credentialId === c.id ? 'selected' : ''}>${credentialLabel(c)}</option>`).join('')}
               </select>
             </td>
-            <td style="padding:6px 4px;white-space:nowrap">
-              <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="testFbWorkspaceConnectivity('${w.id}', this)">🧪 测试连接</button>
-              ${w.isDefault ? '' : `
-                <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="renameFbWorkspace('${w.id}', '${(w.label || '').replace(/'/g, "\\'")}')">✏️ 改备注</button>
-                <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="deleteFbWorkspace('${w.id}')">🗑️ 删除</button>
-              `}
+            <td style="padding:6px 4px;width:1%;white-space:nowrap">
+              <div style="display:flex;gap:3px;flex-wrap:wrap;max-width:78px">
+                <button class="btn g" style="font-size:12px;padding:3px 6px;line-height:1" title="测试连接" onclick="testFbWorkspaceConnectivity('${w.id}', this)">🧪</button>
+                ${w.isDefault ? '' : `
+                  <button class="btn g" style="font-size:12px;padding:3px 6px;line-height:1" title="改备注" onclick="renameFbWorkspace('${w.id}', '${(w.label || '').replace(/'/g, "\\'")}')">✏️</button>
+                  <button class="btn g" style="font-size:12px;padding:3px 6px;line-height:1" title="${w.webhookIdConfigured ? '改' : '设置'} Webhook ID" onclick="setFbWorkspaceWebhookId('${w.id}', '${(w.label || '').replace(/'/g, "\\'")}')">🔑</button>
+                  <button class="btn g" style="font-size:12px;padding:3px 6px;line-height:1" title="删除" onclick="deleteFbWorkspace('${w.id}')">🗑️</button>
+                `}
+              </div>
               <div style="margin-top:4px" id="fb-ws-testres-${cssId(w.id)}"></div>
             </td>
           </tr>`).join('')}
@@ -1276,6 +1301,23 @@ async function renameFbWorkspace(id, currentLabel) {
   } catch (e) { alert(`修改失败: ${e.message}`); }
 }
 
+// 单独补录/修改 webhookId，不需要重新走一遍 add() 的"选私钥文件"流程——已配置的旧 workspace
+// （比如已经在跑生产流量的那些）靠这个补上新验证机制需要的字段即可，见 fireblocks-routes.js
+// webhook 处理器里 webhookId 校验逻辑的注释
+// Backfills/edits webhookId alone, without re-running add()'s "pick a private-key file" flow —
+// pre-existing workspaces (e.g. ones already carrying live production traffic) can pick up the
+// field the new verification mechanism needs this way; see the webhookId-check comment in
+// fireblocks-routes.js's webhook handler
+async function setFbWorkspaceWebhookId(id, currentLabel) {
+  const webhookId = prompt('Webhook ID（Fireblocks 该 workspace 配置的 webhook 订阅 ID，见收到的 webhook payload.webhookId）：', '');
+  if (webhookId === null) return;
+  try {
+    const d = await api(`/api/fireblocks/workspaces/${encodeURIComponent(id)}`, 'PATCH', { label: currentLabel, webhookId });
+    if (!d.success) throw new Error(JSON.stringify(d.error));
+    await loadFbWorkspaceList();
+  } catch (e) { alert(`修改失败: ${e.message}`); }
+}
+
 // 删除只移除本地凭证（内存 + config/fireblocks-workspaces.json + 私钥文件），不清理已缓存的
 // Vault/白名单地址、Sumsub 凭证绑定等引用了这个 workspaceId 的数据——那些引用不会报错，只是
 // 该 workspace 的实时 API 调用会失效、退回既有兜底路径（详见后端 remove() 的注释）
@@ -1347,10 +1389,11 @@ function renderFbWorkspaceAlerts(alerts) {
 }
 
 async function addFbWorkspace() {
-  const id     = v('fb-ws-id');
-  const label  = v('fb-ws-label');
-  const apiKey = v('fb-ws-apikey');
-  const file   = g('fb-ws-secretfile').files[0];
+  const id        = v('fb-ws-id');
+  const label     = v('fb-ws-label');
+  const apiKey    = v('fb-ws-apikey');
+  const webhookId = v('fb-ws-webhookid');
+  const file      = g('fb-ws-secretfile').files[0];
   if (!id || !apiKey || !file) { alert('请填写 Workspace ID、API Key，并选择私钥文件'); return; }
 
   show('fb-ws-res', { status: '读取私钥文件中...' }, 'info');
@@ -1363,7 +1406,7 @@ async function addFbWorkspace() {
   }
 
   try {
-    const d = await api('/api/fireblocks/workspaces', 'POST', { id, label: label || undefined, apiKey, secretKeyPem });
+    const d = await api('/api/fireblocks/workspaces', 'POST', { id, label: label || undefined, apiKey, secretKeyPem, webhookId: webhookId || undefined });
     // vaultSync 是后端在添加 workspace 凭证成功后自动触发的一次 Vault 地址缓存同步（best-effort），
     // 与 workspace 添加结果一起展示，让操作者不必再手动去下方「Vault 地址缓存」卡片点一次同步
     // vaultSync is the Vault-address-cache sync the backend automatically triggers after
@@ -1372,7 +1415,7 @@ async function addFbWorkspace() {
     // card below
     show('fb-ws-res', d, d.success ? 'ok' : 'er');
     if (d.success) {
-      g('fb-ws-id').value = ''; g('fb-ws-label').value = ''; g('fb-ws-apikey').value = ''; g('fb-ws-secretfile').value = '';
+      g('fb-ws-id').value = ''; g('fb-ws-label').value = ''; g('fb-ws-apikey').value = ''; g('fb-ws-webhookid').value = ''; g('fb-ws-secretfile').value = '';
       await refreshFbWorkspaces();
       await loadFbVaultAddresses();
       // whitelistSync 同理是后端自动触发的白名单地址缓存同步（best-effort，见后端 POST
@@ -3662,18 +3705,18 @@ function renderTrMonitor(list, total) {
   if (!list.length) { el.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:12px;text-align:center">${total ? '该页无数据' : '无匹配记录'}</div>`; return; }
   el.innerHTML = `
     <div style="overflow-x:auto">
-    <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:1100px">
+    <table style="width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed">
       <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
-        <th style="padding:6px 4px">时间</th><th style="padding:6px 4px">方向</th>
-        <th style="padding:6px 4px">Webhook 类型</th><th style="padding:6px 4px">TR 子状态</th>
-        <th style="padding:6px 4px">结果</th><th style="padding:6px 4px">kytTxnId</th>
-        <th style="padding:6px 4px">applicantId</th><th style="padding:6px 4px">fbTxnId / 提交txnId</th>
-        <th style="padding:6px 4px">txnId</th><th style="padding:6px 4px">详情</th>
+        <th style="padding:6px 4px;width:8%">时间</th><th style="padding:6px 4px;width:9%">方向</th>
+        <th style="padding:6px 4px;width:15%">Webhook 类型</th><th style="padding:6px 4px;width:15%">TR 子状态</th>
+        <th style="padding:6px 4px;width:7%">结果</th><th style="padding:6px 4px;width:11%">kytTxnId</th>
+        <th style="padding:6px 4px;width:11%">applicantId</th><th style="padding:6px 4px;width:11%">fbTxnId / 提交txnId</th>
+        <th style="padding:6px 4px;width:8%">txnId</th><th style="padding:6px 4px;width:5%">详情</th>
       </tr></thead>
       <tbody>
         ${list.map(r => `
           <tr style="border-bottom:1px solid #f3f4f6">
-            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af;white-space:nowrap')}
+            ${wrapCell(new Date(r.created_at).toLocaleString(), 'color:#9ca3af')}
             ${wrapCell(r.direction ? TRM_DIRECTION_LABEL[r.direction] || r.direction : '-')}
             ${wrapCell(r.webhook_type || r.event_type || '-')}
             ${wrapCell(r.travel_rule_status || '-')}

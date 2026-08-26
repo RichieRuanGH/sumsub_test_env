@@ -936,6 +936,9 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div class="col"><label>私钥文件（.key / .pem）</label><input id="fb-ws-secretfile" type="file" accept=".key,.pem,.txt"/></div>
     </div>
     <div class="row">
+      <div class="col"><label>Webhook ID（用于校验入站 webhook，可留空稍后补）</label><input id="fb-ws-webhookid" placeholder="如 11c5d775-3f26-4d34-88b3-78e5346826f0（webhook payload.webhookId）"/></div>
+    </div>
+    <div class="row">
       <button class="btn s" onclick="addFbWorkspace()">➕ 添加 Workspace</button>
     </div>
     <div class="res" id="fb-ws-res"></div>
@@ -1177,12 +1180,17 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <div id="cv-list" style="margin-top:10px"></div>
 
     <hr class="div"/>
-    <div class="ctitle" style="margin-bottom:8px">📋 从 Vault 地址缓存选择绑定（步骤3的第二种方式）</div>
+    <div class="ctitle" style="margin-bottom:8px;justify-content:space-between">
+      <span>📋 从 Vault 地址缓存选择绑定（步骤3的第二种方式）</span>
+      <button class="btn p" onclick="loadVaultCacheForClient(v('cv-client'))" style="padding:5px 12px;font-size:12px">🔄 刷新</button>
+    </div>
     <div class="info">
       选中上方客户后自动定位其登记的 Fireblocks Workspace，展示该 Workspace 已同步过的 Vault 地址缓存
       （见「Fireblocks Webhook」页的「🏦 Vault 地址缓存」卡片，需先同步过才有数据）；勾选需要绑定的
       地址（支持多选/关键字筛选），点击下方按钮后逐条按 cryptoWallet 类型执行绑定并调用 Sumsub
-      添加 Payment，同时把选中的缓存地址标记为归属该客户。
+      添加 Payment，同时把选中的缓存地址标记为归属该客户。下方列表只在选择客户、或点击右上角
+      「刷新」时重新拉取——期间若有新地址通过 webhook 自动绑定/新同步进来，不会自动反映在这里，
+      需要手动刷新一次才能看到最新的绑定状态。
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>关键字筛选（地址 / 资产 / 网络/链 / Vault 账户名）</label><input id="cv-cache-filter" placeholder="输入关键字筛选" oninput="filterVaultCachePicker()"/></div>
@@ -1364,7 +1372,11 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
         <label>完成通知邮箱 completionNotifyEmail（可选）</label>
         <input id="lvl-completion-email" placeholder="如 compliance@example.com，留空则不发送"/>
       </div>
+      <div class="col" style="display:flex;align-items:flex-end">
+        <button class="btn g" style="width:100%" onclick="sendLevelSettingsTestEmail()">📧 发送测试邮件</button>
+      </div>
     </div>
+    <div class="res" id="lvl-test-email-res"></div>
     <div class="info" style="margin-top:0">
       出金 Travel Rule 补录完真实链上哈希后（自动出金：Sumsub 记录已生成 + Fireblocks 链上确认完成，
       两个条件都满足自动回传成功之后；手动出金：在「查询交易」面板手动点「补录 Hash」成功之后），

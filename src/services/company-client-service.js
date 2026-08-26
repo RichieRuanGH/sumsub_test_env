@@ -20,6 +20,7 @@ const companyClientPersist  = require('./company-client-persistence-service');
 const vaultAddressService   = require('./fireblocks-vault-address-service');
 const notify                 = require('./notification-service');
 const config                 = require('../config');
+const trService              = require('./travel-rule-service');
 
 /**
  * 校验各支付方式类型的必填字段（依 https://docs.sumsub.com/reference/add-payment-method 的
@@ -421,10 +422,74 @@ async function deleteClient(clientId) {
 }
 
 /**
+ * 提交进 Wallet Address Book 前先查一遍这个地址+资产+链是否已经登记过，登记过就跳过、不重复提交。
+ * 用户明确要求加这一步判重。官方文档给的 "Get Wallet Address Record" 响应示例只有
+ * walletAddressHash/walletAddress/createdAt/source 四个字段，一度以为这个接口按地址查不到
+ * asset/chain、无法做"地址+资产+链"的复合判重——实测（沙箱环境）发现命中时的真实响应其实还带了
+ * asset/chain/vaspIdOwner/dataOwnerClientId，文档示例只是简化展示，实际可以按这三个维度一起比对。
+ * 未命中时实测返回的不是 4xx 错误，而是 200 状态码 + 空字符串 body（不是 JSON 对象），
+ * `existing?.walletAddress` 对空字符串取属性天然是 undefined，判断逻辑不需要特殊分支即可正确落到
+ * "视为未登记"。查询本身抛异常（网络错误等真正的异常情况）时同样按"未登记"处理、继续尝试导入——
+ * 导入接口本身是幂等的 upsert 语义（官方文档：同地址重复提交不会报错），查询环节的失败不应该阻止
+ * 最终写入。
+ *
+ * Checks whether an (address, asset, chain) combination is already registered in the Wallet Address
+ * Book before submitting it, skipping the import when it already is. Added per the user's explicit
+ * request. The official docs' example response for "Get Wallet Address Record" only shows
+ * walletAddressHash/walletAddress/createdAt/source, which initially looked like this endpoint
+ * couldn't return asset/chain for an (address, asset, chain) composite dedup check — testing against
+ * the real sandbox showed a hit actually also carries asset/chain/vaspIdOwner/dataOwnerClientId; the
+ * docs' example was just simplified, and all three dimensions can genuinely be compared. A miss
+ * returns not a 4xx error but HTTP 200 with an empty string body (not a JSON object) in practice —
+ * accessing `.walletAddress` on that empty string is naturally undefined, so the check below falls
+ * through to "not registered" without needing a special branch. An actual thrown exception from the
+ * lookup itself (a real network error, etc.) is likewise treated as "not registered" and the import
+ * proceeds anyway — the import endpoint itself is an idempotent upsert (the docs note resubmitting
+ * the same address doesn't error), so a lookup failure shouldn't block the actual write.
+ */
+async function ensureWalletAddressBookEntry({ address, asset, chain }, env) {
+  try {
+    const existing = await trService.getWalletAddressRecord(address, env);
+    if (existing?.walletAddress && existing.asset === asset && existing.chain === (chain || asset)) {
+      console.log(`[Company Client] Wallet Address Book 已存在相同 地址+资产+链 记录，跳过重复提交 (address=${address}, asset=${asset}, chain=${chain || asset}, source=${existing.source || '-'})`);
+      return;
+    }
+  } catch (e) {
+    console.log(`[Company Client] Wallet Address Book 查询未命中/失败，继续尝试导入 (address=${address}):`, e?.response?.data?.description || e.message);
+  }
+  await trService.importWalletAddresses([{ walletAddress: address, asset, chain: chain || asset }], env);
+  console.log(`[Company Client] Wallet Address Book 已提交 (address=${address}, asset=${asset}, chain=${chain || asset})`);
+}
+
+/**
  * 步骤3：手动"添加 payment"——绑定支付方式到客户（支持全部 5 种 Sumsub 类型），
  * 若提供了 accountIdentifier（address）同时关联到 Sumsub applicant。
+ *
+ * 2026-08-26 按用户提供的官方文档要求新增第三步：cryptoWallet 类型时，除了原有的"关联到
+ * applicant 的 Payment Method"（供入站 Travel Rule 数据按 payment method 自动匹配 applicant），
+ * 再额外调用 Sumsub 的 Wallet Address Book 导入接口（POST /resources/kyt/walletAddress/import）——
+ * 这是官方文档里"完整自动化 VASP 归属"两步中的第一步，让其它 VASP 发起交易时 Sumsub 能识别这个
+ * 地址属于本 VASP。资产/链两个参数直接复用已经查到的 vault 信息（currencyCode/cryptoChain），
+ * 不做额外映射/换算。这一步是 VASP 账户级别的操作，不依赖 client.sumsub_applicant_id 是否已存在，
+ * 与下面的 Payment Method 关联相互独立，一个失败不影响另一个（best-effort，仅 warn）。
+ * 三个调用方（本函数、bindVaultAddressesFromCache()、handleVaultAssetAddedWebhook()）都共用这个
+ * 函数，因此手动添加/批量绑定/webhook 自动绑定三条路径都会一并覆盖。
+ *
  * Step 3: manually "add payment" — binds a payment method to the client (all 5 Sumsub types
  * supported); if an accountIdentifier (address) is provided, also links it to the Sumsub applicant.
+ *
+ * Added 2026-08-26 per the official docs the user supplied, a third step for cryptoWallet: besides
+ * the existing "link to the applicant's Payment Method" (which lets inbound Travel Rule data
+ * auto-match the applicant by payment method), also calls Sumsub's Wallet Address Book import
+ * endpoint (POST /resources/kyt/walletAddress/import) — the first of the two steps the official docs
+ * describe for "fully automated VASP attribution," letting other VASPs' Sumsub recognize this address
+ * as belonging to this VASP when they initiate a transaction. The asset/chain params reuse the vault
+ * info already on hand (currencyCode/cryptoChain) as-is, with no extra mapping/conversion. This step
+ * is VASP-account-scoped and doesn't depend on client.sumsub_applicant_id existing; it's independent
+ * of the Payment Method linking below — one failing doesn't affect the other (best-effort, warn
+ * only). All three call sites (this function, bindVaultAddressesFromCache(),
+ * handleVaultAssetAddedWebhook()) share this function, so manual add / bulk bind-from-cache / webhook
+ * auto-bind all pick this up together.
  */
 async function addVaultBinding(clientId, params) {
   const {
@@ -440,6 +505,14 @@ async function addVaultBinding(clientId, params) {
   const binding = await companyClientPersist.addVaultBinding(clientId, {
     vaultAccountId, address, assetId: assetId || cryptoChain, paymentType, currencyCode, cryptoChain, fullName, validUntil, subType,
   });
+
+  if (paymentType === 'cryptoWallet' && address && currencyCode) {
+    try {
+      await ensureWalletAddressBookEntry({ address, asset: currencyCode, chain: cryptoChain || currencyCode }, env || client.env);
+    } catch (e) {
+      console.warn(`[Company Client] Wallet Address Book 提交失败 (clientId=${clientId}, address=${address}):`, e?.response?.data || e.message);
+    }
+  }
 
   let sumsubPayment = null;
   if (address && client.sumsub_applicant_id) {

@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS travel_rule_company_client_vaults (
   valid_until                   VARCHAR(200),  -- bankCard 必填（如 "2030-12-01"）/ required for bankCard (e.g. "2030-12-01")
   sub_type                      VARCHAR(64),   -- eWallet 必填（如 "PayPal"）/ required for eWallet (e.g. "PayPal")
   created_at                    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  -- 下面这条唯一约束按 asset 维度做了加固，见 docker/init_company_client_vaults_asset_dedup.sql
+  -- This unique constraint was later hardened to also dedup by asset — see
+  -- docker/init_company_client_vaults_asset_dedup.sql
   UNIQUE (company_client_id, fireblocks_vault_account_id, address)
 );
 

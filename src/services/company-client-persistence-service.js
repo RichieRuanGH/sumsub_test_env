@@ -311,8 +311,21 @@ async function listClientsByWorkspace(workspaceId) {
 const VAULT_COLUMNS = `id, company_client_id, payment_type, fireblocks_vault_account_id, address,
   asset_id, currency_code, crypto_chain, full_name, valid_until, sub_type, created_at`;
 
-/** 绑定一个 Sumsub Payment Method（cryptoWallet/bankCard/bankAccount/eWallet/other）到客户 */
-/** Binds a Sumsub Payment Method (cryptoWallet/bankCard/bankAccount/eWallet/other) to a client */
+/**
+ * 绑定一个 Sumsub Payment Method（cryptoWallet/bankCard/bankAccount/eWallet/other）到客户。
+ * ON CONFLICT 目标匹配 uq_tr_company_client_vaults_binding 索引（含 COALESCE(currency_code,'')，
+ * 见 docker/init_company_client_vaults_asset_dedup.sql）——同一个地址在 Fireblocks 里可能同时
+ * 承载多种资产（典型是 EVM 系链），去重必须按 (client, vault_account, address, 资产) 四个维度，
+ * 不能只按前三个维度，否则给同一地址绑定第二种资产时会直接覆盖第一条记录，"手动添加 Payment"
+ * 列表因此只会显示得出最后绑的那一种资产。
+ * Binds a Sumsub Payment Method (cryptoWallet/bankCard/bankAccount/eWallet/other) to a client.
+ * The ON CONFLICT target matches the uq_tr_company_client_vaults_binding index (which includes
+ * COALESCE(currency_code, '') — see docker/init_company_client_vaults_asset_dedup.sql): the same
+ * address can carry multiple assets in Fireblocks (typically EVM-family chains), so dedup must be on
+ * all four of (client, vault_account, address, asset), not just the first three — otherwise binding a
+ * second asset to the same address would overwrite the first record outright, and the "manually add
+ * Payment" list would only ever show whichever asset was bound most recently.
+ */
 async function addVaultBinding(clientId, {
   vaultAccountId, address, assetId, paymentType, currencyCode, cryptoChain, fullName, validUntil, subType,
 }) {
@@ -321,10 +334,9 @@ async function addVaultBinding(clientId, {
        (company_client_id, payment_type, fireblocks_vault_account_id, address, asset_id,
         currency_code, crypto_chain, full_name, valid_until, sub_type)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-     ON CONFLICT (company_client_id, fireblocks_vault_account_id, address) DO UPDATE SET
+     ON CONFLICT (company_client_id, fireblocks_vault_account_id, address, COALESCE(currency_code, '')) DO UPDATE SET
        payment_type  = EXCLUDED.payment_type,
        asset_id      = EXCLUDED.asset_id,
-       currency_code = EXCLUDED.currency_code,
        crypto_chain  = EXCLUDED.crypto_chain,
        full_name     = EXCLUDED.full_name,
        valid_until   = EXCLUDED.valid_until,

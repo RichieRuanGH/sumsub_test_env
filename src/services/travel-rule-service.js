@@ -59,4 +59,6 @@ module.exports = {
   generateWebSDKLink: (...args) => travelRuleModule.generateWebSDKLink(...args),
   generateSdkPermalink: (...args) => travelRuleModule.generateSdkPermalink(...args),
   reviewKytTransaction: (...args) => travelRuleModule.reviewKytTransaction(...args),
+  importWalletAddresses: (...args) => travelRuleModule.importWalletAddresses(...args),
+  getWalletAddressRecord: (...args) => travelRuleModule.getWalletAddressRecord(...args),
 };

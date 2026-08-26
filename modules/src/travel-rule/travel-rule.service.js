@@ -577,6 +577,55 @@ class TravelRuleService {
   }
 
   /**
+   * 把本方钱包地址批量导入 Sumsub 的 Wallet Address Book（官方 "Import Wallet Addresses" API），
+   * 让其它 VASP 对同一个网络发起入站 Travel Rule 请求时，Sumsub 能自动识别这个地址属于本 VASP，
+   * 是"完整自动化 VASP 归属"官方推荐流程的第一步（第二步是 Add Payment Method，即
+   * linkWalletToApplicant()，两者配合才能让 Sumsub"按 payment method 自动匹配对应 applicant"）。
+   * 这个接口是 VASP 账户级别的，不挂在任何 applicant 下，单次最多提交 10,000 条。
+   *
+   * @param {Array<{walletAddress?: string, walletAddressHash?: string, asset: string, chain?: string}>} entries
+   *
+   * Batch-imports this VASP's own wallet addresses into Sumsub's Wallet Address Book (the official
+   * "Import Wallet Addresses" API), so that when another VASP initiates an inbound Travel Rule
+   * request over the same address, Sumsub can automatically recognize it as belonging to this VASP —
+   * the first step of the official "fully automated VASP attribution" flow (the second step is Add
+   * Payment Method, i.e. linkWalletToApplicant() — together they let Sumsub "automatically search for
+   * the correspondent applicant by payment method"). This endpoint is VASP-account-scoped, not tied
+   * to any applicant, and accepts up to 10,000 entries per call.
+   */
+  async importWalletAddresses(entries, envName) {
+    const result = await resolveSumsub(this.sumsub, envName).post(
+      '/resources/kyt/walletAddress/import',
+      entries
+    );
+    console.log(`[TravelRuleModule] Wallet Address Book 已导入 ${entries.length} 条`);
+    return result;
+  }
+
+  /**
+   * 查询某个钱包地址是否已经登记在 Wallet Address Book 里（官方 "Get Wallet Address Record"
+   * API），供导入前判重用。按钱包地址（或其哈希）本身查询；官方文档给的响应示例只列了
+   * walletAddressHash/walletAddress/createdAt/source 四个字段，但实测（沙箱）命中时的真实响应
+   * 还带有 asset/chain/vaspIdOwner/dataOwnerClientId，可以据此做"地址+资产+链"的复合判重，
+   * 不止是"这个地址存在与否"。未命中时返回 HTTP 200 + 空字符串 body（不是 4xx 错误，也不是
+   * JSON 对象），调用方按这个实际行为处理，不要照搬文档里"查询失败返回 400"的示例。
+   *
+   * Looks up whether a wallet address is already registered in the Wallet Address Book (the official
+   * "Get Wallet Address Record" API), for dedup-before-import. Keyed on the wallet address (or its
+   * hash). The official docs' example response only lists walletAddressHash/walletAddress/
+   * createdAt/source, but real sandbox testing showed a hit's actual response also carries
+   * asset/chain/vaspIdOwner/dataOwnerClientId — enough for an (address, asset, chain) composite dedup
+   * check, not just "does this address exist." A miss returns HTTP 200 with an empty string body (not
+   * a 4xx error, not a JSON object) — callers should handle this actual behavior rather than the
+   * docs' "a failed lookup returns 400" example.
+   */
+  async getWalletAddressRecord(value, envName) {
+    return resolveSumsub(this.sumsub, envName).get(
+      `/resources/api/tr/walletAddress?value=${encodeURIComponent(value)}`
+    );
+  }
+
+  /**
    * 交易链上确认完成后,将区块链交易哈希回传/补全到对应的 Sumsub Travel Rule 记录
    * （官方 "Patch Transaction with Chain TxID" API，出金/入金均可用）。
    *

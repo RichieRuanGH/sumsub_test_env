@@ -109,6 +109,11 @@ class NotificationService {
     const isOut = direction !== 'in';
     const dirLabel = isOut ? 'Outbound' : 'Inbound';
     const dirColor = isOut ? '#f59e0b' : '#10b981';
+    // headerBgColor 是 headerBg 渐变的纯色兜底——见 renderStatusTableEmail() 头部注释里关于
+    // Outlook 渲染问题的说明，这里同一处理
+    // headerBgColor is the solid-color fallback for the headerBg gradient — see the note on the
+    // Outlook rendering issue in renderStatusTableEmail()'s header comment, handled the same way here
+    const headerBgColor = isOut ? '#1a1a2e' : '#059669';
     const headerBg = isOut
       ? 'linear-gradient(135deg,#1a1a2e,#16213e)'
       : 'linear-gradient(135deg,#10b981,#059669)';
@@ -123,7 +128,7 @@ class NotificationService {
 <tr><td align="center" style="padding:32px 16px">
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
-  <tr><td style="background:${headerBg};padding:28px 32px">
+  <tr><td style="background-color:${headerBgColor};background:${headerBg};padding:28px 32px">
     <h1 style="margin:0;color:#fff;font-size:1.15rem">⛓️ Travel Rule ${dirLabel} Confirmation</h1>
     <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">Please complete confirmation before the link expires</p>
   </td></tr>
@@ -235,6 +240,9 @@ class NotificationService {
    */
   buildTransactionEmailHtml({ dirLabel, isOut, sdkUrl, amount, currencyCode, fromWallet, toWallet, txnId, toName, headerTitle, headerSubtitle, introText, buttonText }) {
     const color = isOut ? '#f59e0b' : '#10b981';
+    // 纯色兜底,见 buildSDKEmailHtml() 里 headerBgColor 的同一条注释
+    // Solid-color fallback, same rationale as headerBgColor in buildSDKEmailHtml()
+    const headerBgColor = isOut ? '#1a1a2e' : '#059669';
     const headerBg = isOut
       ? 'linear-gradient(135deg,#1a1a2e,#16213e)'
       : 'linear-gradient(135deg,#10b981,#059669)';
@@ -264,7 +272,7 @@ class NotificationService {
 <tr><td align="center" style="padding:32px 16px">
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
-  <tr><td style="background:${headerBg};padding:28px 32px">
+  <tr><td style="background-color:${headerBgColor};background:${headerBg};padding:28px 32px">
     <h1 style="margin:0;color:#fff;font-size:1.15rem">${headerTitle || `⛓️ Travel Rule ${dirLabel} ${sdkUrl ? 'Confirmation' : 'Notice'}`}</h1>
     <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${headerSubtitle || (sdkUrl ? 'Please complete confirmation before the link expires' : 'An automated transaction notice')}</p>
   </td></tr>
@@ -461,7 +469,7 @@ class NotificationService {
 <tr><td align="center" style="padding:32px 16px">
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
-  <tr><td style="background:linear-gradient(135deg,#1a1a2e,#16213e);padding:28px 32px">
+  <tr><td style="background-color:#1a1a2e;background:linear-gradient(135deg,#1a1a2e,#16213e);padding:28px 32px">
     <h1 style="margin:0;color:#fff;font-size:1.15rem">⛓️ Travel Rule Outbound Automation Notice</h1>
     <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${name}</p>
   </td></tr>
@@ -555,7 +563,7 @@ class NotificationService {
 <tr><td align="center" style="padding:32px 16px">
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
-  <tr><td style="background:linear-gradient(135deg,#7c2d12,#b45309);padding:28px 32px">
+  <tr><td style="background-color:#7c2d12;background:linear-gradient(135deg,#7c2d12,#b45309);padding:28px 32px">
     <h1 style="margin:0;color:#fff;font-size:1.15rem">⚠️ New Vault/Address Not Bound to a Company Client</h1>
     <p style="margin:6px 0 0;color:rgba(255,255,255,.7);font-size:13px">Action needed before outbound Travel Rule submission can be automated</p>
   </td></tr>
@@ -627,6 +635,28 @@ class NotificationService {
    * （sendTrCompletionEmail 及新增的 sendTrApplication{Created,Approved,OnHold,Rejected}Email）
    * 各自只提供标题/主题色/行数据，不重复这份 HTML 骨架。收件人固定是内部配置邮箱，不是客户，
    * 所以不复用 formatRecipients() 的 toName 称呼逻辑（同 sendVaultUnboundAlertEmail）。
+   *
+   * 2026-08-27 修复：头部原来只写了 `background: linear-gradient(...)`，桌面版 Outlook（Word 排版
+   * 引擎）不支持 CSS 渐变，会整条丢弃这个声明、露出默认白色背景——而头部标题/副标题用的是白色文字
+   * （给渐变背景配色），背景一丢就变成白底白字，用户反馈多家公司 Outlook 收信后头部内容"看不见"。
+   * 修法是邮件 HTML 里的标准兜底手法：先单独写一条纯色 `background-color`，再写
+   * `background: linear-gradient(...)`——Outlook 认得 `background-color`，不认得渐变值的
+   * `background`，会保留前者、丢弃后者；支持渐变的客户端（Gmail/Apple Mail 等）则会应用后写的
+   * `background` 覆盖前面的纯色。用 gradientFrom 本身做纯色兜底，不需要每个调用方（10+ 处）
+   * 各自单独再传一个纯色参数。
+   *
+   * Fixed 2026-08-27: the header previously only had `background: linear-gradient(...)`; desktop
+   * Outlook (the Word rendering engine) doesn't support CSS gradients and drops the whole
+   * declaration outright, exposing the default white background — while the header title/subtitle
+   * use white text (styled for the gradient background), so once the background disappears it
+   * becomes white-on-white, reported by users as header content being invisible after receiving
+   * mail via several companies' Outlook. Fixed with the standard email-HTML fallback trick: write a
+   * separate solid `background-color` first, then `background: linear-gradient(...)` — Outlook
+   * understands `background-color` but not a gradient-valued `background`, so it keeps the former and
+   * drops the latter; clients that do support gradients (Gmail, Apple Mail, etc.) apply the
+   * later-declared `background`, overriding the solid one. Uses gradientFrom itself as the solid
+   * fallback, so none of the 10+ call sites need to separately pass an extra solid-color parameter.
+   *
    * Shared "status table" email renderer for the internal ops/compliance mailbox — the 5 status
    * notification methods (sendTrCompletionEmail and the new
    * sendTrApplication{Created,Approved,OnHold,Rejected}Email) each supply only their own
@@ -643,7 +673,7 @@ class NotificationService {
 <tr><td align="center" style="padding:32px 16px">
 <table width="600" cellpadding="0" cellspacing="0"
   style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
-  <tr><td style="background:linear-gradient(135deg,${gradientFrom},${gradientTo});padding:28px 32px">
+  <tr><td style="background-color:${gradientFrom};background:linear-gradient(135deg,${gradientFrom},${gradientTo});padding:28px 32px">
     <h1 style="margin:0;color:#fff;font-size:1.15rem">${icon} ${title}</h1>
     <p style="margin:6px 0 0;color:rgba(255,255,255,.7);font-size:13px">${subtitle}</p>
   </td></tr>

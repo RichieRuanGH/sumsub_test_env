@@ -16,7 +16,16 @@ const requestContext = require('./sumsub-request-context');
 
 const COLUMNS = `id, label, counterparty_type, counterparty_info, ceo_info, wallet_address,
   currency_code, crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env,
-  client_id, notes, source, applicant_id, sender_wallet_address, wallet_id, created_at, updated_at`;
+  client_id, notes, source, applicant_id, sender_wallet_address, wallet_id, manually_edited, created_at, updated_at`;
+
+// 人工编辑时这些字段有实际改动才算"人工修改过"（manually_edited）——正是白名单同步会覆盖的字段
+// + counterparty_type；仅改 company_client_id（关联本公司客户）不算。
+// A manual edit counts as "manually edited" only when one of these fields actually changes — the
+// fields the whitelist sync would overwrite, plus counterparty_type; changing company_client_id
+// alone (linking a company client) doesn't count.
+const MANUAL_EDIT_TRACKED_COLUMNS = new Set([
+  'label', 'counterparty_type', 'counterparty_info', 'crypto_chain', 'fireblocks_workspace_id',
+]);
 
 /**
  * 校验并规整可选的 CEO 信息（仅 company 类型的对手方有意义）。未填直接返回 null，
@@ -156,10 +165,36 @@ async function getEntry(id) {
   return result.rows[0] || null;
 }
 
-async function updateEntry(id, patch = {}) {
+/**
+ * options.markManual：由编辑路由（PATCH /api/counterparties/:id）传入。MANUAL_EDIT_TRACKED_COLUMNS
+ * 里任一字段与库中旧值不同时，把 manually_edited 置为 TRUE（只置位、不清除），之后
+ * upsertFromWhitelist() 不再覆盖这条记录。表单每次保存都会带上全部字段，所以按"值是否真的变了"
+ * 判断，而不是"请求里有没有这个字段"。内部调用（如白名单 asset.added 自动关联）不传，不影响标记。
+ *
+ * options.markManual: passed by the edit route (PATCH /api/counterparties/:id). When any
+ * MANUAL_EDIT_TRACKED_COLUMNS field differs from its stored value, sets manually_edited to TRUE
+ * (set-only, never cleared), so upsertFromWhitelist() no longer overwrites this row. The form sends
+ * every field on each save, so this checks "did the value actually change", not "was the field in
+ * the request". Internal callers (e.g. the whitelist asset.added auto-link) omit it and leave the
+ * flag untouched.
+ */
+async function updateEntry(id, patch = {}, { markManual = false } = {}) {
   const fields = [];
   const params = [id];
-  const push = (col, val) => { params.push(val); fields.push(`${col} = $${params.length}`); };
+  const changedChecks = [];
+  const push = (col, val) => {
+    params.push(val);
+    fields.push(`${col} = $${params.length}`);
+    if (MANUAL_EDIT_TRACKED_COLUMNS.has(col)) {
+      // 比较用单独的参数：同一个 $n 同时出现在 `col = $n` 和 `col IS DISTINCT FROM $n` 里时，
+      // Postgres 会推断出不一致的类型（varchar vs text）而报 42P08
+      // A separate parameter for the comparison: reusing one $n in both `col = $n` and
+      // `col IS DISTINCT FROM $n` makes Postgres deduce inconsistent types (varchar vs text), 42P08
+      params.push(val);
+      const cast = col === 'counterparty_info' ? '::jsonb' : '';
+      changedChecks.push(`${col} IS DISTINCT FROM $${params.length}${cast}`);
+    }
+  };
 
   if (patch.label !== undefined)                 push('label', patch.label || null);
   if (patch.counterpartyType !== undefined)      push('counterparty_type', patch.counterpartyType === 'company' ? 'company' : 'individual');
@@ -173,6 +208,9 @@ async function updateEntry(id, patch = {}) {
   if (patch.companyClientId !== undefined)       push('company_client_id', patch.companyClientId || null);
   if (patch.notes !== undefined)                 push('notes', patch.notes || null);
   if (!fields.length) return getEntry(id);
+  if (markManual && changedChecks.length) {
+    fields.push(`manually_edited = manually_edited OR (${changedChecks.join(' OR ')})`);
+  }
   fields.push('updated_at = NOW()');
 
   const result = await dbClient.query(
@@ -386,14 +424,81 @@ async function upsertVerifiedEntry({
 }
 
 /**
+ * 从 Fireblocks 白名单钱包名解析对手方公司全称（counterparty_info.fullName）：定位第一个出现的
+ * 英文 "-" 或 "_"，取其后到结尾的部分并去掉首尾空格，如 "CTXOTC123-Kang's Future Pty Ltd" →
+ * "Kang's Future Pty Ltd"、"RR CO - Richie fb_eth" → "Richie fb_eth"。没有分隔符、或分隔符后为空时
+ * 返回完整钱包名（去首尾空格）；钱包名为空返回 null。label 仍存完整钱包名，不经过这里。
+ *
+ * Derives the counterparty company's full name (counterparty_info.fullName) from a Fireblocks
+ * whitelist wallet name: finds the first ASCII "-" or "_" and takes everything after it to the end,
+ * trimmed, e.g. "CTXOTC123-Kang's Future Pty Ltd" -> "Kang's Future Pty Ltd", "RR CO - Richie fb_eth"
+ * -> "Richie fb_eth". With no separator, or nothing after it, returns the whole wallet name (trimmed);
+ * returns null for an empty wallet name. label still stores the full wallet name and doesn't go
+ * through this.
+ */
+function deriveFullNameFromWalletName(walletName) {
+  const name = (walletName || '').trim();
+  if (!name) return null;
+  const sepIndex = name.search(/[-_]/);
+  if (sepIndex === -1) return name;
+  return name.slice(sepIndex + 1).trim() || name;
+}
+
+// "前缀-IND/COM-名称"：前缀不含分隔符，两个分隔符均可为 "-" 或 "_"，IND/COM 不区分大小写、允许两侧空格
+// "PREFIX-IND/COM-Name": the prefix contains no separator, either separator may be "-" or "_",
+// IND/COM is case-insensitive with optional surrounding spaces
+const TYPED_WALLET_NAME_RE = /^[^-_]*[-_]\s*(IND|COM)\s*[-_](.*)$/i;
+
+/**
+ * 从 Fireblocks 白名单钱包名解析对手方类型 + 身份信息，返回 { counterpartyType, counterpartyInfo }；
+ * 钱包名为空返回 null。
+ *   - 新格式 "XXXXXX-IND/COM-名称"（第二个分隔符后非空）：
+ *       COM → company，fullName = 第二个分隔符后的全部内容；
+ *       IND → individual，名称按第一个 "_" 拆分，前面为 firstName、后面为 lastName（去首尾空格）；
+ *             名称里没有 "_" 时整段作为 firstName，lastName 留空，由运营在编辑表单补全。
+ *   - 其它格式：沿用 deriveFullNameFromWalletName() 的原规则，company + 第一个分隔符后的内容。
+ *
+ * Parses counterparty type + identity from a Fireblocks whitelist wallet name, returning
+ * { counterpartyType, counterpartyInfo }; null for an empty wallet name.
+ *   - New format "XXXXXX-IND/COM-Name" (non-empty after the second separator):
+ *       COM -> company, fullName = everything after the second separator;
+ *       IND -> individual, the name is split at its first "_": firstName before, lastName after
+ *              (trimmed); with no "_" the whole name becomes firstName and lastName is left blank
+ *              for staff to complete in the edit form.
+ *   - Any other format: the original deriveFullNameFromWalletName() rule, company + the part after
+ *     the first separator.
+ */
+function parseWhitelistWalletName(walletName) {
+  const name = (walletName || '').trim();
+  if (!name) return null;
+
+  const match = name.match(TYPED_WALLET_NAME_RE);
+  const rest = match ? match[2].trim() : '';
+  if (match && rest) {
+    if (match[1].toUpperCase() === 'COM') {
+      return { counterpartyType: 'company', counterpartyInfo: { fullName: rest } };
+    }
+    const underscoreIndex = rest.indexOf('_');
+    const firstName = (underscoreIndex === -1 ? rest : rest.slice(0, underscoreIndex)).trim();
+    const lastName  = underscoreIndex === -1 ? '' : rest.slice(underscoreIndex + 1).trim();
+    const info = {};
+    if (firstName) info.firstName = firstName;
+    if (lastName)  info.lastName  = lastName;
+    return { counterpartyType: 'individual', counterpartyInfo: info };
+  }
+
+  return { counterpartyType: 'company', counterpartyInfo: { fullName: deriveFullNameFromWalletName(name) } };
+}
+
+/**
  * 把一条 Fireblocks 白名单缓存地址（External/Internal Wallet）自动写入地址簿（source='whitelist'），
  * 由 fireblocks-whitelist-address-service.js 的 syncWallets() 在每次同步白名单时调用。
  *
  * 关联本公司客户（company_client_id）不在这里处理——白名单条目本身只知道 Fireblocks 侧的钱包名/ID，
  * 不知道对应现实中的哪个客户，这个字段留空，由运营在"📋 已录入的对手方"列表里手动编辑关联
- * （用户已确认，2026-08-08）。counterparty_type 固定按 'company' 处理、counterparty_info 用
- * Fireblocks 钱包名兜底 fullName——白名单钱包在实践中通常就是对方机构/交易所的名字，比留空更有用；
- * 之后运营发现类型不对可以在编辑表单里手动改成 individual。
+ * （用户已确认，2026-08-08）。counterparty_type/counterparty_info 由 parseWhitelistWalletName() 从
+ * 钱包名解析（"XXXXXX-IND/COM-名称" 格式区分个人/公司，其它格式按公司处理）；运营在编辑表单里实际
+ * 改动过的记录（manually_edited）同步时整行跳过，不再覆盖。
  *
  * ON CONFLICT 目标同 uq_tr_cp_directory_dedup 索引（applicant_id 恒为 NULL，source 恒为
  * 'whitelist'）——重复同步同一个 (钱包地址, 资产, Fireblocks wallet_id) 组合时更新而不是插入新行。
@@ -411,10 +516,10 @@ async function upsertVerifiedEntry({
  * The linked company client (company_client_id) is not handled here — a whitelist entry only knows
  * the Fireblocks-side wallet name/ID, not which real-world client it corresponds to; this field is
  * left blank for staff to manually edit in the "Entered Counterparties" list (confirmed with the
- * user, 2026-08-08). counterparty_type is fixed to 'company', with counterparty_info falling back
- * to the Fireblocks wallet name as fullName — whitelisted wallets are in practice usually named
- * after the counterparty institution/exchange, more useful than leaving it blank; staff can switch
- * it to individual later in the edit form if the type turns out wrong.
+ * user, 2026-08-08). counterparty_type/counterparty_info are parsed from the wallet name by
+ * parseWhitelistWalletName() (the "XXXXXX-IND/COM-Name" format distinguishes individual/company; any
+ * other format is treated as company); rows staff actually changed in the edit form
+ * (manually_edited) are skipped entirely on sync and never overwritten.
  *
  * The ON CONFLICT target matches the uq_tr_cp_directory_dedup index (applicant_id is always NULL,
  * source is always 'whitelist') — a repeat sync of the same (wallet address, asset, Fireblocks
@@ -430,6 +535,14 @@ async function upsertVerifiedEntry({
  */
 async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cryptoChain, fireblocksWorkspaceId, walletId, env }) {
   if (!dbClient.isConfigured() || !walletAddress) return null;
+  // label 存完整钱包名；钱包无名称时沿用此前的 wallet_id（"EXTERNAL_WALLET:<id>"）兜底。
+  // 类型 + 身份信息按 parseWhitelistWalletName() 从钱包名解析，钱包无名称时退回 company + label。
+  // label stores the full wallet name, falling back to wallet_id ("EXTERNAL_WALLET:<id>") for an
+  // unnamed wallet as before. Type + identity are parsed via parseWhitelistWalletName(), falling back
+  // to company + label for an unnamed wallet.
+  const label = walletName || walletId || walletAddress;
+  const { counterpartyType, counterpartyInfo } = parseWhitelistWalletName(walletName)
+    || { counterpartyType: 'company', counterpartyInfo: { fullName: label } };
   try {
     // 调用方（fireblocks-whitelist-address-service.js 的 syncAddresses()/
     // handleWalletAssetAddedWebhook()）需要在解析出 workspace 绑定的凭证后用 runWithClientId()
@@ -443,22 +556,41 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
       `INSERT INTO travel_rule_counterparty_directory
          (source, label, wallet_address, counterparty_type, counterparty_info,
           currency_code, crypto_chain, fireblocks_workspace_id, env, client_id, wallet_id)
-       VALUES ('whitelist', $1, $2, 'company', $3, $4, $5, $6, $7, $8, $9)
+       VALUES ('whitelist', $1, $2, $10, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, COALESCE(currency_code, ''), COALESCE(wallet_id, ''), env, source) DO UPDATE SET
          label                   = EXCLUDED.label,
+         counterparty_type       = EXCLUDED.counterparty_type,
          counterparty_info       = EXCLUDED.counterparty_info,
          crypto_chain            = EXCLUDED.crypto_chain,
          fireblocks_workspace_id = EXCLUDED.fireblocks_workspace_id,
          updated_at              = NOW()
+       WHERE travel_rule_counterparty_directory.manually_edited = FALSE
        RETURNING ${COLUMNS}`,
       [
-        walletName || null, walletAddress,
-        JSON.stringify({ fullName: walletName || walletAddress }),
+        label, walletAddress,
+        JSON.stringify(counterpartyInfo),
         currencyCode || null, cryptoChain || null, fireblocksWorkspaceId || null, env || 'sandbox',
-        clientId || null, walletId || null,
+        clientId || null, walletId || null, counterpartyType,
       ]
     );
-    return result.rows[0] || null;
+    if (result.rows[0]) return result.rows[0];
+
+    // 冲突行已被人工修改（manually_edited）→ 上面的 DO UPDATE 被 WHERE 跳过、RETURNING 为空，
+    // 这里按同一去重键把原记录原样读回，调用方（handleWalletAssetAddedWebhook 的自动关联判定）
+    // 仍然拿得到条目 id。
+    // The conflicting row was manually edited (manually_edited) -> the DO UPDATE above is skipped by
+    // its WHERE and RETURNING is empty; read the existing row back unchanged by the same dedup key so
+    // callers (handleWalletAssetAddedWebhook's auto-link decision) still get the entry id.
+    const existing = await dbClient.query(
+      `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
+        WHERE source = 'whitelist' AND applicant_id IS NULL
+          AND COALESCE(client_id, '') = COALESCE($1::VARCHAR, '') AND wallet_address = $2
+          AND COALESCE(currency_code, '') = COALESCE($3::VARCHAR, '')
+          AND COALESCE(wallet_id, '') = COALESCE($4::VARCHAR, '') AND env = $5
+        LIMIT 1`,
+      [clientId || null, walletAddress, currencyCode || null, walletId || null, env || 'sandbox']
+    );
+    return existing.rows[0] || null;
   } catch (e) {
     console.warn(`[Counterparty Directory] upsertFromWhitelist 保存失败 (wallet=${walletAddress}):`, e.message);
     return null;
@@ -468,4 +600,5 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
 module.exports = {
   createEntry, listEntries, getEntry, updateEntry, deleteEntry,
   findEntryByWallet, findVerifiedProfile, upsertVerifiedEntry, upsertFromWhitelist,
+  deriveFullNameFromWalletName, parseWhitelistWalletName,
 };

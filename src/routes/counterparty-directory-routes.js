@@ -91,8 +91,12 @@ router.get('/', async (req, res) => {
 // GET /api/counterparties/:id — 详情
 router.get('/:id', wrap(async req => directoryService.getEntry(req.params.id)));
 
-// PATCH /api/counterparties/:id — 编辑
-router.patch('/:id', wrap(async req => directoryService.updateEntry(req.params.id, req.body)));
+// PATCH /api/counterparties/:id — 编辑。markManual：实际改动了身份/同步字段时打上 manually_edited，
+// 之后 Fireblocks 白名单同步不再覆盖这条记录（见 counterparty-directory-service.js 的 updateEntry()）
+// PATCH /api/counterparties/:id — edit. markManual: flags manually_edited when identity/sync fields
+// actually change, so later Fireblocks whitelist syncs no longer overwrite this row (see updateEntry()
+// in counterparty-directory-service.js)
+router.patch('/:id', wrap(async req => directoryService.updateEntry(req.params.id, req.body, { markManual: true })));
 
 // DELETE /api/counterparties/:id — 删除
 router.delete('/:id', wrap(async req => {

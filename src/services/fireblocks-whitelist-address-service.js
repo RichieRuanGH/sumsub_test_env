@@ -117,7 +117,7 @@ async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env
       try {
         await counterpartyDirectoryService.upsertFromWhitelist({
           walletAddress: asset.address,
-          walletName: wallet.name || `${walletType}:${wallet.id}`,
+          walletName: wallet.name || null,
           currencyCode: asset.id,
           cryptoChain: network,
           fireblocksWorkspaceId: workspaceId || null,
@@ -310,7 +310,7 @@ async function upsertFromWalletAssetAddedEvent({ workspaceId, walletType, wallet
   try {
     directoryEntry = await counterpartyDirectoryService.upsertFromWhitelist({
       walletAddress: address,
-      walletName: walletName || `${walletType}:${walletId}`,
+      walletName: walletName || null,
       currencyCode: assetId,
       cryptoChain: network,
       fireblocksWorkspaceId: workspaceId || null,

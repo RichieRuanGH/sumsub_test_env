@@ -382,7 +382,7 @@ router.post('/direct-submit', wrap(async req => {
     counterpartyFirstName, counterpartyLastName, counterpartyFirstNameEn, counterpartyLastNameEn,
     counterpartyFullName, counterpartyFullNameEn, counterpartyWallet, counterpartyMemo,
     counterpartyVaspInternalId, counterpartyPaymentMethodType,
-    counterpartyRegistrationNumber, counterpartyAddressCountry,
+    counterpartyRegistrationNumber, counterpartyAddressCountry, counterpartyExternalUserId,
     amount, currencyCode, cryptoChain, contractAddress,
   } = req.body;
 
@@ -403,6 +403,9 @@ router.post('/direct-submit', wrap(async req => {
     accountId: counterpartyWallet, memo: counterpartyMemo,
     vaspInternalId: counterpartyVaspInternalId, paymentMethodType: counterpartyPaymentMethodType,
     registrationNumber: counterpartyRegistrationNumber, addressCountry: counterpartyAddressCountry,
+    // 选填：对手方在我方系统内的用户标识 → Sumsub counterparty.externalUserId
+    // Optional: the counterparty's user id in our system -> Sumsub counterparty.externalUserId
+    externalUserId: counterpartyExternalUserId,
   };
 
   if (!applicant.externalUserId) throw new Error('applicantExternalUserId is required');

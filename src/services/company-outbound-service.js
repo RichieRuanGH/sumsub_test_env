@@ -148,6 +148,7 @@ async function tryHandle(txnInfo, envName) {
     counterparty_type: matchedEntry.counterparty_type,
     counterparty_info: matchedEntry.counterparty_info,
     counterparty_vasp_internal_id: matchedEntry.vasp_internal_id,
+    counterparty_external_user_id: matchedEntry.external_user_id,
   } : null;
 
   if (counterpartyProfile) {

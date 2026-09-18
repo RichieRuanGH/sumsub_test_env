@@ -66,6 +66,12 @@ function buildRequestBody({ txnId, direction, applicant, counterparty, amount, c
 
   const counterpartyBody = {
     ...buildIdentity(counterparty),
+    // 对手方在我方系统内的用户标识（Sumsub 官方 counterparty.externalUserId，个人/公司通用）——
+    // 表单选填，从地址簿下拉框回填时自动带上；没填就不带这个 key
+    // The counterparty's user id in our system (Sumsub's official counterparty.externalUserId, same
+    // field for individual and company) — optional on the form, auto-filled when picking from the
+    // directory dropdown; omitted when not filled in
+    ...(counterparty.externalUserId ? { externalUserId: counterparty.externalUserId } : {}),
     paymentMethod: {
       type: counterparty.paymentMethodType || 'crypto',
       accountId: counterparty.accountId,

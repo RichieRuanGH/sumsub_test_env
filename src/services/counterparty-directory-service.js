@@ -16,7 +16,8 @@ const requestContext = require('./sumsub-request-context');
 
 const COLUMNS = `id, label, counterparty_type, counterparty_info, ceo_info, wallet_address,
   currency_code, crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env,
-  client_id, notes, source, applicant_id, sender_wallet_address, wallet_id, manually_edited, created_at, updated_at`;
+  client_id, notes, source, applicant_id, sender_wallet_address, wallet_id, manually_edited,
+  external_user_id, created_at, updated_at`;
 
 // 人工编辑时这些字段有实际改动才算"人工修改过"（manually_edited）——正是白名单同步会覆盖的字段
 // + counterparty_type；仅改 company_client_id（关联本公司客户）不算。
@@ -25,6 +26,7 @@ const COLUMNS = `id, label, counterparty_type, counterparty_info, ceo_info, wall
 // alone (linking a company client) doesn't count.
 const MANUAL_EDIT_TRACKED_COLUMNS = new Set([
   'label', 'counterparty_type', 'counterparty_info', 'crypto_chain', 'fireblocks_workspace_id',
+  'external_user_id',
 ]);
 
 /**
@@ -51,7 +53,7 @@ function buildCeoInfo(ceo) {
 
 async function createEntry({
   label, counterpartyType, counterpartyInfo, ceo, walletAddress, currencyCode, cryptoChain,
-  vaspInternalId, fireblocksWorkspaceId, companyClientId, env, notes,
+  vaspInternalId, fireblocksWorkspaceId, companyClientId, env, notes, externalUserId,
 }) {
   if (!walletAddress) throw new Error('walletAddress is required');
   const ceoInfo = buildCeoInfo(ceo);
@@ -69,8 +71,9 @@ async function createEntry({
   const result = await dbClient.query(
     `INSERT INTO travel_rule_counterparty_directory
        (label, counterparty_type, counterparty_info, ceo_info, wallet_address, currency_code,
-        crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env, client_id, notes)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env, client_id, notes,
+        external_user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      RETURNING ${COLUMNS}`,
     [
       label || null,
@@ -86,6 +89,7 @@ async function createEntry({
       env || 'sandbox',
       clientId || null,
       notes || null,
+      externalUserId || null,
     ]
   );
   return result.rows[0];
@@ -204,6 +208,12 @@ async function updateEntry(id, patch = {}, { markManual = false } = {}) {
   if (patch.currencyCode !== undefined)          push('currency_code', patch.currencyCode || null);
   if (patch.cryptoChain !== undefined)           push('crypto_chain', patch.cryptoChain || null);
   if (patch.vaspInternalId !== undefined)        push('vasp_internal_id', patch.vaspInternalId || null);
+  // 纳入 MANUAL_EDIT_TRACKED_COLUMNS：钱包名 "…-COM-名称_externalUserId" 里能带这个值，白名单同步
+  // 会自己写它（见 upsertFromWhitelist），所以运营手工改过之后同样需要保护，不再被同步覆盖。
+  // In MANUAL_EDIT_TRACKED_COLUMNS: the wallet name can carry this value
+  // ("…-COM-Name_externalUserId") and the whitelist sync writes it itself (see
+  // upsertFromWhitelist), so a staff edit needs the same protection from being overwritten.
+  if (patch.externalUserId !== undefined)        push('external_user_id', patch.externalUserId || null);
   if (patch.fireblocksWorkspaceId !== undefined) push('fireblocks_workspace_id', patch.fireblocksWorkspaceId || null);
   if (patch.companyClientId !== undefined)       push('company_client_id', patch.companyClientId || null);
   if (patch.notes !== undefined)                 push('notes', patch.notes || null);
@@ -450,23 +460,28 @@ function deriveFullNameFromWalletName(walletName) {
 const TYPED_WALLET_NAME_RE = /^[^-_]*[-_]\s*(IND|COM)\s*[-_](.*)$/i;
 
 /**
- * 从 Fireblocks 白名单钱包名解析对手方类型 + 身份信息，返回 { counterpartyType, counterpartyInfo }；
- * 钱包名为空返回 null。
- *   - 新格式 "XXXXXX-IND/COM-名称"（第二个分隔符后非空）：
- *       COM → company，fullName = 第二个分隔符后的全部内容；
- *       IND → individual，名称按第一个 "_" 拆分，前面为 firstName、后面为 lastName（去首尾空格）；
- *             名称里没有 "_" 时整段作为 firstName，lastName 留空，由运营在编辑表单补全。
- *   - 其它格式：沿用 deriveFullNameFromWalletName() 的原规则，company + 第一个分隔符后的内容。
+ * 从 Fireblocks 白名单钱包名解析对手方类型 + 身份信息 + externalUserId，返回
+ * { counterpartyType, counterpartyInfo, externalUserId }；钱包名为空返回 null。
+ *   - 新格式 "XXXXXX-IND/COM-名称[_externalUserId]"（第二个分隔符后非空）：
+ *       先按最后一个 "_" 切出 externalUserId（没有则为 null）；
+ *       COM → company，fullName = 名称段；
+ *       IND → individual，名称段按第一个 "+" 拆成 firstName/lastName（"_" 已专用于 externalUserId），
+ *             没有 "+" 时整段作为 firstName、lastName 留空。
+ *   - 其它格式：沿用 deriveFullNameFromWalletName() 的原规则，company + 第一个分隔符后的内容，
+ *     externalUserId 恒为 null。
+ *   例："CTXOTC180-COM-CloudTech Blockchain Austrlia Pty Ltd_0b02dad8-485f-4944-9ffb-d79bbaf8e5b1"
+ *       → company / fullName="CloudTech Blockchain Austrlia Pty Ltd" / externalUserId="0b02dad8-…"
  *
- * Parses counterparty type + identity from a Fireblocks whitelist wallet name, returning
- * { counterpartyType, counterpartyInfo }; null for an empty wallet name.
- *   - New format "XXXXXX-IND/COM-Name" (non-empty after the second separator):
- *       COM -> company, fullName = everything after the second separator;
- *       IND -> individual, the name is split at its first "_": firstName before, lastName after
- *              (trimmed); with no "_" the whole name becomes firstName and lastName is left blank
- *              for staff to complete in the edit form.
+ * Parses counterparty type + identity + externalUserId from a Fireblocks whitelist wallet name,
+ * returning { counterpartyType, counterpartyInfo, externalUserId }; null for an empty wallet name.
+ *   - New format "XXXXXX-IND/COM-Name[_externalUserId]" (non-empty after the second separator):
+ *       externalUserId is split off at the LAST "_" (null when absent);
+ *       COM -> company, fullName = the name part;
+ *       IND -> individual, the name part splits at its first "+" into firstName/lastName ("_" is now
+ *              reserved for externalUserId); with no "+" the whole part becomes firstName and
+ *              lastName is left blank.
  *   - Any other format: the original deriveFullNameFromWalletName() rule, company + the part after
- *     the first separator.
+ *     the first separator, with externalUserId always null.
  */
 function parseWhitelistWalletName(walletName) {
   const name = (walletName || '').trim();
@@ -475,19 +490,38 @@ function parseWhitelistWalletName(walletName) {
   const match = name.match(TYPED_WALLET_NAME_RE);
   const rest = match ? match[2].trim() : '';
   if (match && rest) {
+    // 先用最后一个 "_" 切出 externalUserId：UUID 里只有连字符、没有下划线，用最后一个而不是第一个
+    // 下划线，公司名里万一带下划线也不会被切错。没有下划线、或切出来是空的，就整段都是名称。
+    // First split off externalUserId at the LAST "_": a UUID contains hyphens but no underscores, so
+    // using the last underscore rather than the first keeps a company name that happens to contain
+    // one intact. With no underscore, or nothing after it, the whole remainder is the name.
+    const underscoreIndex = rest.lastIndexOf('_');
+    const namePart       = (underscoreIndex === -1 ? rest : rest.slice(0, underscoreIndex)).trim();
+    const externalUserId = underscoreIndex === -1 ? null : (rest.slice(underscoreIndex + 1).trim() || null);
+    const identityPart   = namePart || rest;
+
     if (match[1].toUpperCase() === 'COM') {
-      return { counterpartyType: 'company', counterpartyInfo: { fullName: rest } };
+      return { counterpartyType: 'company', counterpartyInfo: { fullName: identityPart }, externalUserId };
     }
-    const underscoreIndex = rest.indexOf('_');
-    const firstName = (underscoreIndex === -1 ? rest : rest.slice(0, underscoreIndex)).trim();
-    const lastName  = underscoreIndex === -1 ? '' : rest.slice(underscoreIndex + 1).trim();
+    // 个人：名和姓用 "+" 连接（"_" 已经专门用于 externalUserId）。没有 "+" 时整段作为 firstName，
+    // lastName 留空，由运营在编辑表单补全。
+    // Individual: first and last name joined by "+" ("_" is now reserved for externalUserId). With no
+    // "+", the whole part becomes firstName and lastName is left blank for staff to complete.
+    const plusIndex = identityPart.indexOf('+');
+    const firstName = (plusIndex === -1 ? identityPart : identityPart.slice(0, plusIndex)).trim();
+    const lastName  = plusIndex === -1 ? '' : identityPart.slice(plusIndex + 1).trim();
     const info = {};
     if (firstName) info.firstName = firstName;
     if (lastName)  info.lastName  = lastName;
-    return { counterpartyType: 'individual', counterpartyInfo: info };
+    return { counterpartyType: 'individual', counterpartyInfo: info, externalUserId };
   }
 
-  return { counterpartyType: 'company', counterpartyInfo: { fullName: deriveFullNameFromWalletName(name) } };
+  // 旧格式（中间不是 IND/COM）：维持原样，不解析 externalUserId——现有钱包名里的下划线属于公司名的
+  // 一部分（如 "Treasury-CloudTech_Test_Customer (4)"），套用新规则会把名字切坏。
+  // Legacy format (no IND/COM in the middle): unchanged, and no externalUserId parsing — underscores
+  // in these existing wallet names are part of the company name (e.g.
+  // "Treasury-CloudTech_Test_Customer (4)"), so applying the new rule would mangle them.
+  return { counterpartyType: 'company', counterpartyInfo: { fullName: deriveFullNameFromWalletName(name) }, externalUserId: null };
 }
 
 /**
@@ -541,8 +575,8 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
   // unnamed wallet as before. Type + identity are parsed via parseWhitelistWalletName(), falling back
   // to company + label for an unnamed wallet.
   const label = walletName || walletId || walletAddress;
-  const { counterpartyType, counterpartyInfo } = parseWhitelistWalletName(walletName)
-    || { counterpartyType: 'company', counterpartyInfo: { fullName: label } };
+  const { counterpartyType, counterpartyInfo, externalUserId } = parseWhitelistWalletName(walletName)
+    || { counterpartyType: 'company', counterpartyInfo: { fullName: label }, externalUserId: null };
   try {
     // 调用方（fireblocks-whitelist-address-service.js 的 syncAddresses()/
     // handleWalletAssetAddedWebhook()）需要在解析出 workspace 绑定的凭证后用 runWithClientId()
@@ -555,14 +589,19 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
     const result = await dbClient.query(
       `INSERT INTO travel_rule_counterparty_directory
          (source, label, wallet_address, counterparty_type, counterparty_info,
-          currency_code, crypto_chain, fireblocks_workspace_id, env, client_id, wallet_id)
-       VALUES ('whitelist', $1, $2, $10, $3, $4, $5, $6, $7, $8, $9)
+          currency_code, crypto_chain, fireblocks_workspace_id, env, client_id, wallet_id,
+          external_user_id)
+       VALUES ('whitelist', $1, $2, $10, $3, $4, $5, $6, $7, $8, $9, $11)
        ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, COALESCE(currency_code, ''), COALESCE(wallet_id, ''), env, source) DO UPDATE SET
          label                   = EXCLUDED.label,
          counterparty_type       = EXCLUDED.counterparty_type,
          counterparty_info       = EXCLUDED.counterparty_info,
          crypto_chain            = EXCLUDED.crypto_chain,
          fireblocks_workspace_id = EXCLUDED.fireblocks_workspace_id,
+         -- 钱包名里解析不出 externalUserId 时保留库里已有的值，不把运营手填的清空
+         -- Keeps an existing value when the wallet name carries no externalUserId, so a
+         -- staff-entered one is never wiped
+         external_user_id        = COALESCE(EXCLUDED.external_user_id, travel_rule_counterparty_directory.external_user_id),
          updated_at              = NOW()
        WHERE travel_rule_counterparty_directory.manually_edited = FALSE
        RETURNING ${COLUMNS}`,
@@ -570,7 +609,7 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
         label, walletAddress,
         JSON.stringify(counterpartyInfo),
         currencyCode || null, cryptoChain || null, fireblocksWorkspaceId || null, env || 'sandbox',
-        clientId || null, walletId || null, counterpartyType,
+        clientId || null, walletId || null, counterpartyType, externalUserId || null,
       ]
     );
     if (result.rows[0]) return result.rows[0];

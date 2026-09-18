@@ -35,7 +35,7 @@ class TravelRuleService {
    *
    * @param {object} applicant - Sumsub applicant 对象(含 .id, .type, .info)
    * @param {object} txnInfo - { txnId, fromWallet, toWallet, amount, currencyCode, cryptoChain }
-   * @param {object} counterpartyProfile - { counterparty_type, counterparty_info, counterparty_vasp_internal_id }
+   * @param {object} counterpartyProfile - { counterparty_type, counterparty_info, counterparty_vasp_internal_id, counterparty_external_user_id }
    */
   async submitTravelRuleAutomated(applicant, txnInfo, counterpartyProfile, envName) {
     const body = {
@@ -54,6 +54,14 @@ class TravelRuleService {
       },
       counterparty: {
         type: counterpartyProfile.counterparty_type,
+        // 对手方在我方系统内的用户标识（Sumsub 官方 counterparty.externalUserId，个人/公司通用）——
+        // 来自交易对手地址簿的选填字段 external_user_id，没填就不带这个 key
+        // The counterparty's user id in our system (Sumsub's official counterparty.externalUserId,
+        // same field for individual and company) — from the counterparty directory's optional
+        // external_user_id; omitted when not filled in
+        ...(counterpartyProfile.counterparty_external_user_id
+          ? { externalUserId: counterpartyProfile.counterparty_external_user_id }
+          : {}),
         ...(counterpartyProfile.counterparty_type === 'company'
           ? { fullName: counterpartyProfile.counterparty_info?.fullName }
           : { firstName: counterpartyProfile.counterparty_info?.firstName, lastName: counterpartyProfile.counterparty_info?.lastName }),
@@ -410,6 +418,11 @@ class TravelRuleService {
       if (info.firstNameEn) identity.firstNameEn = info.firstNameEn;
       if (info.lastNameEn)  identity.lastNameEn  = info.lastNameEn;
     }
+    // 对手方在我方系统内的用户标识（Sumsub 官方 counterparty.externalUserId，个人/公司通用）——
+    // 地址簿选填字段，没填就不带这个 key
+    // The counterparty's user id in our system (Sumsub's official counterparty.externalUserId, same
+    // field for individual and company) — an optional directory field; omitted when not filled in
+    if (entry.external_user_id) identity.externalUserId = entry.external_user_id;
     if (entry.vasp_internal_id) identity.institutionInfo = { internalId: entry.vasp_internal_id };
     return identity;
   }

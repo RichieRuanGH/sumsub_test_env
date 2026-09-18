@@ -679,6 +679,7 @@ function getDirectSubmitPayload() {
     counterpartyAddressCountry: v('ds-cp-addrcountry') || undefined,
     counterpartyMemo: v('ds-cp-memo') || undefined,
     counterpartyVaspInternalId: v('ds-cp-vasp') || undefined,
+    counterpartyExternalUserId: v('ds-cp-external-user-id') || undefined,
     counterpartyPaymentMethodType: v('ds-cp-pmtype') || undefined,
     amount: v('ds-amount'), currencyCode: v('ds-currency'),
     cryptoChain: v('ds-chain') || undefined, contractAddress: v('ds-contract') || undefined,
@@ -942,6 +943,7 @@ function onSelectDirectSubmitHistory() {
   g('ds-cp-addrcountry').value  = counterparty.address?.country || '';
   g('ds-cp-memo').value         = counterparty.paymentMethod?.memo || '';
   g('ds-cp-vasp').value         = counterparty.institutionInfo?.internalId || '';
+  g('ds-cp-external-user-id').value = counterparty.externalUserId || '';
   g('ds-cp-pmtype').value       = counterparty.paymentMethod?.type || 'crypto';
 
   // 历史 txnId 通常已被 Sumsub 占用，留空让后端自动生成新的，避免重复提交冲突
@@ -2811,6 +2813,7 @@ async function saveCounterpartyDirectoryEntry() {
     currencyCode: v('cpd-currency') || undefined,
     cryptoChain: v('cpd-chain') || undefined,
     vaspInternalId: v('cpd-vasp') || undefined,
+    externalUserId: v('cpd-external-user-id') || undefined,
     fireblocksWorkspaceId: v('cpd-ws') || undefined,
     companyClientId: v('cpd-client') || undefined,
     // env 不再由表单单独选择，改由服务端按页面顶部凭证选择解析（PATCH 更新时服务端本就不处理
@@ -2861,6 +2864,7 @@ function editCounterpartyDirectoryEntry(id) {
   }
   g('cpd-wallet').value   = e.wallet_address || '';
   g('cpd-vasp').value     = e.vasp_internal_id || '';
+  g('cpd-external-user-id').value = e.external_user_id || '';
   g('cpd-currency').value = e.currency_code || '';
   g('cpd-chain').value    = e.crypto_chain || '';
   g('cpd-ws').value       = e.fireblocks_workspace_id || '';
@@ -2953,7 +2957,7 @@ function renderCounterpartyDirectoryList(list, total, page) {
     <div style="overflow-x:auto">
     <table style="width:100%;border-collapse:collapse;font-size:12px">
       <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
-        <th style="padding:6px 4px">名称</th><th style="padding:6px 4px">类型</th>
+        <th style="padding:6px 4px">名称</th><th style="padding:6px 4px">externalUserId</th><th style="padding:6px 4px">类型</th>
         <th style="padding:6px 4px">来源</th>
         <th style="padding:6px 4px">CEO</th>
         <th style="padding:6px 4px">钱包地址</th>
@@ -2966,6 +2970,7 @@ function renderCounterpartyDirectoryList(list, total, page) {
         ${list.map(e => `
           <tr style="border-bottom:1px solid #f3f4f6">
             <td style="padding:6px 4px">${cpdDisplayName(e)}</td>
+            <td style="padding:6px 4px">${e.external_user_id || '-'}</td>
             <td style="padding:6px 4px">${cpdTypeLabel(e)}</td>
             <td style="padding:6px 4px">${cpdSourceBadge(e)}</td>
             <td style="padding:6px 4px">${e.ceo_info ? [e.ceo_info.firstName, e.ceo_info.lastName].filter(Boolean).join(' ') : '-'}</td>
@@ -3080,6 +3085,7 @@ function onSelectDirectSubmitDirectory() {
 
   g('ds-cp-wallet').value      = entry.wallet_address || '';
   g('ds-cp-vasp').value        = entry.vasp_internal_id || '';
+  g('ds-cp-external-user-id').value = entry.external_user_id || '';
   g('ds-cp-fname').value       = entry.counterparty_info?.firstName || '';
   g('ds-cp-lname').value       = entry.counterparty_info?.lastName || '';
   g('ds-cp-fname-en').value    = entry.counterparty_info?.firstNameEn || '';

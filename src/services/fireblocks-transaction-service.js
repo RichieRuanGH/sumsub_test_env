@@ -718,6 +718,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     counterparty_type: verifiedEntry.counterparty_type,
     counterparty_info: verifiedEntry.counterparty_info,
     counterparty_vasp_internal_id: verifiedEntry.vasp_internal_id,
+    counterparty_external_user_id: verifiedEntry.external_user_id,
   } : null;
 
   if (counterpartyProfile) {

@@ -1,0 +1,26 @@
+-- 交易对手地址簿加 external_user_id：对手方在我方系统内的用户标识，对应 Sumsub 创建 applicant 时的
+-- externalUserId。选填，两个来源：运营在"➕ 录入对手方"卡片里手工填写，或白名单同步从 Fireblocks
+-- 钱包名解析——约定格式 "前缀-IND/COM-名称_externalUserId"，按最后一个下划线切出（见
+-- counterparty-directory-service.js 的 parseWhitelistWalletName()）。钱包名里解析不出值时
+-- upsertFromWhitelist() 的 ON CONFLICT 用 COALESCE 保留库里已有的值，不会清空运营手填的内容；
+-- 运营手工改过这个字段的行会被标记 manually_edited，之后整行不再被同步覆盖。
+--
+-- 用途：提交 Travel Rule 时按 Sumsub 官方格式放进 counterparty.externalUserId（个人/公司两种类型
+-- 通用），覆盖三条后端读地址簿的路径（出金场景1、通用出金分支1、入金自动化 + 入金检查 Step B）
+-- 以及手动"直接提交"卡片。
+--
+-- Adds external_user_id to the counterparty directory: the counterparty's user identifier in our own
+-- system, matching the externalUserId used when creating a Sumsub applicant. Optional, with two
+-- sources: staff filling it in on the "Add Counterparty" card, or the whitelist sync parsing it out of
+-- the Fireblocks wallet name — the agreed format is "PREFIX-IND/COM-Name_externalUserId", split at the
+-- last underscore (see parseWhitelistWalletName() in counterparty-directory-service.js). When the
+-- wallet name carries no value, upsertFromWhitelist()'s ON CONFLICT keeps the existing one via
+-- COALESCE so a staff-entered value is never wiped; a row whose value staff edited by hand is flagged
+-- manually_edited and skipped entirely by later syncs.
+--
+-- Purpose: submitted as counterparty.externalUserId in Sumsub's official Travel Rule format (same
+-- field for both individual and company), covering the three backend paths that read the directory
+-- (outbound scenario 1, generic outbound branch 1, inbound automation + inbound-check Step B) plus
+-- the manual "direct submit" card.
+ALTER TABLE travel_rule_counterparty_directory
+  ADD COLUMN IF NOT EXISTS external_user_id VARCHAR(255);

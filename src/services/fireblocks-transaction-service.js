@@ -18,7 +18,6 @@ const notify            = require('./notification-service');
 const freezeStore      = require('./freeze-store');
 const trHashSync       = require('./tr-hash-sync-service');
 const counterpartyCapture        = require('./counterparty-profile-capture-service');
-const incomingRequestPersist     = require('./incoming-request-persistence-service');
 const companyOutboundService     = require('./company-outbound-service');
 const companyClientPersist       = require('./company-client-persistence-service');
 const counterpartyDirectory      = require('./counterparty-directory-service');
@@ -266,60 +265,35 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     }
   }
 
-  // ── 入金：先判断是否命中对手方 VASP 主动发起的预检记录 ──
-  // ── Inbound: first check whether this matches a counterparty-VASP-initiated precheck record ──
-  // 官方"Incoming Transfer Request"流程：对手方通过 Sumsub 网络在链上转账前主动发起 TR 数据交换，
-  // 我方确认钱包归属权 + 核对受益人数据后 Sumsub 才会给出 approved/rejected。若这笔真实到账的
-  // Fireblocks 交易能匹配上一条已登记的预检记录，说明合规检查已经在资金到账前完成过了：
-  //   已确认归属 + 已批准 → 直接放行，不冻结、不再走下面的自主提交流程
-  //   命中但未确认归属 / 被拒绝 / 仍待定 → 说明对手方无视了未通过的检查结果仍然把钱发过来了，
-  //     这正是文档里强调的"不得入账"场景 → 立即冻结 + compliance_flag，交给人工确认解冻还是放行
-  //   完全没有命中 → 对手方没有走预检（不在 Sumsub 网络内，或未发起），回退到原有 After Deposit
-  //     自主提交流程（不变）
-  // Official "Incoming Transfer Request" flow: the counterparty proactively initiates a TR data
-  // exchange over the Sumsub network before the on-chain transfer, we confirm wallet ownership +
-  // cross-check beneficiary data, and only then does Sumsub return approved/rejected. If this real
-  // incoming Fireblocks transaction matches an already-registered precheck record, the compliance
-  // check already happened before the funds arrived:
-  //   ownership confirmed + approved → release immediately, no freeze, skip the self-initiated flow below
-  //   matched but unconfirmed/rejected/still pending → the counterparty sent funds despite a failed
-  //     check — exactly the "must not be credited" scenario the docs warn about → freeze immediately
-  //     + set compliance_flag, leave it for manual review to decide whether to unfreeze or release
-  //   no match at all → the counterparty never went through a precheck (not on the Sumsub network,
-  //     or never initiated one) → fall back to the existing After Deposit self-initiated flow (unchanged)
-  if (txnInfo.direction === 'in') {
-    const precheck = await incomingRequestPersist.findMatch({ fromWallet: txnInfo.fromWallet, toWallet: txnInfo.toWallet });
-    if (precheck) {
-      await incomingRequestPersist.markMatched(precheck.kyt_txn_id, txnInfo.txnId);
-
-      if (precheck.ownership_status === 'confirmed' && precheck.tr_status === 'approved') {
-        console.log(`[FB] 入金：命中已批准的预检记录 (kytTxnId=${precheck.kyt_txn_id})，直接放行`);
-        return {
-          action: 'inbound_precheck_released', trTxnId: precheck.kyt_txn_id, trStatus: 'approved_precheck',
-          frozen: false, frozenAt: null, emailSent: false, emailTo: null, sumsubApplicantId: precheck.applicant_id || null, txnInfo,
-        };
-      }
-
-      console.warn(`[FB] 入金：命中的预检记录未通过（ownership=${precheck.ownership_status}, trStatus=${precheck.tr_status}），资金已到账，标记合规违规并冻结`);
-      let frozen = false, frozenAt = null;
-      if (fbClient.isConfigured(txnInfo.workspaceId)) {
-        try {
-          await fbClient.freezeTransaction(txnInfo.txnId, txnInfo.workspaceId);
-          frozen = true;
-          frozenAt = new Date().toISOString();
-        } catch (e) {
-          console.warn('[FB] 入金：合规违规场景冻结失败:', e?.response?.data || e.message);
-        }
-      }
-      return {
-        action: 'inbound_precheck_mismatch', trTxnId: precheck.kyt_txn_id, trStatus: precheck.tr_status,
-        frozen, frozenAt, complianceFlag: true, emailSent: false, emailTo: null, sumsubApplicantId: precheck.applicant_id || null, txnInfo,
-      };
-    }
-  }
-
-  // ── 入金：After Deposit TR + 冻结 + 通知邮件（未命中任何预检记录时的回退流程）──
-  // ── Inbound: After Deposit TR + freeze + notification email (fallback when no precheck record matches) ──
+  // ── 入金：After Deposit TR + 冻结 + 通知邮件 ──
+  // ── Inbound: After Deposit TR + freeze + notification email ──
+  //
+  // 2026-09-23：这里原本还有一段前置分支（F-19 对手方预检），按「发送方钱包 + 收款钱包」去本地
+  // travel_rule_incoming_requests 表里找对手方 VASP 事先登记的预检记录，命中即决定放行或冻结。
+  // 该分支已整段移除，入金一律走下面这条 After Deposit 主动查询流程，原因：
+  //   1. 冗余——下面第一步就是 trService.findInboundTxn()，直接按
+  //      data.type=travelRule;data.info.direction=in 去 Sumsub 查这笔入金是否已有 TR 记录。
+  //      对手方若真的通过 Sumsub 网络发起过预检，那条记录就在 Sumsub 里，这一查同样能查到，
+  //      existingIn.found 为真 → needsFreeze 为假 → 一样放行。本地镜像表提供不了额外信息。
+  //   2. 有害——该表的登记入口不校验方向，出金记录会被登记进来且双方钱包正好存反（我方发送地址
+  //      存成 destination_wallet），日后同一地址对的真实入金 findMatch 恰好命中，导致误冻结
+  //      （脏行未 approved）或误放行（脏行已 approved）。已发生过一次真实误冻结事故。
+  //   3. 实测无效——历史 239 行记录中，匹配到真实入金的为 0 条，归属权自动确认的为 0 条。
+  // 表与只读面板保留作为审计痕迹，但不再参与任何放行/冻结决策。
+  //
+  // 2026-09-23: a preceding branch (F-19 counterparty precheck) used to sit here, matching the
+  // deposit against locally-mirrored counterparty-initiated precheck rows by wallet pair and
+  // deciding release-or-freeze from them. It has been removed entirely; inbound now always takes
+  // the After Deposit path below, because: (1) it was redundant — the first step below,
+  // trService.findInboundTxn(), asks Sumsub directly whether a travelRule/direction=in record
+  // already exists for this deposit, which finds a genuine counterparty-initiated record just the
+  // same, setting existingIn.found and skipping the freeze; (2) it was harmful — the table's
+  // registration path never checked direction, so outbound records were mirrored in with both
+  // wallets inverted, and a later genuine deposit on the reversed leg matched them, causing a
+  // wrongful freeze (unapproved row) or a wrongful release (approved row) — one real wrongful
+  // freeze already occurred; (3) it never worked — across 239 historical rows, zero ever matched a
+  // real deposit and zero had ownership auto-confirmed. The table and its read-only panel are kept
+  // as an audit trail but no longer take part in any release/freeze decision.
   if (txnInfo.direction === 'in') {
     let trTxnId          = null;
     let trStatus         = null;

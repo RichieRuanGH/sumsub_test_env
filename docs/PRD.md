@@ -414,7 +414,31 @@ Unhosted Wallet 全流程（`docs/INTEGRATION_GUIDE.md` 3.22 节记录了完整�
   - 入金检查 Step B：新增"从地址簿选择发送方"下拉，自动填充 `fromWallet`
 - 已用真实沙盒账号验证：从地址簿/本公司客户选取数据拼装的 Direct-submit 请求可被 Sumsub 正常接受并生成 Travel Rule 记录
 
-#### F-19：入金对手方预检（Incoming Transfer Request，v2.5 补记）
+#### F-19：入金对手方预检（Incoming Transfer Request，v2.5 补记）— **已于 2026-09-23 停用**
+
+> **停用说明（2026-09-23）**：本功能已整体移除，入金一律走 F-04「After Deposit 主动查询」。
+> 三条理由：
+> 1. **冗余**——F-04 第一步 `trService.findInboundTxn()` 直接按
+>    `data.type=travelRule;data.info.direction=in` 向 Sumsub 查询这笔入金是否已有 TR 记录。
+>    对手方若真的通过 Sumsub 网络发起过预检，那条记录就在 Sumsub 里，主动查询同样能查到、
+>    同样会放行（`existingIn.found` → `needsFreeze=false`）。本地镜像表提供不了额外信息。
+> 2. **有害**——登记入口（`handleApplicantKytTxnCreated`）从不校验方向，出金记录会被一并登记，
+>    且 `extractWallets()` 把 applicant 当我方、counterparty 当对方，对出金正好反了：我方发送
+>    地址存进 `destination_wallet`、对方接收地址存进 `origin_wallet`。日后同一地址对的真实入金
+>    `findMatch` 恰好命中该出金行 → 误冻结（脏行未 approved）或误放行（脏行已 approved）。
+>    已发生过一次真实误冻结事故（邮件标题 Inbound、正文 Direction 为 OUT）。
+> 3. **实测无效**——历史 239 行记录中，匹配到真实入金的 0 条，归属权自动确认的 0 条。
+>
+> **保留**：`travel_rule_incoming_requests` 表与数据、`GET /api/fireblocks/incoming-requests`
+> 只读列表、前端「TR记录」页的只读展示，仅作审计痕迹。
+> **移除**：`incoming-transfer-service.js` 整个服务、`findMatch`/`markMatched`/`exists` 等全部
+> 写入与匹配函数、`POST .../ownership` 人工归属确认接口、`notifyInboundPrecheckReleased`/
+> `notifyInboundPrecheckMismatch` 两个通知函数、以及 `unhosted-wallet-service.js` 里据此排除
+> 入金补救流程的守卫。
+> 迁移 `039_tr_incoming_requests_direction.sql` 补记了 `direction`/`record_type` 两列，并把可
+> 本地确认的出金脏行移出匹配池。
+
+以下为停用前的原始描述，保留备查：
 
 对应 Sumsub 官方 "Check Travel Rule Transactions Sent by Counterparty VASPs" 流程。与 F-04 的
 「After Deposit 自主提交」是入金侧的**两条并列路径**：F-04 是我方在资金到账后主动补发起核查，

@@ -24,7 +24,6 @@ const dbClient       = require('../services/db-client');
 const vaultAddressService = require('../services/fireblocks-vault-address-service');
 const whitelistAddressService = require('../services/fireblocks-whitelist-address-service');
 const incomingReqPersist  = require('../services/incoming-request-persistence-service');
-const incomingTransfer    = require('../services/incoming-transfer-service');
 const companyClientService = require('../services/company-client-service');
 const trApplicationNotify = require('../services/tr-application-notify-service');
 const vaultAssetLog       = require('../services/fb-vault-asset-log');
@@ -236,17 +235,14 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         const run = async () => {
           const result = await txnService.handleTransactionCreated(data, envName, resourceId, workspaceId);
           recordEvent(result, envName, 'real');
-          // 命中对手方 VASP 主动发起的入金预检记录的两种结果——此前完全没有 TR 监控记录/通知邮件
-          // （见 tr-application-notify-service.js 里这两个函数头部注释），2026-08-26 按用户要求补上
-          // Two outcomes of matching a counterparty-VASP-initiated inbound precheck record —
-          // previously had zero TR monitor record/notification email (see the header comments on
-          // these two functions in tr-application-notify-service.js), added 2026-08-26 per the
-          // user's request
-          if (result.action === 'inbound_precheck_released') {
-            await trApplicationNotify.notifyInboundPrecheckReleased(result, envName);
-          } else if (result.action === 'inbound_precheck_mismatch') {
-            await trApplicationNotify.notifyInboundPrecheckMismatch(result, envName);
-          }
+          // 2026-09-23：此处原本分派 inbound_precheck_released / inbound_precheck_mismatch 两种
+          // 结果的通知邮件。F-19 对手方预检流程已停用，handleTransactionCreated() 不再产生这两个
+          // action，分派与对应的通知函数一并移除。详见 fireblocks-transaction-service.js 入金段。
+          // 2026-09-23: this used to dispatch notification emails for the
+          // inbound_precheck_released / inbound_precheck_mismatch outcomes. The F-19 counterparty
+          // precheck flow is retired, handleTransactionCreated() no longer produces either action,
+          // so the dispatch and its notify functions were removed together. See the inbound section
+          // of fireblocks-transaction-service.js.
         };
         if (boundCred) {
           await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
@@ -922,36 +918,13 @@ router.get('/incoming-requests', async (req, res) => {
   res.json({ success: true, configured: true, data, total });
 });
 
-// POST /api/fireblocks/incoming-requests/:kytTxnId/ownership — 人工确认/拒绝钱包归属权
-// POST /api/fireblocks/incoming-requests/:kytTxnId/ownership — manually confirm/deny wallet ownership
-// body: { confirmed: boolean, workspaceId?, env? }
-router.post('/incoming-requests/:kytTxnId/ownership', async (req, res) => {
-  try {
-    const { confirmed, workspaceId, env } = req.body;
-    // 2026-08-20：此前直接用 env || config.sumsub.defaultEnv 裸调，从不尝试按 workspaceId 反查
-    // DB 凭证——即使该 workspace 已绑定凭证也用不上，一律走静态 .env 凭证。改为与 webhook 处理器
-    // 里 isCreate/isVaultAssetAdded 分支一致的写法：workspaceId 能解析出凭证就绑定 clientId 使用，
-    // 解析不出来则让 sumsub-client.js 的 getService() 按新规则报错。
-    // 2026-08-20: previously called straight through with env || config.sumsub.defaultEnv, never
-    // attempting a workspaceId -> DB credential lookup — even a bound workspace's credential went
-    // unused, always falling through to the static .env credential. Now mirrors the
-    // isCreate/isVaultAssetAdded branches in the webhook handler: binds clientId when workspaceId
-    // resolves a credential, otherwise lets sumsub-client.js's getService() error per the new rule.
-    const boundCred = workspaceId ? await sumsubCredentialService.resolveForWorkspace(workspaceId) : null;
-    const envName = boundCred ? boundCred.env : (env || config.sumsub.defaultEnv);
-    const run = () => incomingTransfer.confirmOwnershipManually(req.params.kytTxnId, !!confirmed, envName, workspaceId || null);
-    if (boundCred) {
-      await sumsubClient.ensureDynamicCredential(boundCred.clientId, boundCred.env);
-      await requestContext.runWithClientId(boundCred.clientId, run);
-    } else {
-      await run();
-    }
-    res.json({ success: true });
-  } catch (e) {
-    console.error('[FB] 人工确认钱包归属权失败:', e?.response?.data || e.message);
-    res.status(500).json({ success: false, error: e?.response?.data || e.message });
-  }
-});
+// 2026-09-23 已移除：POST /api/fireblocks/incoming-requests/:kytTxnId/ownership
+//   （F-19 对手方预检的人工归属权确认）。该流程已整体停用，前端面板本就是只读的、从未调用过
+//   这个接口。下方 GET /incoming-requests 列表保留，仅作历史数据的只读审计视图。
+// Removed 2026-09-23: POST /api/fireblocks/incoming-requests/:kytTxnId/ownership (manual wallet-
+//   ownership confirmation for F-19 prechecks). That flow is retired, and the frontend panel was
+//   always read-only and never called this endpoint. The GET /incoming-requests listing above is
+//   kept as a read-only audit view over the historical rows.
 
 // ════════════════════════════════════════════════════════
 // 已移除：POST /test/outbound、POST /test/inbound（2026-08-19 安全整改）

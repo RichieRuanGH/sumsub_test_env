@@ -98,7 +98,6 @@ const automationEventPersist  = require('./automation-event-persistence-service'
 const companyClientPersist    = require('./company-client-persistence-service');
 const fbTxnPersist            = require('./fb-transaction-persistence-service');
 const trStatusEvents          = require('./tr-status-event-service');
-const incomingReqPersist      = require('./incoming-request-persistence-service');
 const levelSettings           = require('./level-settings-service');
 
 // 已处理过的 kytTxnId（同一进程生命周期内的快速去重，避免每次 webhook 重发都重新走一遍查询/生成流程）。
@@ -253,23 +252,20 @@ async function handleOnHold(payload, envName) {
   const direction = record?.data?.info?.direction;
   if (direction !== 'out' && direction !== 'in') return; // 方向不明，不属于本场景 / direction unknown, out of scope
 
-  // 入金只处理"After Deposit"自主发起的场景（fireblocks-transaction-service.js 未命中对手方预检
-  // 记录时走的兜底流程）——对手方 VASP 主动发起的入金预检（travel_rule_incoming_requests 表里
-  // 有对应记录）走的是完全不同的合规判断流程，已经由 incomingTransfer.handleOnHold 单独处理
-  // （只更新数据库状态，不涉及生成链接/发邮件，语义上也不需要——预检场景不存在"我方客户需要
-  // 补交钱包归属验证"这件事，是对方 VASP 尚未确认这笔转账）。2026-08-08 用户明确要求仅在
-  // "没有对手主动发起"时才补这条自动化，此处按 kytTxnId 是否在预检表中排除该场景。
-  // For inbound, only handle the self-initiated "After Deposit" scenario (the fallback path
-  // fireblocks-transaction-service.js takes when no counterparty precheck record matches) — an
-  // inbound precheck actively initiated by the counterparty VASP (a matching row exists in
-  // travel_rule_incoming_requests) goes through an entirely different compliance-review flow,
-  // already handled separately by incomingTransfer.handleOnHold (which only updates a DB status,
-  // never generates a link/sends an email — nor should it: in the precheck scenario there's no
-  // "our client needs to complete wallet-ownership verification," it's the counterparty VASP that
-  // hasn't yet confirmed the transfer). Per the user's 2026-08-08 instruction to only add this
-  // automation "when not counterparty-initiated," this is excluded here by checking whether the
-  // kytTxnId exists in the precheck table.
-  if (direction === 'in' && await incomingReqPersist.exists(kytTxnId)) return;
+  // 2026-09-23：这里原本有一道排除——若 kytTxnId 存在于 travel_rule_incoming_requests（F-19
+  // 对手方预检表），就跳过本补救流程，理由是"预检场景不需要我方客户补交钱包归属验证"。
+  // F-19 已整体停用（见 fireblocks-transaction-service.js 入金段），入金 on-hold 此后必然来自
+  // 我方 After Deposit 自主提交，正是本流程该处理的场景，因此该排除条件移除。
+  // 注：这道排除此前还有副作用——被误登记进预检表的我方自己的记录同样会命中它，导致本该发出的
+  // 补救链接/邮件被静默压制。
+  // 2026-09-23: an exclusion used to sit here — if the kytTxnId existed in
+  // travel_rule_incoming_requests (the F-19 counterparty precheck table), this remediation was
+  // skipped on the grounds that "a precheck needs no wallet-ownership verification from our
+  // client." F-19 has been retired entirely (see the inbound section of
+  // fireblocks-transaction-service.js), so an inbound on-hold is now always our own After Deposit
+  // submission — exactly what this flow is for — and the exclusion is gone. Note it also had a side
+  // effect: our own records that had been misregistered into that table matched it too, silently
+  // suppressing remediation links/emails that should have been sent.
 
   const recipient = await resolveRecipient(kytTxnId, record.externalUserId);
   if (!recipient?.email) {

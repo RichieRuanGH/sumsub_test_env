@@ -80,6 +80,9 @@
  *   2. Submitted via any entry point, applicant is a registered company client: reverse-looks-up
  *      travel_rule_company_clients by the externalUserId on the KYT transaction detail -> notify_email
  *      (for inbound, the applicant is the registered client matched by the receiving address)
+ *   2b. 入金：按 fbTxn 的收款地址 + workspace 重新匹配登记客户（applicant 未复用登记身份时的兜底）
+ *   2b. Inbound: re-matches the registered client by fbTxn's receiving address + workspace (fallback
+ *       for when the applicant didn't reuse the registered identity)
  *   3. 通用分支1/2：fb-transaction-persistence-service.findByTrTxnId() → user_email，但仅当它是
  *      customerRefId 里带的邮箱（不等于 DEFAULT_NOTIFY_EMAIL）才采用
  *   3. Generic Branch 1/2: fb-transaction-persistence-service.findByTrTxnId() → user_email, used only
@@ -149,6 +152,22 @@ async function resolveRecipient(kytTxnId, externalUserId) {
   // fallback below
   const defaultEmail = config.mail?.defaultNotifyEmail || null;
   const fbTxn = await fbTxnPersist.findByTrTxnId(kytTxnId);
+
+  // 入金：applicant 的 externalUserId 只有在收款地址命中的登记客户已有 sumsub_applicant_id 时才会
+  // 复用其 external_user_id（见 fireblocks-transaction-service.js 入金 Step 0），否则 applicant 是
+  // 临时身份，上面按 externalUserId 反查必然落空。这里直接按收款地址（fbTxn.to_wallet）+ workspace
+  // 重新匹配登记客户，与入金 Step 0 同一个 findClientByVaultOrAddress()，保证入金总能找到绑定的邮箱。
+  // Inbound: the applicant's externalUserId only reuses the registered client's external_user_id when
+  // that client already has a sumsub_applicant_id (see inbound Step 0 in
+  // fireblocks-transaction-service.js); otherwise the applicant is a throwaway identity and the
+  // externalUserId lookup above necessarily misses. Re-matches the registered client directly by the
+  // receiving address (fbTxn.to_wallet) + workspace here, via the same findClientByVaultOrAddress()
+  // as inbound Step 0 — so inbound always finds its bound mailbox.
+  if (fbTxn?.direction === 'in' && fbTxn.workspace_id && fbTxn.to_wallet) {
+    const client = await companyClientPersist.findClientByVaultOrAddress(fbTxn.workspace_id, null, fbTxn.to_wallet);
+    if (client?.notify_email) return { email: client.notify_email, name: client.company_info?.companyName };
+  }
+
   if (fbTxn?.user_email && fbTxn.user_email !== defaultEmail) return { email: fbTxn.user_email, name: undefined };
 
   // 最后兜底：DEFAULT_NOTIFY_EMAIL

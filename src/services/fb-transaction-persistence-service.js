@@ -184,7 +184,7 @@ async function findByTrTxnId(trTxnId) {
   if (!dbClient.isConfigured() || !trTxnId) return null;
   try {
     const result = await dbClient.query(
-      `SELECT txn_id, direction, user_id, user_email, applicant_id, from_wallet, to_wallet, amount, currency_code, env
+      `SELECT txn_id, workspace_id, direction, user_id, user_email, applicant_id, from_wallet, to_wallet, amount, currency_code, env
        FROM travel_rule_fireblocks_transactions WHERE tr_txn_id = $1
        ORDER BY updated_at DESC LIMIT 1`,
       [trTxnId]

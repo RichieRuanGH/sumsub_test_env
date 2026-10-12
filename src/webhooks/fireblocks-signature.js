@@ -86,7 +86,15 @@ function parseWebhookPayload(rawBody) {
   const isWalletAssetAdded = eventType === 'internal_wallet.asset.added'
                           || eventType === 'external_wallet.asset.added';
 
-  return { payload, eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId, webhookId };
+  // 白名单钱包（External/Internal）移除资产事件——载荷结构与 asset.added 相同（含 address），
+  // 区别是 address 是被移除的那个地址，且没有 tag 字段（2026-10-12 实测 external_wallet.asset.removed）。
+  // Whitelisted-wallet (External/Internal) asset-removed events — same payload shape as
+  // asset.added (including address), where address is the one being removed, and there's no tag
+  // field (observed on a real external_wallet.asset.removed, 2026-10-12).
+  const isWalletAssetRemoved = eventType === 'internal_wallet.asset.removed'
+                            || eventType === 'external_wallet.asset.removed';
+
+  return { payload, eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, isWalletAssetRemoved, data, resourceId, workspaceId, webhookId };
 }
 
 module.exports = {

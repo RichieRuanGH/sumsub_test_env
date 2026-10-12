@@ -77,46 +77,67 @@ async function resolveAddress(entity, assetId, workspaceId, label) {
   const id   = entity?.id;
   if (!id || !assetId) return null;
 
+  // 实时接口查询：按类型分派。Vault 账户 / 白名单钱包每个 (账户或钱包, 资产) 只有一个当前地址，
+  // 该接口返回的就是 Fireblocks 此刻的权威值。
+  // Live API lookup, dispatched by type. A Vault account / whitelisted wallet has exactly one
+  // current address per (account or wallet, asset), so that endpoint returns Fireblocks's
+  // authoritative value right now.
+  const liveLookup = async () => {
+    if (!fbClient.isConfigured(workspaceId)) return { status: 'unconfigured' };
+    try {
+      let address = null;
+      if (type === 'VAULT_ACCOUNT')        address = await fbClient.getVaultAddress(id, assetId, workspaceId);
+      else if (type === 'EXTERNAL_WALLET') address = await fbClient.getExternalWalletAsset(id, assetId, workspaceId);
+      else if (type === 'INTERNAL_WALLET') address = await fbClient.getInternalWalletAsset(id, assetId, workspaceId);
+      return { status: address ? 'ok' : 'empty', address };
+    } catch (e) {
+      console.warn(`[FB] ${label}钱包实时查询失败 (type=${type} id=${id} asset=${assetId}):`, e?.response?.data || e.message);
+      return { status: 'error' };
+    }
+  };
+
   // 中间表优先：本地数据库读取，不发外部请求
   // Intermediate-table first: a local database read, no outbound request
+  let cachedAddress = null;
   if (type === 'VAULT_ACCOUNT') {
-    const cached = await vaultAddressService.resolveVaultAddress({ workspaceId, vaultAccountId: id, assetId });
-    if (cached?.address) {
-      console.log(`[FB] ${label}钱包中间表命中: vault=${id} → ${cached.address}`);
-      return cached.address;
-    }
+    cachedAddress = (await vaultAddressService.resolveVaultAddress({ workspaceId, vaultAccountId: id, assetId }))?.address || null;
   } else if (type === 'EXTERNAL_WALLET' || type === 'INTERNAL_WALLET') {
-    const cached = await whitelistAddressService.resolveWallet({ workspaceId, walletType: type, walletId: id, assetId });
-    if (cached?.address) {
-      console.log(`[FB] ${label}钱包中间表命中: ${type}=${id} → ${cached.address}`);
-      return cached.address;
+    cachedAddress = (await whitelistAddressService.resolveWallet({ workspaceId, walletType: type, walletId: id, assetId }))?.address || null;
+  }
+
+  if (cachedAddress) {
+    // 缓存命中后仍然调一次实时接口核对：缓存只在手动同步 / asset.added 时更新，白名单钱包删除资产
+    // 再换新地址时缓存可能是旧的（2026-10-12 实测）。不一致时以实时值为准；实时接口不可用 / 无凭证
+    // 时退回缓存值，不阻断流程。
+    // After a cache hit, still confirm against the live API once: the cache is only refreshed by a
+    // manual sync / asset.added, so it can be stale after a whitelisted wallet's asset is deleted and
+    // re-added under a new address (observed 2026-10-12). On a mismatch the live value wins; if the
+    // live API is unavailable / has no credentials, falls back to the cached value without blocking
+    // the flow.
+    const live = await liveLookup();
+    if (live.status === 'ok' && live.address !== cachedAddress) {
+      console.warn(`[FB] ⚠️ ${label}钱包缓存与实时查询不一致，以实时值为准: ${type}=${id} asset=${assetId} 缓存=${cachedAddress} 实时=${live.address}（缓存可能已过期，请同步）`);
+      return live.address;
     }
+    if (live.status === 'ok') {
+      console.log(`[FB] ${label}钱包中间表命中且实时核对一致: ${type}=${id} → ${cachedAddress}`);
+    } else {
+      console.warn(`[FB] ${label}钱包中间表命中但未能实时核对 (${live.status})，使用缓存值: ${type}=${id} → ${cachedAddress}`);
+    }
+    return cachedAddress;
   }
 
   // 中间表未命中才回退实时 API（新增的、还没同步过的 vault/白名单地址走这里兜底）
   // Only falls back to the live API on a cache miss (catches newly-added vault/whitelist
   // addresses that haven't been synced yet)
-  if (fbClient.isConfigured(workspaceId)) {
-    try {
-      let address = null;
-      if (type === 'VAULT_ACCOUNT') {
-        address = await fbClient.getVaultAddress(id, assetId, workspaceId);
-      } else if (type === 'EXTERNAL_WALLET') {
-        address = await fbClient.getExternalWalletAsset(id, assetId, workspaceId);
-      } else if (type === 'INTERNAL_WALLET') {
-        address = await fbClient.getInternalWalletAsset(id, assetId, workspaceId);
-      }
-      if (address) {
-        console.log(`[FB] ${label}钱包实时查询命中: type=${type} id=${id} → ${address}`);
-        return address;
-      }
-    } catch (e) {
-      console.warn(`[FB] ${label}钱包实时查询失败 (type=${type} id=${id} asset=${assetId}):`, e?.response?.data || e.message);
-    }
-  } else {
+  const live = await liveLookup();
+  if (live.status === 'ok') {
+    console.log(`[FB] ${label}钱包实时查询命中: type=${type} id=${id} → ${live.address}`);
+    return live.address;
+  }
+  if (live.status === 'unconfigured') {
     console.warn(`[FB] Workspace(${workspaceId || 'default'}) 未配置 Fireblocks API 凭证，${label}钱包中间表也未命中`);
   }
-
   return null;
 }
 

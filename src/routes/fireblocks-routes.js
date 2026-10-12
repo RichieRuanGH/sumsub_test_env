@@ -129,7 +129,7 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     const signature = req.headers['fireblocks-signature'];
     const rawStr    = Buffer.isBuffer(rawBody) ? rawBody.toString() : JSON.stringify(rawBody);
 
-    const { eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, data, resourceId, workspaceId, webhookId } = parseWebhookPayload(rawBody);
+    const { eventType, isCreate, isCompleted, isVaultAssetAdded, isWalletAssetAdded, isWalletAssetRemoved, data, resourceId, workspaceId, webhookId } = parseWebhookPayload(rawBody);
 
     // 提前解析这条事件归属哪个 Sumsub 环境（复用 isCreate/isVaultAssetAdded 分支本来就要做的
     // workspaceId → 绑定凭证解析，顺带把"是否 production"这个判断结果提到签名校验之前）——
@@ -218,7 +218,24 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
     if (isCreate)                { eventCategory = 'create';       eventKey = `create:${resourceId || data.id}`; }
     else if (isCompleted)        { eventCategory = 'completed';    eventKey = `completed:${resourceId || data.id}`; }
     else if (isVaultAssetAdded)  { eventCategory = 'vault_asset';  eventKey = `vault_asset:${data.accountId}:${data.assetId}`; }
-    else if (isWalletAssetAdded) { eventCategory = 'wallet_asset'; eventKey = `wallet_asset:${data.walletId}:${data.assetId}`; }
+    // wallet_asset / wallet_removed 的 eventKey 必须带上地址和 activationTime：同一个 (钱包, 资产)
+    // 删除后重新加成新地址，会再发一次 asset.added，旧写法（只有 walletId:assetId）会把它当作重复
+    // 事件吞掉（2026-10-12 实测：ETH_TEST5 的新地址因此没有被记录）。地址 + activationTime 一起能区分
+    // "同一个事件的重发"（字段完全相同，仍被去重）和"同一地址被删除后又加回来"（activationTime 不同）。
+    // The wallet_asset / wallet_removed eventKey must include the address and activationTime: after
+    // an asset is removed and re-added under a new address on the same (wallet, asset), another
+    // asset.added is sent, and the old format (walletId:assetId only) swallowed it as a duplicate
+    // (observed 2026-10-12: ETH_TEST5's new address was never recorded). Address + activationTime
+    // together tell "a redelivery of the same event" (identical fields, still deduped) apart from
+    // "the same address removed and then added back" (a different activationTime).
+    else if (isWalletAssetAdded) {
+      eventCategory = 'wallet_asset';
+      eventKey = `wallet_asset:${data.walletId}:${data.assetId}:${data.address || ''}:${data.activationTime || ''}`;
+    }
+    else if (isWalletAssetRemoved) {
+      eventCategory = 'wallet_removed';
+      eventKey = `wallet_removed:${data.walletId}:${data.assetId}:${data.address || ''}:${data.activationTime || ''}`;
+    }
 
     if (eventKey) {
       const { claimed } = await webhookEventPersist.claim(eventKey, eventCategory, resourceId || data.id || null);
@@ -296,6 +313,15 @@ router.post('/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         // runWithClientId wrapping used by the isCreate/isVaultAssetAdded branches — env is resolved
         // internally by handleWalletAssetAddedWebhook() (see that function's header comment).
         const result = await whitelistAddressService.handleWalletAssetAddedWebhook(eventType, data, workspaceId);
+        console.log(`[FB] ${eventType} 处理结果: action=${result.action} wallet=${data?.walletId} asset=${data?.assetId}`);
+        whitelistWalletAssetLog.add({ _receivedAt: new Date().toISOString(), eventType, workspaceId, data, ...result });
+      } else if (isWalletAssetRemoved) {
+        // 白名单钱包移除了某个资产地址 → 清理缓存表 + 联动写入的地址簿（source='whitelist'），
+        // 只删与事件地址一致的记录，不影响同一 (钱包, 资产) 之后再次 added
+        // A whitelisted wallet had an asset address removed -> clean up the cache table + the linked
+        // directory rows (source='whitelist'); only records matching the event's address are deleted,
+        // so a later added for the same (wallet, asset) is unaffected
+        const result = await whitelistAddressService.handleWalletAssetRemovedWebhook(eventType, data, workspaceId);
         console.log(`[FB] ${eventType} 处理结果: action=${result.action} wallet=${data?.walletId} asset=${data?.assetId}`);
         whitelistWalletAssetLog.add({ _receivedAt: new Date().toISOString(), eventType, workspaceId, data, ...result });
       }

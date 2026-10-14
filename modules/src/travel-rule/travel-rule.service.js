@@ -41,6 +41,10 @@ class TravelRuleService {
     const body = {
       txnId: txnInfo.txnId,
       type: 'travelRule',
+      // 本公司客户配置了 sourceKey 才带（调用方解析后放进 txnInfo.sourceKey），否则不提交这个参数
+      // Only sent when the company client has a sourceKey configured (resolved by the caller into
+      // txnInfo.sourceKey); the parameter is omitted otherwise
+      ...(txnInfo.sourceKey ? { sourceKey: txnInfo.sourceKey } : {}),
       applicant: {
         type: applicant.type,
         // Sumsub 官方字段是 fullName，不是 companyName（见 buildDirectoryIdentity() 的注释和
@@ -330,6 +334,9 @@ class TravelRuleService {
       // disambiguation logic in tr-hash-sync-service.js / freeze-coordinator-service.js.
       txnId: txnInfo.txnId,
       type: 'travelRule',
+      // 同 submitTravelRuleAutomated()：仅本公司客户配置了 sourceKey 时才带
+      // Same as submitTravelRuleAutomated(): only sent when the company client has a sourceKey
+      ...(txnInfo.sourceKey ? { sourceKey: txnInfo.sourceKey } : {}),
       applicant: applicantBody,
       counterparty,
       info: {

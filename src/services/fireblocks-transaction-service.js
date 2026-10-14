@@ -524,7 +524,7 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
           type: 'company', levelName: await levelSettings.getKycLevelCompany(), env: envName,
         });
         sumsubApplicantId = applicant.id;
-        const trResult    = await trService.createInboundTravelRule(applicant, txnInfo, envName);
+        const trResult    = await trService.createInboundTravelRule(applicant, inboundClient?.source_key ? { ...txnInfo, sourceKey: inboundClient.source_key } : txnInfo, envName);
         trTxnId  = trResult.id || trResult.txnId || null;
         trStatus = trResult.status || 'created';
         console.log(`[FB] 入金：TR 已提交 (id=${trTxnId}, status=${trStatus})`);

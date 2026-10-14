@@ -122,6 +122,7 @@ services:
       - ./docker/init_company_client_vaults_asset_dedup.sql:/docker-entrypoint-initdb.d/38_init_company_client_vaults_asset_dedup.sql
       - ./docker/init_counterparty_directory_manually_edited.sql:/docker-entrypoint-initdb.d/39_init_counterparty_directory_manually_edited.sql
       - ./docker/init_counterparty_directory_external_user_id.sql:/docker-entrypoint-initdb.d/40_init_counterparty_directory_external_user_id.sql
+      - ./docker/init_company_outbound_source_key.sql:/docker-entrypoint-initdb.d/41_init_company_outbound_source_key.sql
     networks:
       - sumsub-network
     restart: unless-stopped

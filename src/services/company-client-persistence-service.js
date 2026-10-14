@@ -16,20 +16,20 @@
 const dbClient = require('./db-client');
 
 const CLIENT_COLUMNS = `id, external_user_id, fireblocks_workspace_id, sumsub_applicant_id,
-  company_info, level_name, notify_email, kyb_status, status, env, created_at, updated_at`;
+  company_info, level_name, notify_email, source_key, kyb_status, status, env, created_at, updated_at`;
 
 const CLIENT_COLUMNS_PREFIXED = `c.id, c.external_user_id, c.fireblocks_workspace_id, c.sumsub_applicant_id,
-  c.company_info, c.level_name, c.notify_email, c.kyb_status, c.status, c.env, c.created_at, c.updated_at`;
+  c.company_info, c.level_name, c.notify_email, c.source_key, c.kyb_status, c.status, c.env, c.created_at, c.updated_at`;
 
 /** 创建一条客户草稿记录（此时可能尚未拿到 sumsub_applicant_id） */
 /** Creates a draft client row (sumsub_applicant_id may not be known yet at this point) */
-async function createClient({ externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail, env }) {
+async function createClient({ externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail, sourceKey, env }) {
   const result = await dbClient.query(
     `INSERT INTO travel_rule_company_clients
-       (external_user_id, fireblocks_workspace_id, company_info, level_name, notify_email, env)
-     VALUES ($1,$2,$3,$4,$5,$6)
+       (external_user_id, fireblocks_workspace_id, company_info, level_name, notify_email, source_key, env)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)
      RETURNING ${CLIENT_COLUMNS}`,
-    [externalUserId, fireblocksWorkspaceId, JSON.stringify(companyInfo || {}), levelName || null, notifyEmail || null, env || 'sandbox']
+    [externalUserId, fireblocksWorkspaceId, JSON.stringify(companyInfo || {}), levelName || null, notifyEmail || null, sourceKey || null, env || 'sandbox']
   );
   return result.rows[0];
 }
@@ -78,14 +78,15 @@ async function updateKybStatus(sumsubApplicantId, kybStatus) {
   }
 }
 
-/** 更新客户可编辑字段（notify_email / status / fireblocks_workspace_id） */
-/** Updates the editable client fields (notify_email / status / fireblocks_workspace_id) */
-async function updateClient(clientId, { notifyEmail, status, fireblocksWorkspaceId } = {}) {
+/** 更新客户可编辑字段（notify_email / source_key / status / fireblocks_workspace_id） */
+/** Updates the editable client fields (notify_email / source_key / status / fireblocks_workspace_id) */
+async function updateClient(clientId, { notifyEmail, sourceKey, status, fireblocksWorkspaceId } = {}) {
   const fields = [];
   const params = [clientId];
   const push = (col, val) => { params.push(val); fields.push(`${col} = $${params.length}`); };
 
   if (notifyEmail !== undefined)             push('notify_email', notifyEmail);
+  if (sourceKey !== undefined)               push('source_key', sourceKey || null);
   if (status !== undefined)                  push('status', status);
   if (fireblocksWorkspaceId !== undefined)   push('fireblocks_workspace_id', fireblocksWorkspaceId);
   if (!fields.length) return getClient(clientId);
@@ -258,6 +259,32 @@ async function findClientByExternalUserId(externalUserId) {
     return result.rows[0] || null;
   } catch (e) {
     console.warn(`[Company Client Persist] findClientByExternalUserId 查询失败 (externalUserId=${externalUserId}):`, e.message);
+    return null;
+  }
+}
+
+/**
+ * 按 externalUserId 查本公司客户的 sourceKey，供提交 Travel Rule 交易时填入请求体顶层 sourceKey。
+ * 未关联到本公司客户、或该客户没配置 sourceKey，都返回 null（调用方据此不提交该参数）。
+ * 数据库不可用 / 查询失败时同样返回 null 并只打警告——绝不能因为查不到 sourceKey 而阻断提交本身。
+ *
+ * Looks up a company client's sourceKey by externalUserId, to fill the top-level sourceKey in the
+ * request body when submitting a Travel Rule transaction. Returns null when no company client is
+ * associated or that client has no sourceKey configured (the caller omits the parameter on null).
+ * Also returns null with only a warning on database unavailability / query failure — failing to find
+ * a sourceKey must never block the submission itself.
+ */
+async function findSourceKeyByExternalUserId(externalUserId) {
+  if (!dbClient.isConfigured() || !externalUserId) return null;
+  try {
+    const result = await dbClient.query(
+      `SELECT source_key FROM travel_rule_company_clients WHERE external_user_id = $1`,
+      [externalUserId]
+    );
+    const key = result.rows[0]?.source_key;
+    return key && String(key).trim() ? String(key).trim() : null;
+  } catch (e) {
+    console.warn(`[Company Client Persist] findSourceKeyByExternalUserId 查询失败 (externalUserId=${externalUserId}):`, e.message);
     return null;
   }
 }
@@ -497,6 +524,7 @@ module.exports = {
   listClientsByWorkspace,
   findClientByApplicantId,
   findClientByExternalUserId,
+  findSourceKeyByExternalUserId,
   addVaultBinding,
   listVaultBindings,
   deleteVaultBinding,

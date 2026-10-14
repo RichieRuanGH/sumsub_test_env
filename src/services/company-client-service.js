@@ -153,6 +153,21 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * modules/src/notification/notification.service.js — the two parse independently and share no code
  * (modules/ is designed to never depend back on src/services' project-specific code).
  */
+/**
+ * sourceKey 规范化：Sumsub Transaction Monitoring 的 Source Key 名称，选填。空白 / 未提供一律存成
+ * null（提交时不带该参数）；非空则去首尾空格，长度上限 255（与库字段一致）。
+ * Normalizes sourceKey: the Sumsub Transaction Monitoring Source Key name, optional. Blank / omitted
+ * is stored as null (the parameter is then not submitted); non-empty is trimmed, capped at 255
+ * characters (matching the column).
+ */
+function normalizeSourceKey(sourceKey) {
+  if (sourceKey === undefined) return undefined;
+  const key = sourceKey === null ? '' : String(sourceKey).trim();
+  if (!key) return null;
+  if (key.length > 255) throw new Error('sourceKey must be 255 characters or fewer');
+  return key;
+}
+
 function validateNotifyEmail(notifyEmail) {
   if (!notifyEmail) return notifyEmail;
   const emails = notifyEmail.split(';').map(e => e.trim()).filter(Boolean);
@@ -192,13 +207,14 @@ async function createClient(input) {
 
   const companyInfo = buildCompanyInfo(input);
   const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+  const normalizedSourceKey = normalizeSourceKey(input.sourceKey);
 
   const { applicant } = await applicantService.getOrCreateApplicant(externalUserId, {
     type: 'company', fixedInfo: { companyInfo }, levelName, env,
   });
 
   const clientRow = await companyClientPersist.createClient({
-    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, env,
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, sourceKey: normalizedSourceKey, env,
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   return updated || clientRow;
@@ -256,13 +272,14 @@ async function ingestCompanyClient(input) {
 
   const companyInfo = buildCompanyInfo(input);
   const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+  const normalizedSourceKey = normalizeSourceKey(input.sourceKey);
 
   const applicant = await applicantService.ingestCompletedApplicant(externalUserId, {
     fixedInfo: { companyInfo }, levelName, env,
   });
 
   const clientRow = await companyClientPersist.createClient({
-    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, env,
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, sourceKey: normalizedSourceKey, env,
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   const finalClient = updated || clientRow;
@@ -380,9 +397,10 @@ async function importClient(input) {
   if (!externalUserId) throw new Error('该 Sumsub applicant 没有 externalUserId，无法导入');
 
   const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+  const normalizedSourceKey = normalizeSourceKey(input.sourceKey);
 
   const clientRow = await companyClientPersist.createClient({
-    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, env,
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, sourceKey: normalizedSourceKey, env,
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   const finalClient = updated || clientRow;
@@ -404,9 +422,9 @@ async function getClient(clientId) {
 }
 
 async function updateClient(clientId, patch) {
-  const validatedPatch = patch?.notifyEmail !== undefined
-    ? { ...patch, notifyEmail: validateNotifyEmail(patch.notifyEmail) }
-    : patch;
+  const validatedPatch = { ...patch };
+  if (patch?.notifyEmail !== undefined) validatedPatch.notifyEmail = validateNotifyEmail(patch.notifyEmail);
+  if (patch?.sourceKey !== undefined)   validatedPatch.sourceKey   = normalizeSourceKey(patch.sourceKey);
   return companyClientPersist.updateClient(clientId, validatedPatch);
 }
 

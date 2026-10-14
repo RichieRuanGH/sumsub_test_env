@@ -154,7 +154,7 @@ async function tryHandle(txnInfo, envName) {
   if (counterpartyProfile) {
     const matchStatus = matchedViaDirectory ? 'matched_directory_fallback' : 'matched_auto_submitted';
     try {
-      const result = await trService.submitTravelRuleAutomated(applicant, txnInfo, counterpartyProfile, envName);
+      const result = await trService.submitTravelRuleAutomated(applicant, client.source_key ? { ...txnInfo, sourceKey: client.source_key } : txnInfo, counterpartyProfile, envName);
       const trTxnId = result?.id || result?.txnId || null;
       console.log(`[Company Outbound] 全自动提交成功 (clientId=${client.id}, trTxnId=${trTxnId}, matchStatus=${matchStatus})`);
 

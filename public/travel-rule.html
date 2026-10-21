@@ -116,6 +116,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     <a href="/test-cases.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🧪 测试用例</a>
     <a href="/api-tester.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🔧 API Tester</a>
     <a href="/travel-rule-console.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🖥️ 新后台控制台</a>
+    <a href="/counterparties.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">📇 对手方管理页</a>
     <button type="button" onclick="openCredentialSettings()" style="background:none;border:1px solid rgba(255,255,255,.3);color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;margin-right:8px">⚙️ 凭证设置</button>
     <span class="hdot" id="hdot"></span>
     <span id="htext">检测中...</span>
@@ -1264,6 +1265,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     下方列表按「来源」区分三种：<strong>人工录入</strong>为这里手动录入的条目；<strong>Sumsub 验证</strong>是出金 WebSDK
     分支被 Sumsub 审核通过后系统自动捕获写入的受益人身份；<strong>白名单</strong>是"📇 白名单地址缓存"卡片同步 Fireblocks
     白名单地址时自动写入的条目——后两种都不可在此手动新增，关联的本公司客户需要运营手动编辑选择，仅供查看/按需订正。
+    自动入金发现的<strong>待确认</strong>对手方不在此列表显示，请到 <a href="/counterparties.html">📇 对手方管理页</a> 查看和确认。
   </div>
 
   <div class="card">
@@ -1306,6 +1308,9 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>关联本公司客户（选填）</label><select id="cpd-client"><option value="">— 不关联 —</option></select></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>对方通知邮箱 clientNotifyEmail（选填，钱包归属确认链接发给这个邮箱，由对方确认该钱包归其所有）</label><input id="cpd-client-notify-email" type="email" placeholder="client@example.com"/></div>
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>备注 notes（选填）</label><input id="cpd-notes" placeholder=""/></div>

@@ -1,0 +1,548 @@
+'use strict';
+/**
+ * 对手方确认请求：新条目缺 client_notify_email 时，给关联的本公司客户发确认提醒邮件，邮件里带一个
+ * 仅限该条记录的 token 链接；客户在免登录页面补全身份信息 + 对方通知邮箱，提交后条目自动变为
+ * 「已确认」（status='active'）。设计见 docs/superpowers/specs/2026-10-16-counterparty-confirm-link-design.md。
+ *
+ * Counterparty confirm requests: when a new entry lacks client_notify_email, a confirmation reminder
+ * email goes to the linked company client, carrying a token link scoped to that single record; the
+ * client completes the identity + counterparty notification email on a login-free page, and on
+ * submission the entry automatically becomes "confirmed" (status='active'). See
+ * docs/superpowers/specs/2026-10-16-counterparty-confirm-link-design.md for the design.
+ *
+ * 安全要点 / Security notes:
+ *   - token 32 字节随机数，库里只存 SHA-256（泄露数据库也还原不出链接）
+ *   - 公开接口只能经 token 读写那一条记录，返回视图只含白名单字段（见 buildPublicView）
+ *   - 提交用「原子占位」：UPDATE ... WHERE submitted_at IS NULL AND expires_at > NOW()，
+ *     并发重复提交只有一个能成功
+ *   - token 无效 / 过期 / 已提交对外统一给出区分度尽量低的结果（由路由层映射成通用响应）
+ */
+const crypto = require('crypto');
+const config = require('../config');
+const dbClient = require('./db-client');
+const notify = require('./notification-service');
+const levelSettings = require('./level-settings-service');
+const companyClientPersist = require('./company-client-persistence-service');
+const directoryService = require('./counterparty-directory-service');
+
+const DEFAULT_TTL_DAYS = 7;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** 校验失败：消息可以直接展示给填表的客户 / A validation failure whose message can be shown to the person filling the form */
+class ConfirmValidationError extends Error {}
+
+function ttlDays() {
+  const n = parseInt(process.env.CONFIRM_LINK_TTL_DAYS, 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_TTL_DAYS;
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+/** @returns {{token:string, tokenHash:string}} token 明文只用于拼进邮件链接，不落库 / the plaintext token only goes into the email link, never stored */
+function generateToken() {
+  const token = crypto.randomBytes(32).toString('base64url');
+  return { token, tokenHash: hashToken(token) };
+}
+
+function buildLink(token) {
+  const base = String(config.app.baseUrl || '').replace(/\/+$/, '');
+  return `${base}/counterparty-confirm.html?token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * 校验并规整客户提交的内容（纯函数）。只接受白名单字段：类型、身份（个人名/姓、公司全称，均可带英文名）、
+ * 公司 CEO（选填，名/姓需成对）、VASP ID（选填）、externalUserId（选填）、对方通知邮箱。
+ * 确认的必填项：邮箱 + 身份信息（个人：名/姓；公司：公司全称）。Workspace / 关联客户 / 备注 / 状态等
+ * 内部字段不在白名单里，即使被夹带在请求里也会被忽略。
+ * Validates and normalizes the client's submission (a pure function). Only whitelisted fields are accepted:
+ * type, identity (individual first/last name, company full name, each with an optional English name), the
+ * company CEO (optional, first/last must come as a pair), VASP ID (optional), externalUserId (optional) and
+ * the counterparty notification email. Confirming requires the email + identity (individual: first/last
+ * name; company: full name). Internal fields — Workspace / linked client / notes / status — are not on the
+ * whitelist and are ignored even if smuggled into the request.
+ */
+function validateSubmission(body = {}) {
+  const trim = v => (typeof v === 'string' ? v.trim() : '');
+  const type = body.counterpartyType === 'company' ? 'company' : 'individual';
+  const email = trim(body.clientNotifyEmail);
+  if (!email) throw new ConfirmValidationError('Please enter the notification email.');
+  if (!EMAIL_RE.test(email) || email.length > 255) throw new ConfirmValidationError('The notification email is not a valid email address.');
+
+  let info;
+  let ceoInfo = null;
+  if (type === 'company') {
+    const fullName = trim(body.fullName);
+    if (!fullName) throw new ConfirmValidationError('Please enter the company full name.');
+    info = { fullName };
+    const fullNameEn = trim(body.fullNameEn);
+    if (fullNameEn) info.fullNameEn = fullNameEn;
+
+    // CEO 选填；填了任意一个就要求名/姓都填。形态与地址簿一致（nameType 固定 birthName，英文名缺省用原名）
+    // CEO is optional; filling either name requires both. Same shape as the directory's (nameType fixed to
+    // birthName, English names default to the original names)
+    const ceoFirst = trim(body.ceoFirstName);
+    const ceoLast = trim(body.ceoLastName);
+    if (ceoFirst || ceoLast) {
+      if (!ceoFirst || !ceoLast) throw new ConfirmValidationError('Please enter both the CEO first name and last name, or leave both empty.');
+      ceoInfo = {
+        firstName: ceoFirst, firstNameEn: trim(body.ceoFirstNameEn) || ceoFirst,
+        lastName: ceoLast, lastNameEn: trim(body.ceoLastNameEn) || ceoLast,
+        nameType: 'birthName',
+      };
+    }
+  } else {
+    const firstName = trim(body.firstName);
+    const lastName = trim(body.lastName);
+    if (!firstName || !lastName) throw new ConfirmValidationError('Please enter both first name and last name.');
+    info = { firstName, lastName };
+    const firstNameEn = trim(body.firstNameEn);
+    const lastNameEn = trim(body.lastNameEn);
+    if (firstNameEn) info.firstNameEn = firstNameEn;
+    if (lastNameEn) info.lastNameEn = lastNameEn;
+  }
+  // 关联本公司客户：未提供（undefined）= 保持原样；空 = 取消关联；否则必须是正整数 id。
+  // 是否真的在可选范围内由 submit() 查库后校验（这里是纯函数，不碰数据库）。
+  // Linked company client: omitted (undefined) = leave as is; empty = unlink; otherwise a positive integer id.
+  // Whether it's actually among the selectable clients is checked by submit() against the DB (this is pure, no DB).
+  let companyClientId;
+  if (body.companyClientId !== undefined) {
+    // 只接受字符串 / 数字 / null：数组、对象等经 String() 会变成空串或 "[object Object]"，必须先挡掉
+    // Only string / number / null: arrays, objects etc. would stringify to '' or "[object Object]" — block them first
+    const t = typeof body.companyClientId;
+    if (body.companyClientId !== null && t !== 'string' && t !== 'number') throw new ConfirmValidationError('Please choose a valid company client.');
+    const raw = body.companyClientId === null ? '' : String(body.companyClientId).trim();
+    if (raw === '') companyClientId = null;
+    else if (/^[1-9][0-9]{0,9}$/.test(raw)) companyClientId = parseInt(raw, 10);
+    else throw new ConfirmValidationError('Please choose a valid company client.');
+  }
+  const vaspInternalId = trim(body.vaspInternalId) || null;
+  const externalUserId = trim(body.externalUserId) || null;
+  if (vaspInternalId && vaspInternalId.length > 64) throw new ConfirmValidationError('The VASP ID is too long.');
+  if (externalUserId && externalUserId.length > 255) throw new ConfirmValidationError('The external user ID is too long.');
+  const longest = [...Object.values(info), ...(ceoInfo ? Object.values(ceoInfo) : [])].some(val => String(val).length > 255);
+  if (longest) throw new ConfirmValidationError('One of the values is too long.');
+
+  return { counterpartyType: type, counterpartyInfo: info, ceoInfo, vaspInternalId, externalUserId, clientNotifyEmail: email, companyClientId };
+}
+
+/**
+ * 决定确认邮件发给谁、每封带什么顶部提示（纯函数，不碰数据库/网络）。
+ *   - 客户有 notify_email：发给客户；opsEmail 另发一份抄送，提示已发给谁
+ *   - 没有客户 / 客户没配 notify_email：只发 opsEmail，ACTION NEEDED 提示（需人工转发链接）
+ *   - 都没有：空数组
+ * Decides who gets the confirmation email and what banner each carries (a pure function — no DB/network).
+ *   - Client has a notify_email: sent to the client; opsEmail gets a separate copy noting who it went to
+ *   - No client / client has no notify_email: opsEmail only, with an ACTION NEEDED banner (link must be forwarded manually)
+ *   - Neither: empty array
+ */
+function decideConfirmDeliveries({ client, opsEmail, walletAddress, kind = 'link' }) {
+  // kind：'link' = 带确认链接的邮件；'notice' = 入金陌生发送方的「请先建白名单」通知（没有链接），只影响提示条措辞
+  // kind: 'link' = the email carrying a confirmation link; 'notice' = the inbound unknown-sender "create a
+  // whitelist first" notice (no link) — only changes the banner wording
+  const what = kind === 'notice' ? 'notice' : 'confirmation link';
+  const clientEmail = (client?.notify_email || '').trim() || null;
+  const clientName = client?.company_info?.companyName || undefined;
+  const ops = (opsEmail || '').trim() || null;
+  const deliveries = [];
+  if (clientEmail) {
+    deliveries.push({ toEmail: clientEmail, toName: clientName, role: 'client' });
+    if (ops && ops.toLowerCase() !== clientEmail.toLowerCase()) {
+      deliveries.push({
+        toEmail: ops, toName: clientName, role: 'internal-copy',
+        noticeText: `Internal copy — this ${what} was also sent to the client at ${clientEmail}.`,
+      });
+    }
+  } else if (ops) {
+    const why = client
+      ? `The linked company client (${clientName || `#${client.id}`}) has no notify email configured.`
+      : `This entry is not linked to any company client.`;
+    deliveries.push({
+      toEmail: ops, toName: clientName, role: 'internal-copy',
+      noticeText: `ACTION NEEDED: ${why} The ${what} for wallet ${walletAddress} was NOT sent to any client — please forward it to the right person manually.`,
+    });
+  }
+  return deliveries;
+}
+
+const REASON_TEXT = {
+  whitelist_added: 'A new whitelisted wallet address was added to your Fireblocks workspace.',
+  inbound_discovered: 'A deposit arrived from a sender address that is not yet registered in our counterparty directory.',
+  whitelist_conflict: 'A new whitelisted wallet was added for an address and asset that is already registered in your workspace. Only one set of details can be kept for the same address.',
+};
+
+/**
+ * 为一个新条目创建确认请求并发送邮件。幂等：同一条目只会创建 / 发送一次（entry_id UNIQUE）。
+ * 绝不抛出——这是挂在 webhook 主流程上的附加通知，任何失败都不能影响主流程。
+ * Creates a confirm request for a new entry and sends the emails. Idempotent: one request / send
+ * per entry (entry_id is UNIQUE). Never throws — it's an add-on notification hanging off a webhook's
+ * main flow, and no failure here may affect that flow.
+ *
+ * @param {object} entry  directory 行（需含 id / wallet_address / client_notify_email / company_client_id）
+ * @param {'whitelist_added'|'inbound_discovered'} reason
+ */
+async function requestConfirmation(entry, reason) {
+  try {
+    if (!dbClient.isConfigured() || !entry?.id) return { action: 'skipped', reason: 'no_db_or_entry' };
+    if (entry.status === 'superseded') return { action: 'skipped', reason: 'superseded' };
+    // 冲突确认要把新旧信息摆给客户选，即使条目已有邮箱也要发；普通确认只在缺邮箱时才发
+    // A conflict confirmation puts old and new details in front of the client, so it goes out even if the
+    // entry already has an email; a normal confirmation is only sent when the email is missing
+    if (entry.client_notify_email && reason !== 'whitelist_conflict') return { action: 'skipped', reason: 'already_has_email' };
+
+    const client = entry.company_client_id ? await companyClientPersist.getClient(entry.company_client_id) : null;
+    const opsEmail = await levelSettings.getCompletionNotifyEmail();
+    const deliveries = decideConfirmDeliveries({ client, opsEmail, walletAddress: entry.wallet_address });
+    if (!deliveries.length) {
+      console.warn(`[Counterparty Confirm] 无任何可用收件人（无客户邮箱、也未配置完成通知邮箱），未发送确认邮件 (entryId=${entry.id})`);
+      return { action: 'skipped', reason: 'no_recipient' };
+    }
+
+    const { token, tokenHash } = generateToken();
+    const inserted = await dbClient.query(
+      `INSERT INTO counterparty_confirm_requests (entry_id, token_hash, expires_at)
+       VALUES ($1, $2, NOW() + ($3 || ' days')::interval)
+       ON CONFLICT (entry_id) DO NOTHING
+       RETURNING id`,
+      [entry.id, tokenHash, String(ttlDays())]
+    );
+    if (!inserted.rows[0]) return { action: 'skipped', reason: 'already_requested' };
+    const requestId = inserted.rows[0].id;
+
+    const link = buildLink(token);
+    const info = entry.counterparty_info || {};
+    const identity = entry.counterparty_type === 'company'
+      ? info.fullName
+      : [info.firstName, info.lastName].filter(Boolean).join(' ');
+    const entryInfo = {
+      walletAddress: entry.wallet_address, walletName: entry.label || null,
+      currencyCode: entry.currency_code || null, cryptoChain: entry.crypto_chain || null,
+      identity: identity || null, reasonText: REASON_TEXT[reason] || REASON_TEXT.whitelist_added,
+    };
+    if (reason === 'whitelist_conflict') {
+      const old = await loadConflictOld(entry);
+      if (old) entryInfo.conflict = { existingIdentity: displayIdentity(old), latestIdentity: identity || null, existingEmail: old.client_notify_email || null };
+    }
+
+    const errors = [];
+    const sentTo = [];
+    for (const d of deliveries) {
+      try {
+        await notify.sendCounterpartyConfirmEmail({ toEmail: d.toEmail, toName: d.toName, link, entryInfo, noticeText: d.noticeText });
+        sentTo.push(d.toEmail);
+      } catch (e) {
+        const msg = e?.response?.data || e.message;
+        errors.push(`${d.toEmail}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+        console.error(`[Counterparty Confirm] 确认邮件发送失败 (entryId=${entry.id}, to=${d.toEmail}):`, msg);
+      }
+    }
+    await dbClient.query(
+      `UPDATE counterparty_confirm_requests SET sent_to = $2, email_error = $3 WHERE id = $1`,
+      [requestId, sentTo.join(', ') || null, errors.join('; ') || null]
+    ).catch(e => console.warn('[Counterparty Confirm] 记录发送结果失败:', e.message));
+
+    console.log(`[Counterparty Confirm] 确认请求已创建 (entryId=${entry.id}, reason=${reason}, sentTo=${sentTo.join(', ') || '-'}, errors=${errors.length})`);
+    return { action: 'requested', requestId, sentTo, errors };
+  } catch (e) {
+    console.warn(`[Counterparty Confirm] requestConfirmation 失败 (entryId=${entry?.id}):`, e.message);
+    return { action: 'error', error: e.message };
+  }
+}
+
+/** 人读的身份名称（公司全称 / 个人「名 姓」），没有则 null / A human-readable identity (company full name / individual "first last"), or null */
+function displayIdentity(row) {
+  const info = row?.counterparty_info || {};
+  const name = row?.counterparty_type === 'company' ? info.fullName : [info.firstName, info.lastName].filter(Boolean).join(' ');
+  return (name || '').trim() || null;
+}
+
+/**
+ * 冲突时确认页左侧「现有信息」的对外视图（纯函数）：只含身份和联系信息，不含钱包、客户、备注等内部字段。
+ * The public view of the "existing information" side of a conflict (pure): identity and contact details
+ * only — no wallet, client, notes or other internal fields.
+ */
+function buildConflictView(oldRow) {
+  const v = buildPublicView(oldRow);
+  return {
+    counterpartyType: v.counterpartyType, identity: displayIdentity(oldRow),
+    firstName: v.firstName, lastName: v.lastName, firstNameEn: v.firstNameEn, lastNameEn: v.lastNameEn,
+    fullName: v.fullName, fullNameEn: v.fullNameEn,
+    ceoFirstName: v.ceoFirstName, ceoLastName: v.ceoLastName,
+    vaspInternalId: v.vaspInternalId, externalUserId: v.externalUserId, clientNotifyEmail: v.clientNotifyEmail,
+  };
+}
+
+/**
+ * 该条目当前处于冲突待决吗：新条目指向一个仍然存在、已确认的旧条目。旧条目已被删除或不再有效时按普通确认处理。
+ * Is this entry awaiting a conflict decision: the new entry points at an old entry that still exists and is
+ * confirmed. If the old entry was deleted or is no longer valid, it falls back to a normal confirmation.
+ */
+async function loadConflictOld(row) {
+  if (!row?.conflict_entry_id) return null;
+  const old = await directoryService.getEntry(row.conflict_entry_id);
+  return old && old.status === 'active' ? old : null;
+}
+
+/**
+ * 新白名单条目的通知邮箱已自动沿用同白名单名称下的记录之后，给本公司客户发一封**告知**邮件（没有确认链接，不需要操作），
+ * 并抄送完成通知邮箱；没有客户或客户没配邮箱时只发完成通知邮箱并带 ACTION NEEDED 提示。邮件里写明如有修改请登录
+ * Counterparty Management 页面（/counterparties.html）更改。绝不抛出——它挂在 webhook 主流程之后。
+ * After a new whitelist entry's notification email was reused automatically from the records under the same
+ * whitelist name, sends the company client an **informational** email (no confirmation link, no action needed),
+ * with a copy to the completion mailbox; with no client or no client email, the completion mailbox alone with an
+ * ACTION NEEDED banner. The email says to sign in to the Counterparty Management page (/counterparties.html) for
+ * changes. Never throws — it hangs off the webhook's main flow.
+ * @param {object} entry   已填入邮箱的地址簿行 / the directory row with the email already filled in
+ * @param {number|null} clientId  收件的本公司客户 id（按事件所属 workspace 解析）/ the recipient company client id (resolved from the event's workspace)
+ */
+async function notifyAutoFilled(entry, clientId) {
+  try {
+    if (!dbClient.isConfigured() || !entry?.id) return { action: 'skipped', reason: 'no_db_or_entry' };
+    const client = clientId ? await companyClientPersist.getClient(clientId) : null;
+    const opsEmail = await levelSettings.getCompletionNotifyEmail();
+    const deliveries = decideConfirmDeliveries({ client, opsEmail, walletAddress: entry.wallet_address, kind: 'notice' });
+    if (!deliveries.length) {
+      console.warn(`[Counterparty Confirm] 无任何可用收件人，未发送自动沿用邮箱的告知邮件 (entryId=${entry.id})`);
+      return { action: 'skipped', reason: 'no_recipient' };
+    }
+    const entryInfo = {
+      walletAddress: entry.wallet_address, walletName: entry.label || null,
+      currencyCode: entry.currency_code || null, cryptoChain: entry.crypto_chain || null,
+      identity: displayIdentity(entry), notifyEmail: entry.client_notify_email,
+    };
+    const pageUrl = `${String(config.app.baseUrl || '').replace(/\/+$/, '')}/counterparties.html`;
+    let sent = 0;
+    for (const d of deliveries) {
+      try {
+        await notify.sendWhitelistAutoFilledEmail({ toEmail: d.toEmail, toName: d.toName, entryInfo, pageUrl, noticeText: d.noticeText });
+        sent++;
+      } catch (e) {
+        console.error(`[Counterparty Confirm] 自动沿用邮箱告知邮件发送失败 (entryId=${entry.id}, to=${d.toEmail}):`, e?.response?.data || e.message);
+      }
+    }
+    console.log(`[Counterparty Confirm] 自动沿用邮箱告知邮件已发送 (entryId=${entry.id}, sent=${sent}/${deliveries.length})`);
+    return { action: 'notified', sent };
+  } catch (e) {
+    console.warn(`[Counterparty Confirm] notifyAutoFilled 失败 (entryId=${entry?.id}):`, e.message);
+    return { action: 'error', error: e.message };
+  }
+}
+
+/** 对外视图：只含白名单字段，绝不带 applicant_id / client_id / wallet_id / company_client_id 等内部字段 */
+/** The public view: whitelisted fields only — never applicant_id / client_id / wallet_id / company_client_id or other internals */
+function buildPublicView(e) {
+  const info = e.counterparty_info || {};
+  return {
+    walletAddress: e.wallet_address,
+    walletName: e.label || null,
+    currencyCode: e.currency_code || null,
+    cryptoChain: e.crypto_chain || null,
+    counterpartyType: e.counterparty_type === 'company' ? 'company' : 'individual',
+    firstName: info.firstName || '', lastName: info.lastName || '',
+    firstNameEn: info.firstNameEn || '', lastNameEn: info.lastNameEn || '',
+    fullName: info.fullName || '', fullNameEn: info.fullNameEn || '',
+    ceoFirstName: e.ceo_info?.firstName || '', ceoLastName: e.ceo_info?.lastName || '',
+    ceoFirstNameEn: e.ceo_info?.firstNameEn || '', ceoLastNameEn: e.ceo_info?.lastNameEn || '',
+    vaspInternalId: e.vasp_internal_id || '',
+    externalUserId: e.external_user_id || '',
+    clientNotifyEmail: e.client_notify_email || '',
+  };
+}
+
+/**
+ * 确认页「关联本公司客户」下拉的可选范围：该条目所属 Fireblocks workspace 绑定的未禁用本公司客户，加上
+ * 条目当前已关联的那个（若不在前者里）。只返回 id + 公司名——这是免登录链接，绝不能把全部客户列表
+ * 暴露给持有链接的人，也不返回邮箱、external_user_id 等内部字段。条目没有 workspace 时只可能有当前关联项。
+ * The selectable range for the confirm page's "linked company client" dropdown: the non-disabled company
+ * clients bound to the entry's Fireblocks workspace, plus the one the entry is currently linked to (if not
+ * already among them). Returns id + company name only — this is a login-free link and must never expose
+ * the full client list to whoever holds it, nor emails, external_user_id or other internals. An entry with
+ * no workspace can only offer its current link.
+ */
+async function selectableClients(row) {
+  const byId = new Map();
+  const add = c => { if (c) byId.set(c.id, { id: c.id, name: c.company_info?.companyName || `Client #${c.id}` }); };
+  if (row.fireblocks_workspace_id) {
+    for (const c of await companyClientPersist.listClientsByWorkspace(row.fireblocks_workspace_id)) add(c);
+  }
+  if (row.company_client_id && !byId.has(row.company_client_id)) add(await companyClientPersist.getClient(row.company_client_id));
+  return [...byId.values()];
+}
+
+/** 预选项（纯函数）：条目已有关联就用它；否则可选项恰好只有一个时预选它；其余留空让操作者自己选
+ *  Preselection (pure): the entry's existing link if any; otherwise the only option when there is exactly one;
+ *  otherwise empty, leaving the operator to choose */
+function pickDefaultClientId(row, options) {
+  if (row.company_client_id && options.some(o => o.id === row.company_client_id)) return row.company_client_id;
+  return options.length === 1 ? options[0].id : '';
+}
+
+async function loadRowByToken(token) {
+  const r = await dbClient.query(
+    `SELECT r.id AS request_id, r.expires_at, r.submitted_at, d.*
+       FROM counterparty_confirm_requests r
+       JOIN travel_rule_counterparty_directory d ON d.id = r.entry_id
+      WHERE r.token_hash = $1`,
+    [hashToken(token)]
+  );
+  return r.rows[0] || null;
+}
+
+/**
+ * 按 token 取确认页数据。
+ * @returns {Promise<{state:'invalid'|'expired'|'submitted'|'ok', view?:object}>}
+ */
+async function getByToken(token) {
+  if (!dbClient.isConfigured() || typeof token !== 'string' || token.length < 20 || token.length > 128) return { state: 'invalid' };
+  const row = await loadRowByToken(token);
+  if (!row) return { state: 'invalid' };
+  if (row.submitted_at) return { state: 'submitted' };
+  if (new Date(row.expires_at) <= new Date()) return { state: 'expired' };
+  const old = await loadConflictOld(row);
+  // 冲突时：下拉的可选范围和默认值也参考旧条目已关联的客户；表单预填「最新信息」，缺的邮箱 / VASP / externalUserId /
+  // CEO 用旧条目的补上，客户确认时就不用重填
+  // On a conflict: the dropdown's range and default also consider the client the old entry is linked to; the
+  // form is pre-filled with the "latest" details, with a missing email / VASP / externalUserId / CEO filled
+  // from the old entry so the client need not retype them
+  const scope = old ? { ...row, company_client_id: row.company_client_id || old.company_client_id } : row;
+  const options = await selectableClients(scope);
+  const view = { ...buildPublicView(row), companyClients: options, companyClientId: pickDefaultClientId(scope, options) };
+  if (old) {
+    const ov = buildPublicView(old);
+    for (const k of ['clientNotifyEmail', 'vaspInternalId', 'externalUserId', 'ceoFirstName', 'ceoLastName', 'ceoFirstNameEn', 'ceoLastNameEn']) view[k] = view[k] || ov[k];
+    view.conflict = buildConflictView(old);
+  }
+  return { state: 'ok', view };
+}
+
+/**
+ * 冲突待决时客户必须明确选择：'overwrite'（用最新信息覆盖现有记录）或 'keep'（保留现有信息、舍弃最新）。
+ * 不在冲突中则没有决定（返回 null）。纯函数。
+ * When a conflict is pending the client must choose explicitly: 'overwrite' (use the latest information to
+ * overwrite the existing record) or 'keep' (keep the existing information, discard the latest). Outside a
+ * conflict there is no decision (returns null). Pure.
+ */
+function resolveDecision(body, inConflict) {
+  if (!inConflict) return null;
+  const d = body?.decision;
+  if (d === 'overwrite' || d === 'keep') return d;
+  throw new ConfirmValidationError('Please choose whether to use the latest information or keep the existing information.');
+}
+
+/**
+ * 提交确认：校验 → 原子占位（并发重复提交只有一个成功）→ 写条目（事务内，失败整体回滚、占位一并撤销）。
+ * 普通确认：写入这条条目并置为已确认。
+ * 冲突确认（同一 workspace 里该地址 + 资产已被绑定过，见 findDuplicateEntry）：客户二选一——
+ *   overwrite：把提交的新信息写进旧条目（旧条目保留它的关联客户和历史），新条目转为 superseded；
+ *   keep：旧条目不动，新条目转为 superseded（舍弃最新信息，不需要填写任何资料）。
+ * 新条目留作 superseded 墓碑而不是物理删除：否则 Fireblocks 重复投递同一事件时会把它重新建出来。
+ *
+ * Submits the confirmation: validate -> atomic claim (only one of concurrent duplicate submits wins) ->
+ * write the entry (inside a transaction; on failure everything rolls back, claim included).
+ * Normal confirmation: writes this entry and makes it confirmed.
+ * Conflict confirmation (the same workspace has already bound this address + asset, see findDuplicateEntry): the client picks one of two —
+ *   overwrite: writes the submitted new details into the old entry (which keeps its linked client and
+ *     history) and turns the new entry superseded;
+ *   keep: leaves the old entry alone and turns the new entry superseded (the latest details are discarded,
+ *     nothing needs to be filled in).
+ * The new entry stays as a superseded tombstone instead of being physically deleted: otherwise a redelivered
+ * Fireblocks event would just recreate it.
+ * @returns {Promise<{state:'invalid'|'expired'|'submitted'|'done', outcome?:'confirmed'|'overwritten'|'kept'}>}
+ */
+async function submit(token, body, ip) {
+  if (!dbClient.isConfigured() || typeof token !== 'string' || token.length < 20 || token.length > 128) return { state: 'invalid' };
+  const row = await loadRowByToken(token);
+  if (!row) return { state: 'invalid' };
+  if (row.submitted_at) return { state: 'submitted' };
+  if (new Date(row.expires_at) <= new Date()) return { state: 'expired' };
+
+  const old = await loadConflictOld(row);
+  const decision = resolveDecision(body, !!old); // 先校验：校验失败不消耗链接 / validate first: a validation failure doesn't burn the link
+  const data = decision === 'keep' ? null : validateSubmission(body);
+
+  // 选了具体客户时，必须在该条目可选范围内（防止持有链接的人把条目关联到任意别的客户）；先校验再占位，
+  // 校验失败不消耗链接
+  // A chosen client must be within this entry's selectable range (so whoever holds the link can't link the
+  // entry to an arbitrary other client); validated before claiming, so a failure doesn't burn the link
+  if (data?.companyClientId) {
+    const scope = old ? { ...row, company_client_id: row.company_client_id || old.company_client_id } : row;
+    const options = await selectableClients(scope);
+    if (!options.some(o => o.id === data.companyClientId)) throw new ConfirmValidationError('Please choose a valid company client.');
+  }
+
+  const pool = dbClient.getService().getPool();
+  const conn = await pool.connect();
+  try {
+    await conn.query('BEGIN');
+    const claim = await conn.query(
+      `UPDATE counterparty_confirm_requests
+          SET submitted_at = NOW(), submitted_ip = $2
+        WHERE token_hash = $1 AND submitted_at IS NULL AND expires_at > NOW()
+        RETURNING entry_id`,
+      [hashToken(token), ip ? String(ip).slice(0, 64) : null]
+    );
+    if (!claim.rows[0]) {
+      await conn.query('ROLLBACK');
+      // 没占位成功：区分过期 / 已提交 / 不存在，仅用于页面提示
+      // Claim failed: tell expired / already-submitted / unknown apart, purely for the page message
+      const probe = await getByToken(token);
+      return { state: probe.state === 'ok' ? 'invalid' : probe.state };
+    }
+    const entryId = claim.rows[0].entry_id;
+
+    const writeDetails = (id) => conn.query(
+      `UPDATE travel_rule_counterparty_directory
+          SET counterparty_type = $2, counterparty_info = $3, client_notify_email = $4,
+              ceo_info = $5, vasp_internal_id = $6, external_user_id = $7,
+              company_client_id = CASE WHEN $8::boolean THEN $9::integer ELSE company_client_id END,
+              status = 'active', manually_edited = TRUE, updated_at = NOW()
+        WHERE id = $1`,
+      [id, data.counterpartyType, JSON.stringify(data.counterpartyInfo), data.clientNotifyEmail,
+       data.ceoInfo ? JSON.stringify(data.ceoInfo) : null, data.vaspInternalId, data.externalUserId,
+       data.companyClientId !== undefined, data.companyClientId ?? null]
+    );
+    const supersede = (note) => conn.query(
+      `UPDATE travel_rule_counterparty_directory SET status = 'superseded', notes = $2, updated_at = NOW() WHERE id = $1`,
+      [entryId, note]
+    );
+
+    let outcome = 'confirmed';
+    if (decision === 'overwrite') {
+      await writeDetails(old.id);
+      await supersede(`已被条目 #${old.id} 替代：客户选择用最新信息覆盖 / Superseded by entry #${old.id}: the client chose to overwrite it with the latest information`);
+      outcome = 'overwritten';
+    } else if (decision === 'keep') {
+      await supersede(`已舍弃：客户选择保留条目 #${old.id} 的现有信息 / Discarded: the client chose to keep the existing information on entry #${old.id}`);
+      outcome = 'kept';
+    } else {
+      await writeDetails(entryId);
+    }
+    await conn.query('COMMIT');
+    // 确认生效后（普通确认 / 覆盖），检查有没有入金交易在等这个地址：有的话继续它们的 Travel Rule 下一步。
+    // 不等待结果（不拖慢响应）；懒加载避免和 inbound-whitelist-service 循环引用。keep（保留现有）没有新生效的条目。
+    // After the confirmation takes effect (normal confirm / overwrite), check for inbound transactions waiting on
+    // this address and continue their Travel Rule next step. Not awaited (no slowing the response); lazily
+    // required to avoid a cycle with inbound-whitelist-service. "keep" produces no newly effective entry.
+    if (decision !== 'keep') {
+      directoryService.getEntry(decision === 'overwrite' ? old.id : entryId)
+        .then(e => e && require('./inbound-whitelist-service').triggerAfterActivated(e, 'confirm_page'))
+        .catch(err => console.warn('[Counterparty Confirm] 触发入金恢复失败:', err.message));
+    }
+    console.log(`[Counterparty Confirm] 客户已提交确认 (entryId=${entryId}, outcome=${outcome}${old ? `, oldEntryId=${old.id}` : ''}, ip=${ip || '-'})`);
+    return { state: 'done', outcome };
+  } catch (e) {
+    await conn.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+module.exports = {
+  requestConfirmation, notifyAutoFilled, getByToken, submit,
+  // 纯函数，导出供单测 / pure helpers, exported for unit tests
+  generateToken, hashToken, validateSubmission, decideConfirmDeliveries, buildPublicView, pickDefaultClientId,
+  resolveDecision, buildConflictView, displayIdentity,
+  ConfirmValidationError,
+};

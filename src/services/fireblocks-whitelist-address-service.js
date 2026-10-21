@@ -33,6 +33,8 @@ const dbClient = require('./db-client');
 const fbClient = require('./fireblocks-client');
 const config = require('../config');
 const counterpartyDirectoryService = require('./counterparty-directory-service');
+const counterpartyConfirm = require('./counterparty-confirm-service');
+const inboundWhitelist = require('./inbound-whitelist-service');
 const sumsubCredentialService = require('./sumsub-credential-service');
 const companyClientPersist = require('./company-client-persistence-service');
 const requestContext = require('./sumsub-request-context');
@@ -82,6 +84,7 @@ async function buildAssetNetworkMap(workspaceId) {
 async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env) {
   const wallets = await listFn(workspaceId);
   let synced = 0;
+  let flagged = 0; // 这次同步新出现、已在管理页标记的重复条目数 / duplicate entries newly flagged by this run
   const errors = [];
   // Fireblocks 本次报告的完整 (walletId, assetId) 集合——全量同步天然知道"当前真实存在哪些"，
   // 同步完成后据此清理缓存/地址簿里不再存在的旧记录，见下面 pruneStaleEntries() 的头部注释。
@@ -115,15 +118,51 @@ async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env
       }
 
       try {
-        await counterpartyDirectoryService.upsertFromWhitelist({
+        const directoryWalletId = `${walletType}:${wallet.id}`;
+        // 1) 同一个白名单钱包（wallet_id）+ 同一资产在 Fireblocks 里换了地址：原地把已有行改成新地址，保留运营
+        //    已经做过的修改和关联；不这样做的话地址在去重键里，会另建一行、旧行（带着修改）变成孤儿。
+        //    与 asset.added webhook 路径（upsertFromWalletAssetAddedEvent）同一个修正。
+        // 1) The same whitelist wallet (wallet_id) + asset changed its address in Fireblocks: rewrite the
+        //    existing row to the new address in place, keeping the edits and links staff already made;
+        //    otherwise, since the address is part of the dedup key, a new row would be created and the old
+        //    one (carrying the edits) orphaned. The same fix as the asset.added webhook path.
+        const fix = await counterpartyDirectoryService.replaceWhitelistAddress({
+          walletId: directoryWalletId, currencyCode: asset.id, newAddress: asset.address,
+        });
+        if (fix.replaced || fix.deleted) {
+          console.warn(`[FB Whitelist Addr] 全量同步: ${directoryWalletId} asset=${asset.id} 地址已变更 [${fix.oldAddresses.join(', ')}] → ${asset.address}，已原地更新地址簿（更新 ${fix.replaced} 行，删除 ${fix.deleted} 行）`);
+        }
+        const entry = await counterpartyDirectoryService.upsertFromWhitelist({
           walletAddress: asset.address,
           walletName: wallet.name || null,
           currencyCode: asset.id,
           cryptoChain: network,
           fireblocksWorkspaceId: workspaceId || null,
-          walletId: `${walletType}:${wallet.id}`,
+          walletId: directoryWalletId,
           env,
         });
+        // 2) 这次同步新建出来的条目，如果同 workspace、同地址、同资产已经有另一条已确认记录：转为「待确认」并
+        //    在管理页标出来，等管理员处理。全量同步不发邮件，也不替客户做决定。只看这次「新建」的行
+        //    （inserted）——已存在的重复行、人工改过而被跳过的行都不会被重复标记。
+        // 2) A row this run newly created, when the same workspace + address + asset already has another
+        //    confirmed record: turned Pending and flagged on the management page for an admin. A full sync sends
+        //    no email and decides nothing on the client's behalf. Only rows newly "inserted" by this run are
+        //    considered — pre-existing duplicate rows and rows skipped because they were manually edited are
+        //    never flagged again.
+        if (entry?.inserted && entry.status === 'active') {
+          const dup = await counterpartyDirectoryService.findDuplicateEntry(entry);
+          if (dup) {
+            await counterpartyDirectoryService.markConflict(entry.id, dup, 'sync');
+            flagged++;
+            console.warn(`[FB Whitelist Addr] 全量同步: 新条目 #${entry.id} 与 #${dup.id} 同 workspace 同地址同资产，已转待确认并在管理页标出，等待管理员处理`);
+          } else {
+            // 没有重复：同一个白名单名称下新建的钱包地址，自动沿用最早一条有通知邮箱的记录的邮箱（不发邮件）
+            // No duplicate: a wallet address newly created under the same whitelist name reuses the email of the earliest record that
+            // has one (no email is sent)
+            const filled = await counterpartyDirectoryService.fillGroupEmail(entry);
+            if (filled) inboundWhitelist.triggerAfterActivated(filled, 'group_email');
+          }
+        }
       } catch (e) {
         console.warn(`[FB Whitelist Addr] 写入地址簿失败 (${walletType}=${wallet.id} asset=${asset.id}):`, e.message);
       }
@@ -131,7 +170,7 @@ async function syncWallets(workspaceId, walletType, listFn, assetNetworkMap, env
   }
 
   const removed = await pruneStaleEntries(workspaceId, walletType, seenKeys);
-  return { synced, walletCount: (wallets || []).length, errors, removed };
+  return { synced, walletCount: (wallets || []).length, errors, removed, flagged };
 }
 
 /**
@@ -236,9 +275,10 @@ async function syncAddresses(workspaceId) {
   const synced = ext.synced + intl.synced;
   const errors = [...ext.errors, ...intl.errors];
   const removed = (ext.removed || 0) + (intl.removed || 0);
+  const flagged = (ext.flagged || 0) + (intl.flagged || 0);
 
-  console.log(`[FB Whitelist Addr] workspace=${workspaceId || 'default'} 同步完成: ${synced} 个地址${removed ? `，清理 ${removed} 条过期记录` : ''}${errors.length ? `，${errors.length} 个失败` : ''}`);
-  return { success: true, synced, walletCount: ext.walletCount + intl.walletCount, errors, removed };
+  console.log(`[FB Whitelist Addr] workspace=${workspaceId || 'default'} 同步完成: ${synced} 个地址${removed ? `，清理 ${removed} 条过期记录` : ''}${flagged ? `，${flagged} 条重复记录已在管理页标出` : ''}${errors.length ? `，${errors.length} 个失败` : ''}`);
+  return { success: true, synced, walletCount: ext.walletCount + intl.walletCount, errors, removed, flagged };
 }
 
 /**
@@ -372,6 +412,27 @@ async function upsertFromWalletAssetAddedEvent({ workspaceId, walletType, wallet
 }
 
 /**
+ * 确认邮件发给哪位本公司客户（纯函数）：只在「这个事件所属 workspace 绑定的客户」里选。
+ *   1. 处理结果里的客户（自动关联 / 已绑定）若属于该 workspace，用它；
+ *   2. 否则该 workspace 恰好只绑定一位客户，用那一位；
+ *   3. 否则用条目自己已关联的客户（运营手工选的）；
+ *   4. 都没有则 null（邮件只发给完成通知邮箱并提示人工转发）。
+ * 这样同一地址出现在另一个 workspace 时，不会把链接发给第一个 workspace 的客户。
+ * Which company client the confirmation email goes to (pure): chosen only among "the clients bound to the
+ * workspace this event belongs to". 1. The client in the handling result (auto-link / already bound) if it
+ * belongs to that workspace; 2. else the single client bound to that workspace; 3. else the client the entry
+ * itself is linked to (chosen by staff); 4. else null (the email goes to the completion mailbox only, asking
+ * for a manual forward). So when the same address shows up in another workspace, the link is never sent to
+ * the first workspace's client.
+ */
+function pickConfirmClientId({ candidates = [], resultClientId = null, entryClientId = null } = {}) {
+  const ids = candidates.map(c => c.id);
+  if (resultClientId && ids.includes(resultClientId)) return resultClientId;
+  if (ids.length === 1) return ids[0];
+  return entryClientId || null;
+}
+
+/**
  * 编排 `internal_wallet.asset.added` / `external_wallet.asset.added` webhook 的完整处理流程
  * （用户需求的四步）：
  *   1. upsertFromWalletAssetAddedEvent() 解析链信息 + 写入白名单缓存 + 联动写入交易对手地址簿
@@ -441,7 +502,7 @@ async function handleWalletAssetAddedWebhook(eventType, data, workspaceId) {
   // findEntryByWallet()) can both read the current tenant's clientId — write-time tagging and
   // read-time filtering both need to happen inside the same runWithClientId scope, otherwise the
   // write gets tagged but the read can't see the same clientId, defeating the tenant isolation.
-  const run = async () => {
+  const decide = async () => {
     const cached = await upsertFromWalletAssetAddedEvent({
       workspaceId, walletType, walletId, walletName, assetId, address, tag, activationTime, env,
     });
@@ -484,6 +545,74 @@ async function handleWalletAssetAddedWebhook(eventType, data, workspaceId) {
     const client  = candidates[0];
     const updated = await counterpartyDirectoryService.updateEntry(targetEntryId, { companyClientId: client.id });
     return { action: 'auto_bound', clientId: client.id, directoryEntryId: targetEntryId, updated, cached };
+  };
+
+  // asset.added 处理完（含自动关联）之后：
+  //  1. 冲突检测：同一 workspace 里已有「同地址 + 同资产」的已确认记录（不比较身份，一律算）→ 新记录转为「待确认」
+  //     （不参与匹配，旧记录继续生效），并给本公司客户发冲突确认邮件，由客户在确认页选择「用最新信息覆盖」
+  //     还是「保留现有信息」。不同 workspace、不同资产都不算冲突。
+  //  2. 无冲突：若这个地址还没有任何带 client notify email 的条目，就给本公司客户发普通确认提醒。
+  // 确认邮件的收件客户一律按「这个事件所属 workspace」解析（pickConfirmClientId），不沿用地址簿里别的
+  // workspace 的记录所关联的客户。requestConfirmation 幂等、绝不抛出。与 decide() 在同一个 runWithClientId
+  // 范围内，保证租户过滤一致。
+  // After asset.added (incl. auto-link) is handled:
+  //  1. Conflict detection: the same workspace already holds a confirmed record for "same address + same asset"
+  //     (identity is not compared — any such record counts) -> the new record becomes Pending (takes no part in matching, the
+  //     old record stays in force) and the company client gets a conflict confirmation email, choosing on the
+  //     confirm page between "use the latest information (overwrite)" and "keep the existing information".
+  //     A different workspace or a different asset is not a conflict.
+  //  2. No conflict: if this address has no entry with a client notify email yet, send the company client the
+  //     normal confirmation reminder.
+  // The recipient client of the confirmation email is always resolved from "the workspace this event belongs
+  // to" (pickConfirmClientId), never reusing the client linked on a record from another workspace.
+  // requestConfirmation is idempotent and never throws. Runs inside the same runWithClientId scope as
+  // decide(), so tenant filtering stays consistent.
+  const run = async () => {
+    const result = await decide();
+    try {
+      const entry = result?.cached?.directoryEntry;
+      // 只处理这次新建 / 仍是「已确认」的条目：已经是待确认（冲突待决）或 superseded（已决）的重复投递不再重做
+      // Only entries that are new / still Confirmed: a redelivery for one already Pending (conflict awaiting a
+      // decision) or superseded (decided) is not redone
+      if (entry && entry.status === 'active') {
+        const candidates = await companyClientPersist.listClientsByWorkspace(workspaceId);
+        const clientId = pickConfirmClientId({ candidates, resultClientId: result.clientId, entryClientId: entry.company_client_id });
+        // 入金陌生发送方：同槽位的待确认入金条目并入这条新白名单条目（它们不是「已确认」，不会被冲突检测看到）
+        // Unknown inbound sender: the pending inbound entry of the same slot is merged into this new whitelist entry
+        // (it isn't "confirmed", so conflict detection would not see it)
+        await inboundWhitelist.mergePendingIntoWhitelist(entry);
+        const conflict = await counterpartyDirectoryService.findDuplicateEntry(entry);
+        if (conflict) {
+          const marked = await counterpartyDirectoryService.markConflict(entry.id, conflict);
+          console.log(`[FB Whitelist Addr] 同 workspace 同地址同资产已被绑定过 (newEntryId=${entry.id}, oldEntryId=${conflict.id})，新条目转待确认并发送冲突确认邮件`);
+          await counterpartyConfirm.requestConfirmation({ ...(marked || entry), company_client_id: clientId || conflict.company_client_id || null }, 'whitelist_conflict');
+        } else if (!entry.client_notify_email) {
+          // 同一个白名单名称（同 workspace）下，新建的钱包地址自动沿用「最早一条填了通知邮箱的记录」的邮箱——一个 Fireblocks
+          // 白名单钱包下挂着多个资产地址，它们是同一个对手方，不必每个资产都让客户再确认一遍邮箱。填上了就不再发提醒；
+          // 同名下没有任何邮箱可沿用时，才给本公司客户发普通确认提醒。（取代了之前「同地址已有邮箱就不提醒」的规则）
+          // Under the same whitelist name (same workspace), a newly created wallet address reuses the email of "the earliest
+          // record with a notification email" — a Fireblocks whitelist wallet carries several asset addresses that belong to
+          // the same counterparty, so the client need not re-confirm the email for every asset. When it is filled in, no
+          // reminder goes out; only when nothing under the same name has an email does the company client get the normal
+          // confirmation reminder. (Replaces the earlier "an address that already has an email is not reminded" rule.)
+          // 填上了：不发确认提醒，改发一封告知邮件（没有确认链接）给本公司客户 + 抄送完成通知邮箱，告诉客户新增了这条白名单、
+          // 客户信息和通知邮箱是沿用的，有修改请登录 Counterparty Management 页面更改（用户 2026-10-22 要求）
+          // Filled in: no confirmation reminder; an informational email (no confirmation link) goes to the company client with a
+          // copy to the completion mailbox, saying the whitelist entry was added, that its customer details and notification email
+          // were carried over, and that changes go through the Counterparty Management page (user requirement, 2026-10-22)
+          const filled = await counterpartyDirectoryService.fillGroupEmail(entry);
+          if (filled) {
+            await counterpartyConfirm.notifyAutoFilled(filled, clientId);
+            inboundWhitelist.triggerAfterActivated(filled, 'group_email');
+          } else {
+            await counterpartyConfirm.requestConfirmation({ ...entry, company_client_id: clientId }, 'whitelist_added');
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[FB Whitelist Addr] 触发对手方确认提醒失败（不影响 asset.added 处理）:', e.message);
+    }
+    return result;
   };
 
   return credClientId ? requestContext.runWithClientId(credClientId, run) : run();
@@ -662,4 +791,7 @@ async function deleteByWorkspace(workspaceId) {
 module.exports = {
   syncAddresses, resolveWallet, list, deleteByWorkspace,
   upsertFromWalletAssetAddedEvent, handleWalletAssetAddedWebhook, handleWalletAssetRemovedWebhook,
+  pickConfirmClientId,
+  // 导出供测试 / exported for tests
+  syncWallets,
 };

@@ -17,7 +17,8 @@ const requestContext = require('./sumsub-request-context');
 const COLUMNS = `id, label, counterparty_type, counterparty_info, ceo_info, wallet_address,
   currency_code, crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env,
   client_id, notes, source, applicant_id, sender_wallet_address, wallet_id, manually_edited,
-  external_user_id, created_at, updated_at`;
+  external_user_id, client_notify_email, status, conflict_entry_id,
+  inbound_notice_sent_at, inbound_reminder_sent_at, created_at, updated_at`;
 
 // 人工编辑时这些字段有实际改动才算"人工修改过"（manually_edited）——正是白名单同步会覆盖的字段
 // + counterparty_type；仅改 company_client_id（关联本公司客户）不算。
@@ -51,11 +52,49 @@ function buildCeoInfo(ceo) {
   };
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * 规整 client_notify_email：空值 → null；非空做基础格式校验，避免拼错的地址存进去、要等真正发信
+ * 失败才发现。
+ * Normalizes client_notify_email: empty -> null; a non-empty value gets a basic format check so a
+ * mistyped address is caught at save time rather than when a real send later fails.
+ */
+function normalizeClientNotifyEmail(email) {
+  const v = (email || '').trim();
+  if (!v) return null;
+  if (!EMAIL_RE.test(v)) throw new Error('clientNotifyEmail 邮箱格式不正确 / clientNotifyEmail is not a valid email address');
+  return v;
+}
+
+// 'superseded'：同 workspace 内与旧条目冲突的新白名单条目，客户在确认页选了「覆盖」或「保留现有」后留下的墓碑
+// （不参与任何匹配；见 docker/migrations/045_counterparty_directory_conflict.sql）
+// 'superseded': the tombstone left by a new whitelist entry that conflicted with an old one in the same
+// workspace, after the client chose "overwrite" or "keep existing" on the confirm page (takes part in no
+// matching; see docker/migrations/045_counterparty_directory_conflict.sql)
+const STATUSES = new Set(['active', 'pending', 'superseded']);
+
+/**
+ * 钱包地址匹配的 SQL 片段：精确相等，或——0x 开头的 EVM 地址——忽略大小写相等（checksum 大小写写法不同
+ * 不应该匹配不上）。其它链的地址大小写有意义，仍然只做精确比较。p 是参数占位符（如 '$1'）。
+ * SQL fragment for wallet-address matching: exact equality, or — for 0x-prefixed EVM addresses —
+ * case-insensitive equality (a different checksum casing must not cause a miss). Addresses on other
+ * chains are case-sensitive and still compared exactly. p is the parameter placeholder (e.g. '$1').
+ */
+const addrMatch = (p) => `(wallet_address = ${p} OR (${p}::VARCHAR ILIKE '0x%' AND lower(wallet_address) = lower(${p}::VARCHAR)))`;
+
+/** 规整 status：只接受 'active' | 'pending'，其它/空值 → 'active'（与表默认值一致）
+ *  Normalizes status: only 'active' | 'pending' accepted; anything else/empty -> 'active' (the column default) */
+function normalizeStatus(status) {
+  return STATUSES.has(status) ? status : 'active';
+}
+
 async function createEntry({
   label, counterpartyType, counterpartyInfo, ceo, walletAddress, currencyCode, cryptoChain,
-  vaspInternalId, fireblocksWorkspaceId, companyClientId, env, notes, externalUserId,
+  vaspInternalId, fireblocksWorkspaceId, companyClientId, env, notes, externalUserId, clientNotifyEmail, status,
 }) {
   if (!walletAddress) throw new Error('walletAddress is required');
+  const notifyEmail = normalizeClientNotifyEmail(clientNotifyEmail);
   const ceoInfo = buildCeoInfo(ceo);
   // 打上当前请求所属的租户 clientId（见 sumsub-request-context.js）——未处于任何
   // runWithClientId() 包裹中时（单租户部署的常态）为 null，与此前行为完全一致；命中时供
@@ -72,8 +111,8 @@ async function createEntry({
     `INSERT INTO travel_rule_counterparty_directory
        (label, counterparty_type, counterparty_info, ceo_info, wallet_address, currency_code,
         crypto_chain, vasp_internal_id, fireblocks_workspace_id, company_client_id, env, client_id, notes,
-        external_user_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        external_user_id, client_notify_email, status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
      RETURNING ${COLUMNS}`,
     [
       label || null,
@@ -90,6 +129,8 @@ async function createEntry({
       clientId || null,
       notes || null,
       externalUserId || null,
+      notifyEmail,
+      normalizeStatus(status),
     ]
   );
   return result.rows[0];
@@ -110,7 +151,7 @@ async function createEntry({
  * the "📋 Entered Counterparties" list page (20 per page, matching the same pagination pattern as
  * list() in fireblocks-vault-address-service.js).
  */
-async function listEntries({ workspaceId, companyClientId, type, env, q, limit = 200, page, pageSize } = {}) {
+async function listEntries({ workspaceId, companyClientId, type, env, q, status, limit = 200, page, pageSize } = {}) {
   const conditions = [];
   const params = [];
   const push = (val) => { params.push(val); return `$${params.length}`; };
@@ -119,11 +160,30 @@ async function listEntries({ workspaceId, companyClientId, type, env, q, limit =
   if (companyClientId) conditions.push(`company_client_id = ${push(companyClientId)}`);
   if (type)            conditions.push(`counterparty_type = ${push(type)}`);
   if (env)             conditions.push(`env = ${push(env)}`);
+  // status：不传 → 只返回已确认（active）——各手动表单下拉框和旧列表页都走这个默认值，待确认条目
+  // 身份信息为空，不应出现在里面；'all' → 不过滤（「已录入对手方」新页面用）；'pending' → 只看待确认。
+  // status: omitted -> only confirmed (active) rows — the manual forms' dropdowns and the legacy list
+  // page all rely on this default, since pending rows carry no identity and must not show up there;
+  // 'all' -> no filter (used by the new "Entered Counterparties" page); 'pending' -> pending only.
+  // 'all' = 已确认 + 待确认（不含已替代/舍弃的墓碑；要看墓碑就显式传 status=superseded）
+  // 'all' = confirmed + pending (excludes superseded tombstones; pass status=superseded to see those)
+  // 'issue' = 有冲突 / 重复需要处理的待确认条目（conflict_entry_id 不为空）：既包括 webhook 冲突里等客户选择的，
+  // 也包括全量同步后出现的重复记录（没有确认请求，等管理员处理）
+  // 'issue' = Pending entries with a conflict / duplicate to deal with (conflict_entry_id set): both the
+  // webhook conflicts awaiting the client's choice and the duplicates that appear after a full sync (which
+  // have no confirm request and await an admin)
+  if (status === 'issue') conditions.push(`status = 'pending' AND conflict_entry_id IS NOT NULL`);
+  else if (status === 'all') conditions.push(`status IN ('active', 'pending')`);
+  else conditions.push(`status = ${push(STATUSES.has(status) ? status : 'active')}`);
   if (q) {
     const p = push(`%${q}%`);
     conditions.push(`(label ILIKE ${p} OR wallet_address ILIKE ${p} OR counterparty_info::text ILIKE ${p})`);
   }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  // has_confirm_request：这条条目有没有发出过客户确认请求——管理页据此区分「等客户选择」和「等管理员处理」
+  // has_confirm_request: whether a client confirm request was ever issued for the entry — the management page
+  // uses it to tell "awaiting the client" from "awaiting an admin"
+  const listSelect = `${COLUMNS}, EXISTS (SELECT 1 FROM counterparty_confirm_requests r WHERE r.entry_id = travel_rule_counterparty_directory.id) AS has_confirm_request`;
 
   if (page) {
     const safePage     = Math.max(parseInt(page) || 1, 1);
@@ -136,7 +196,7 @@ async function listEntries({ workspaceId, companyClientId, type, env, q, limit =
       const total = parseInt(countResult.rows[0].count, 10);
       const listParams = [...params, safePageSize, (safePage - 1) * safePageSize];
       const result = await dbClient.query(
-        `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory ${where}
+        `SELECT ${listSelect} FROM travel_rule_counterparty_directory ${where}
          ORDER BY updated_at DESC LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
         listParams
       );
@@ -151,7 +211,7 @@ async function listEntries({ workspaceId, companyClientId, type, env, q, limit =
   const safeLimit = Math.min(Math.max(parseInt(limit) || 200, 1), 500);
   try {
     const result = await dbClient.query(
-      `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory ${where} ORDER BY updated_at DESC LIMIT ${push(safeLimit)}`,
+      `SELECT ${listSelect} FROM travel_rule_counterparty_directory ${where} ORDER BY updated_at DESC LIMIT ${push(safeLimit)}`,
       params
     );
     return result.rows;
@@ -217,6 +277,11 @@ async function updateEntry(id, patch = {}, { markManual = false } = {}) {
   if (patch.fireblocksWorkspaceId !== undefined) push('fireblocks_workspace_id', patch.fireblocksWorkspaceId || null);
   if (patch.companyClientId !== undefined)       push('company_client_id', patch.companyClientId || null);
   if (patch.notes !== undefined)                 push('notes', patch.notes || null);
+  // 不纳入 MANUAL_EDIT_TRACKED_COLUMNS：白名单同步本来就不写这一列，无需靠 manually_edited 保护
+  // Not in MANUAL_EDIT_TRACKED_COLUMNS: the whitelist sync never writes this column, so it needs no
+  // manually_edited protection
+  if (patch.status !== undefined && STATUSES.has(patch.status)) push('status', patch.status);
+  if (patch.clientNotifyEmail !== undefined)     push('client_notify_email', normalizeClientNotifyEmail(patch.clientNotifyEmail));
   if (!fields.length) return getEntry(id);
   if (markManual && changedChecks.length) {
     fields.push(`manually_edited = manually_edited OR (${changedChecks.join(' OR ')})`);
@@ -307,26 +372,76 @@ async function deleteEntry(id) {
  * single-tenant deployments), this condition degrades to always-true, unchanged from prior
  * behavior. A row matching the current tenant is ranked ahead of an otherwise-identical untagged row.
  */
-async function findEntryByWallet(walletAddress, env, { excludeSumsubVerified = false, currencyCode = null } = {}) {
+/**
+ * 排序偏好补充（2026-10-21）：
+ *   - 新增 workspaceId 选项：交易所属 workspace 的记录优先。和币种一样只是排序偏好、不是过滤条件——
+ *     没有 workspace 的人工条目、别的 workspace 的记录仍然可以命中，不损失自动化覆盖率。
+ *     优先级：租户匹配 > workspace 匹配 > 币种匹配 > 已关联本公司客户 > 人工条目 > 更新时间新。
+ *   - 修复排序里 NULL 的位置：`(列 = 值) DESC` 遇到 NULL 会排在最前（Postgres 里 DESC 默认 NULLS FIRST），
+ *     所以此前"没打租户标签 / 没填币种"的记录反而压过了真正匹配的记录，与上面注释的意图相反。现在统一
+ *     用 COALESCE(..., FALSE)，NULL 视为"不匹配"。
+ * Ordering notes (2026-10-21):
+ *   - New workspaceId option: a record in the transaction's own workspace ranks first. Like currency it is
+ *     only an ordering preference, not a filter — manual entries with no workspace and records from other
+ *     workspaces can still match, so automation coverage is not lost. Priority: tenant match > workspace
+ *     match > currency match > linked company client > manual entry > most recently updated.
+ *   - Fixed where NULL sorts: `(column = value) DESC` puts NULL first (DESC defaults to NULLS FIRST in
+ *     Postgres), so rows with no tenant tag / no currency used to outrank genuinely matching ones — the
+ *     opposite of the intent described above. Every term now uses COALESCE(..., FALSE), NULL meaning "no match".
+ */
+async function findEntryByWallet(walletAddress, env, { excludeSumsubVerified = false, currencyCode = null, requireClientNotifyEmail = false, workspaceId = null, sameWorkspaceOnly = false } = {}) {
   if (!dbClient.isConfigured() || !walletAddress) return null;
   try {
     const clientId = requestContext.getCurrentClientId();
-    const sourceClause = excludeSumsubVerified ? `AND source != 'sumsub_verified'` : '';
+    // requireClientNotifyEmail：只在填了 client_notify_email 的行里挑（钱包归属确认邮件找收件人用）。
+    // 同一地址常有多条（manual / whitelist / 按资产分开），邮箱往往只填在其中一条上，所以必须
+    // 在 SQL 里过滤，而不是先取"最优先"的一条再看它有没有邮箱。
+    // requireClientNotifyEmail: only picks among rows that have client_notify_email filled in (used to
+    // find the recipient for wallet-ownership confirmation emails). The same address commonly has
+    // several rows (manual / whitelist / per-asset) with the email filled on just one of them, so
+    // this must filter in SQL rather than take the top-ranked row and then check it for an email.
+    // status='active'：待确认条目不参与任何扫描匹配（入金 Step 0b、出金场景1回退、onHold 邮件查找、
+    // 白名单自动关联检查都经过这里）
+    // status='active': pending entries take part in no scan/match (inbound Step 0b, outbound
+    // Scenario 1's fallback, the onHold email lookup and the whitelist auto-link check all go through here)
+    const sourceClause = `AND status = 'active'` + (excludeSumsubVerified ? ` AND source != 'sumsub_verified'` : '')
+      + (requireClientNotifyEmail ? ` AND client_notify_email IS NOT NULL AND client_notify_email <> ''` : '')
+      // sameWorkspaceOnly：硬过滤到「同一 workspace 或没有 workspace（全局人工条目）」——用于"这个 workspace 里
+      // 这个地址有没有人填过邮箱"这类按 workspace 独立判断的场景；匹配识别对手方身份仍然只用软偏好
+      // sameWorkspaceOnly: a hard filter to "the same workspace or no workspace (global manual entries)" — for
+      // per-workspace questions like "has anyone filled an email for this address in this workspace"; identifying
+      // a counterparty for matching still only uses the soft preference
+      + (sameWorkspaceOnly && workspaceId ? ` AND (fireblocks_workspace_id = $5::VARCHAR OR fireblocks_workspace_id IS NULL)` : '');
     const result = await dbClient.query(
       `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
-        WHERE wallet_address = $1 AND env = $2
+        WHERE ${addrMatch('$1')} AND env = $2
           AND ($3::VARCHAR IS NULL OR client_id = $3 OR client_id IS NULL)
           ${sourceClause}
-        ORDER BY (client_id = $3) DESC, (currency_code = $4) DESC,
+        ORDER BY COALESCE(client_id = $3, FALSE) DESC, COALESCE(fireblocks_workspace_id = $5::VARCHAR, FALSE) DESC,
+                 COALESCE(currency_code = $4, FALSE) DESC,
                  (company_client_id IS NOT NULL) DESC, (source = 'manual') DESC, updated_at DESC
         LIMIT 1`,
-      [walletAddress, env || 'sandbox', clientId || null, currencyCode || null]
+      [walletAddress, env || 'sandbox', clientId || null, currencyCode || null, workspaceId || null]
     );
     return result.rows[0] || null;
   } catch (e) {
     console.warn('[Counterparty Directory] findEntryByWallet 查询失败:', e.message);
     return null;
   }
+}
+
+/**
+ * 钱包归属确认邮件对手方收件人的称呼：公司用公司全称，个人用 firstName（不拼姓，邮件开头
+ * "Dear {name}," 只称呼名）。取不到时返回 undefined，邮件模板退回 "Customer"。
+ * The greeting name for the counterparty recipient of a wallet-ownership confirmation email: the
+ * company's full name for a company, the firstName alone for an individual (the email opens
+ * "Dear {name},", first name only). Returns undefined when unavailable, and the email template falls
+ * back to "Customer".
+ */
+function counterpartyGreetingName(entry) {
+  const info = entry?.counterparty_info || {};
+  const name = entry?.counterparty_type === 'company' ? info.fullName : info.firstName;
+  return (name || '').trim() || undefined;
 }
 
 /**
@@ -369,7 +484,7 @@ async function findVerifiedProfile({ applicantId, counterpartyWallet, env, curre
       `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
         WHERE applicant_id = $1 AND wallet_address = $2 AND env = $3 AND source = 'sumsub_verified'
           AND ($4::VARCHAR IS NULL OR client_id = $4 OR client_id IS NULL)
-        ORDER BY (client_id = $4) DESC, (currency_code = $5) DESC, updated_at DESC
+        ORDER BY COALESCE(client_id = $4, FALSE) DESC, COALESCE(currency_code = $5, FALSE) DESC, updated_at DESC
         LIMIT 1`,
       [applicantId, counterpartyWallet, env || 'sandbox', clientId || null, currencyCode || null]
     );
@@ -431,6 +546,264 @@ async function upsertVerifiedEntry({
   } catch (e) {
     console.warn('[Counterparty Directory] upsertVerifiedEntry 保存失败:', e.message);
   }
+}
+
+/**
+ * 找与一条新白名单条目「占同一个槽位」的已有记录：同一 workspace、同地址（0x 地址忽略大小写）、同资产（币种，
+ * 网络已包含在资产 ID 里）、同环境和租户，来源是人工或白名单、已确认。**不比较身份**（用户 2026-10-22 明确：
+ * 只要同一 workspace 里这个地址 + 资产已经被绑定过，就需要本公司客户确认，不论身份、externalUserId 是否一致）。
+ * 多条时按「已关联客户 > 人工 > 更新时间新」排序。不同 workspace、不同资产都不算同一个槽位（各自独立管理）。
+ * 数据库不可用/查询失败返回 []，绝不抛出。
+ * Finds the existing records that "occupy the same slot" as a new whitelist entry: the same workspace, address
+ * (0x addresses case-insensitively), asset (currency — the network is already part of the asset ID), environment
+ * and tenant, source manual or whitelist, confirmed. **Identity is not compared** (explicit user decision,
+ * 2026-10-22: once this address + asset has been bound in the same workspace, the company client must confirm,
+ * regardless of whether identity or externalUserId match). Several rows are ordered "linked client > manual >
+ * most recent". A different workspace or asset is not the same slot (managed independently). Returns [] when the
+ * DB is unavailable or the query fails, never throws.
+ */
+async function findSameSlotEntries(newEntry) {
+  if (!dbClient.isConfigured() || !newEntry?.id || !newEntry.wallet_address || !newEntry.currency_code || !newEntry.fireblocks_workspace_id) return [];
+  try {
+    const clientId = requestContext.getCurrentClientId();
+    const result = await dbClient.query(
+      `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
+        WHERE ${addrMatch('$1')} AND currency_code = $2 AND env = $3 AND fireblocks_workspace_id = $4
+          AND status = 'active' AND source IN ('manual', 'whitelist') AND id <> $5
+          AND ($6::VARCHAR IS NULL OR client_id = $6 OR client_id IS NULL)
+        ORDER BY (company_client_id IS NOT NULL) DESC, (source = 'manual') DESC, updated_at DESC
+        LIMIT 10`,
+      [newEntry.wallet_address, newEntry.currency_code, newEntry.env || 'sandbox', newEntry.fireblocks_workspace_id, newEntry.id, clientId || null]
+    );
+    return result.rows;
+  } catch (e) {
+    console.warn('[Counterparty Directory] findSameSlotEntries 查询失败:', e.message);
+    return [];
+  }
+}
+
+/**
+ * 同槽位的另一条已确认记录（最优先的一条）；没有则 null。webhook 路径据此发「Different Details」确认邮件给本公司客户，
+ * 全量同步路径据此在管理页标记重复记录给管理员——两条路径用的是同一个判断。
+ * The other confirmed record in the same slot (the best-ranked one), or null. The webhook path uses it to send the
+ * "Different Details" confirmation email to the company client, the full-sync path to flag the duplicate on the
+ * management page for an admin — both paths share the same decision.
+ */
+async function findDuplicateEntry(newEntry) {
+  return (await findSameSlotEntries(newEntry))[0] || null;
+}
+
+/**
+ * 「同一个白名单名称」的分组条件（SQL 片段，供下面三个函数共用）：同一个 workspace 里、来源是 Fireblocks 白名单、
+ * 已确认（active），并且是同一个白名单钱包（wallet_id 相同）或白名单名称相同（忽略大小写和首尾空格）。
+ * 一个 Fireblocks 白名单钱包下挂着多个资产地址，每个资产地址在地址簿里是一条记录——它们共用同一个名称，也共用同一个
+ * 对手方，所以通知邮箱按这个分组共用。不同 workspace 即使名称相同也不算同一组。
+ * 参数：$1=workspace $2=wallet_id $3=label $4=env $5=租户 clientId $6=要排除的条目 id。
+ * The "same whitelist name" grouping condition (a SQL fragment shared by the three functions below): the same
+ * workspace, source Fireblocks whitelist, confirmed (active), and either the same whitelist wallet (same
+ * wallet_id) or the same whitelist name (case-insensitive, trimmed). A Fireblocks whitelist wallet carries several
+ * asset addresses, each a separate row in the directory — they share one name and one counterparty, so the
+ * notification email is shared across the group. The same name in another workspace is not the same group.
+ * Params: $1=workspace $2=wallet_id $3=label $4=env $5=tenant clientId $6=the entry id to exclude.
+ */
+const GROUP_WHERE = `source = 'whitelist' AND status = 'active' AND fireblocks_workspace_id = $1 AND env = $4
+          AND ($5::VARCHAR IS NULL OR client_id = $5 OR client_id IS NULL) AND id <> $6
+          AND (($2::VARCHAR IS NOT NULL AND wallet_id = $2)
+               OR ($3::VARCHAR IS NOT NULL AND btrim($3::VARCHAR) <> '' AND lower(btrim(label)) = lower(btrim($3::VARCHAR))))`;
+
+const groupParams = (entry) => [
+  entry.fireblocks_workspace_id, entry.wallet_id || null, entry.label || null,
+  entry.env || 'sandbox', requestContext.getCurrentClientId() || null, entry.id,
+];
+
+/**
+ * 新建的白名单条目没有通知邮箱时：取同一个白名单名称（同 workspace）下「最早一条填了通知邮箱的记录」的邮箱，
+ * 自动填进这条。只在这条的邮箱为空时才写，绝不覆盖已有的。返回更新后的行，没有可填的返回 null。绝不抛出。
+ * When a newly created whitelist entry has no notification email: takes the email of "the earliest record with a
+ * notification email" under the same whitelist name (same workspace) and fills it in. Only written when this
+ * entry's email is empty — never overwrites an existing one. Returns the updated row, or null when there is
+ * nothing to fill in. Never throws.
+ */
+async function fillGroupEmail(entry) {
+  if (!dbClient.isConfigured() || !entry?.id || entry.source !== 'whitelist' || !entry.fireblocks_workspace_id) return null;
+  if (entry.client_notify_email) return null;
+  try {
+    const found = await dbClient.query(
+      `SELECT id, client_notify_email FROM travel_rule_counterparty_directory
+        WHERE ${GROUP_WHERE} AND client_notify_email IS NOT NULL AND client_notify_email <> ''
+        ORDER BY created_at, id LIMIT 1`,
+      groupParams(entry)
+    );
+    const src = found.rows[0];
+    if (!src) return null;
+    const r = await dbClient.query(
+      `UPDATE travel_rule_counterparty_directory SET client_notify_email = $2, updated_at = NOW()
+        WHERE id = $1 AND (client_notify_email IS NULL OR client_notify_email = '') RETURNING ${COLUMNS}`,
+      [entry.id, src.client_notify_email]
+    );
+    if (r.rows[0]) console.log(`[Counterparty Directory] 条目 #${entry.id} 的通知邮箱沿用同白名单名称下最早的记录 #${src.id}`);
+    return r.rows[0] || null;
+  } catch (e) {
+    console.warn(`[Counterparty Directory] fillGroupEmail 失败 (entryId=${entry.id}):`, e.message);
+    return null;
+  }
+}
+
+/**
+ * 一条白名单记录的通知邮箱被填写 / 更新后：同一个白名单名称（同 workspace）下其它「还没有通知邮箱」的记录自动填上
+ * 这个邮箱；已经有邮箱的一律不覆盖。返回被补上邮箱的行（可能为空数组）。绝不抛出。
+ * After a whitelist entry's notification email is filled in / updated: the other records under the same whitelist
+ * name (same workspace) that "have no notification email yet" get this email automatically; those that already
+ * have one are never overwritten. Returns the rows that were filled (possibly empty). Never throws.
+ */
+async function propagateEmailToGroup(entry) {
+  if (!dbClient.isConfigured() || !entry?.id || entry.source !== 'whitelist' || entry.status !== 'active') return [];
+  if (!entry.client_notify_email || !entry.fireblocks_workspace_id) return [];
+  try {
+    const r = await dbClient.query(
+      `UPDATE travel_rule_counterparty_directory SET client_notify_email = $7, updated_at = NOW()
+        WHERE ${GROUP_WHERE} AND (client_notify_email IS NULL OR client_notify_email = '')
+        RETURNING ${COLUMNS}`,
+      [...groupParams(entry), entry.client_notify_email]
+    );
+    if (r.rows.length) console.log(`[Counterparty Directory] 条目 #${entry.id} 的通知邮箱已补到同白名单名称下的 ${r.rows.length} 条记录: ${r.rows.map(x => '#' + x.id).join(', ')}`);
+    return r.rows;
+  } catch (e) {
+    console.warn(`[Counterparty Directory] propagateEmailToGroup 失败 (entryId=${entry.id}):`, e.message);
+    return [];
+  }
+}
+
+/** 把新条目标成「待确认」并记下与哪条旧条目冲突（不参与匹配，旧条目继续生效直到客户做决定）
+ *  Marks the new entry Pending and records which old entry it conflicts with (takes no part in matching;
+ *  the old entry stays in force until the client decides) */
+async function markConflict(newId, oldEntry, origin = 'confirm') {
+  const note = origin === 'sync'
+    ? `全量同步后出现重复记录：与条目 #${oldEntry.id} 同一 workspace、同地址、同资产，需要管理员处理（保留请改为「已确认」；不要请改为「已替代 / 舍弃」，不要直接删除，否则下次同步会再次出现）/ A duplicate appeared after a full sync: same workspace, address and asset as entry #${oldEntry.id} — needs an admin (to keep it set it Confirmed; to drop it set it Superseded rather than deleting it, otherwise the next sync recreates it)`
+    : `与条目 #${oldEntry.id} 冲突：同一 workspace 下同地址同资产已被绑定过，等待本公司客户在确认页选择覆盖或保留 / Conflicts with entry #${oldEntry.id}: the same workspace has already bound this address and asset — awaiting the company client's choice on the confirm page`;
+  const result = await dbClient.query(
+    `UPDATE travel_rule_counterparty_directory
+        SET status = 'pending', conflict_entry_id = $2, notes = $3, updated_at = NOW()
+      WHERE id = $1 RETURNING ${COLUMNS}`,
+    [newId, oldEntry.id, note]
+  );
+  return result.rows[0] || null;
+}
+
+/**
+ * 自动入金收到地址簿里没有的发送方地址时，自动建一条待确认条目（source='inbound_auto'，
+ * status='pending'），供运营在「已录入对手方」页确认/补全；待确认条目不参与任何扫描匹配
+ * （见 findEntryByWallet() 的 status 过滤）。
+ * 同一 (钱包, 币种, 租户, env) 再次收到入金时只刷新 updated_at，不新增、也不覆盖运营已经补全
+ * 或确认过的内容——冲突分支不动 status/身份字段。
+ * 数据库不可用/写入失败时返回 null，绝不抛出（不能打断入金 webhook 主流程）。
+ *
+ * When automated inbound receives a sender address that isn't in the directory, auto-creates a
+ * pending entry (source='inbound_auto', status='pending') for staff to confirm/complete on the
+ * "Entered Counterparties" page; pending entries take part in no scan/match (see the status filter in
+ * findEntryByWallet()). A repeat deposit from the same (wallet, currency, tenant, env) only refreshes
+ * updated_at — it neither adds a row nor overwrites anything staff already completed/confirmed (the
+ * conflict branch leaves status/identity fields alone). The returned row carries `inserted` (true only
+ * when this call actually created it), and companyClientId (the receiving company client) is written only
+ * on creation, as the recipient for the confirmation email. Returns null when the DB is unavailable or
+ * the write fails and never throws (it must not break the inbound webhook's main flow).
+ */
+async function recordPendingInboundSender({ walletAddress, currencyCode, cryptoChain, fireblocksWorkspaceId, env, txnId, amount, companyClientId }) {
+  if (!dbClient.isConfigured() || !walletAddress) return null;
+  try {
+    const clientId = requestContext.getCurrentClientId();
+    const note = `自动入金发现的未登记发送方 / Unregistered sender seen by automated inbound (txn ${txnId || '-'}, amount ${amount ?? '-'} ${currencyCode || ''})`.trim();
+    // 先按「忽略大小写」找已有的同槽位待确认条目：同一个 EVM 地址换了大小写写法再次入金，不应该另建一条
+    // First look for an existing pending entry for the same slot, case-insensitively: the same EVM address
+    // deposited again in a different casing must not create a second entry
+    const existing = await dbClient.query(
+      `UPDATE travel_rule_counterparty_directory SET updated_at = NOW()
+        WHERE id = (SELECT id FROM travel_rule_counterparty_directory
+                     WHERE source = 'inbound_auto' AND status = 'pending' AND ${addrMatch('$1')}
+                       AND COALESCE(currency_code, '') = COALESCE($2::VARCHAR, '') AND env = $3
+                       AND COALESCE(client_id, '') = COALESCE($4::VARCHAR, '')
+                     LIMIT 1)
+        RETURNING ${COLUMNS}, FALSE AS inserted`,
+      [walletAddress, currencyCode || null, env || 'sandbox', clientId || null]
+    );
+    if (existing.rows[0]) return existing.rows[0];
+    const result = await dbClient.query(
+      `INSERT INTO travel_rule_counterparty_directory
+         (source, status, counterparty_type, counterparty_info, wallet_address, currency_code,
+          crypto_chain, fireblocks_workspace_id, env, client_id, notes, company_client_id)
+       VALUES ('inbound_auto', 'pending', 'company', '{}', $1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (COALESCE(applicant_id, ''), COALESCE(client_id, ''), wallet_address, COALESCE(currency_code, ''), COALESCE(wallet_id, ''), env, source) DO UPDATE SET
+         updated_at = NOW()
+       RETURNING ${COLUMNS}, (xmax = 0) AS inserted`,
+      [walletAddress, currencyCode || null, cryptoChain || null, fireblocksWorkspaceId || null, env || 'sandbox', clientId || null, note, companyClientId || null]
+    );
+    return result.rows[0] || null;
+  } catch (e) {
+    console.warn(`[Counterparty Directory] recordPendingInboundSender 保存失败 (wallet=${walletAddress}):`, e.message);
+    return null;
+  }
+}
+
+/**
+ * 找与一条新白名单条目同槽位（同 workspace、同资产、同环境和租户、地址相同——0x 地址忽略大小写）的
+ * 「待确认入金条目」（source='inbound_auto'）。不同 workspace 不匹配（各 workspace 独立管理，客户把白名单建
+ * 在别的 workspace 时由管理员处理）。数据库不可用/失败返回 []，绝不抛出。
+ * Finds the pending inbound entries (source='inbound_auto') in the same slot as a new whitelist entry: the
+ * same workspace, asset, environment and tenant, and the same address (0x addresses case-insensitively). A
+ * different workspace does not match (workspaces are managed independently; when a client whitelists in the
+ * wrong workspace an admin handles it). Returns [] when the DB is unavailable or fails, never throws.
+ */
+async function findPendingInboundForSlot(entry) {
+  if (!dbClient.isConfigured() || !entry?.wallet_address || !entry.fireblocks_workspace_id) return [];
+  try {
+    const clientId = requestContext.getCurrentClientId();
+    const result = await dbClient.query(
+      `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
+        WHERE source = 'inbound_auto' AND status = 'pending' AND ${addrMatch('$1')}
+          AND COALESCE(currency_code, '') = COALESCE($2::VARCHAR, '') AND env = $3 AND fireblocks_workspace_id = $4
+          AND ($5::VARCHAR IS NULL OR client_id = $5 OR client_id IS NULL) AND id <> $6
+        ORDER BY id`,
+      [entry.wallet_address, entry.currency_code || null, entry.env || 'sandbox', entry.fireblocks_workspace_id, clientId || null, entry.id]
+    );
+    return result.rows;
+  } catch (e) {
+    console.warn('[Counterparty Directory] findPendingInboundForSlot 查询失败:', e.message);
+    return [];
+  }
+}
+
+/** 把待确认入金条目并入新白名单条目：转为 superseded 墓碑（conflict_entry_id 指向合并去向），不物理删除 */
+/** Merges a pending inbound entry into the new whitelist entry: turns it into a superseded tombstone
+ *  (conflict_entry_id points at where it was merged), never physically deleted */
+async function supersedeMerged(pendingId, targetId) {
+  const note = `已并入白名单条目 #${targetId}：Fireblocks 已为该地址创建白名单 / Merged into whitelist entry #${targetId}: the address has been whitelisted in Fireblocks`;
+  const r = await dbClient.query(
+    `UPDATE travel_rule_counterparty_directory
+        SET status = 'superseded', conflict_entry_id = $2, notes = $3, updated_at = NOW()
+      WHERE id = $1 AND status = 'pending' RETURNING ${COLUMNS}`,
+    [pendingId, targetId, note]
+  );
+  return r.rows[0] || null;
+}
+
+/** 记下「请先建白名单」通知 / 提醒已发（各最多一次） / Records that the "create a whitelist first" notice / reminder was sent (once each) */
+async function markInboundNoticeSent(id, kind) {
+  const col = kind === 'reminder' ? 'inbound_reminder_sent_at' : 'inbound_notice_sent_at';
+  await dbClient.query(`UPDATE travel_rule_counterparty_directory SET ${col} = NOW() WHERE id = $1`, [id]);
+}
+
+/** 通知已发出超过 days 天、仍是待确认、还没发过提醒的入金条目 / Inbound entries whose notice went out more than `days` days ago, still Pending, with no reminder yet */
+async function listInboundDueForReminder(days) {
+  if (!dbClient.isConfigured()) return [];
+  const result = await dbClient.query(
+    `SELECT ${COLUMNS} FROM travel_rule_counterparty_directory
+      WHERE source = 'inbound_auto' AND status = 'pending'
+        AND inbound_notice_sent_at IS NOT NULL AND inbound_reminder_sent_at IS NULL
+        AND inbound_notice_sent_at < NOW() - ($1 || ' days')::interval
+      ORDER BY inbound_notice_sent_at LIMIT 100`,
+    [String(days)]
+  );
+  return result.rows;
 }
 
 /**
@@ -604,7 +977,7 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
          external_user_id        = COALESCE(EXCLUDED.external_user_id, travel_rule_counterparty_directory.external_user_id),
          updated_at              = NOW()
        WHERE travel_rule_counterparty_directory.manually_edited = FALSE
-       RETURNING ${COLUMNS}`,
+       RETURNING ${COLUMNS}, (xmax = 0) AS inserted`,
       [
         label, walletAddress,
         JSON.stringify(counterpartyInfo),
@@ -725,7 +1098,8 @@ async function replaceWhitelistAddress({ walletId, currencyCode, newAddress }) {
 
 module.exports = {
   createEntry, listEntries, getEntry, updateEntry, deleteEntry,
-  findEntryByWallet, findVerifiedProfile, upsertVerifiedEntry, upsertFromWhitelist,
+  findEntryByWallet, findDuplicateEntry, markConflict, fillGroupEmail, propagateEmailToGroup,
+  findPendingInboundForSlot, supersedeMerged, markInboundNoticeSent, listInboundDueForReminder, recordPendingInboundSender, counterpartyGreetingName, findVerifiedProfile, upsertVerifiedEntry, upsertFromWhitelist,
   deleteWhitelistEntries, replaceWhitelistAddress,
   deriveFullNameFromWalletName, parseWhitelistWalletName,
 };

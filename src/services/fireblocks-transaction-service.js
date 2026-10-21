@@ -21,6 +21,8 @@ const counterpartyCapture        = require('./counterparty-profile-capture-servi
 const companyOutboundService     = require('./company-outbound-service');
 const companyClientPersist       = require('./company-client-persistence-service');
 const counterpartyDirectory      = require('./counterparty-directory-service');
+const counterpartyConfirm   = require('./counterparty-confirm-service');
+const inboundWhitelist     = require('./inbound-whitelist-service');
 const inboundFreezePersist       = require('./inbound-freeze-persistence-service');
 const levelSettings              = require('./level-settings-service');
 const trApplicationNotify        = require('./tr-application-notify-service');
@@ -391,10 +393,31 @@ async function handleTransactionCreated(data, envName, resourceId = null, worksp
     // itself the registry of "known counterparty identities"; a wallet match is sufficient, no
     // additional ownership check needed.
     try {
-      const directoryEntry = await counterpartyDirectory.findEntryByWallet(txnInfo.fromWallet, envName, { currencyCode: txnInfo.currencyCode });
+      const directoryEntry = await counterpartyDirectory.findEntryByWallet(txnInfo.fromWallet, envName, { currencyCode: txnInfo.currencyCode, workspaceId: txnInfo.workspaceId });
       if (directoryEntry) {
         console.log(`[FB] 入金：发送方地址命中交易对手地址簿 (entryId=${directoryEntry.id}, label=${directoryEntry.label || directoryEntry.wallet_address})`);
         txnInfo.counterpartyDirectoryEntry = directoryEntry;
+      } else if (txnInfo.fromWallet) {
+        // 未命中（含只有"待确认"条目的情况）→ 自动建一条待确认条目，供运营在「已录入对手方」页
+        // 确认/补全；待确认条目不参与任何匹配，所以本笔入金仍按原有未登记流程继续处理。
+        // No match (including when only a "pending" entry exists) -> auto-creates a pending entry for
+        // staff to confirm/complete on the "Entered Counterparties" page; pending entries take part in
+        // no matching, so this deposit carries on through the existing unregistered-sender flow.
+        const pending = await counterpartyDirectory.recordPendingInboundSender({
+          walletAddress: txnInfo.fromWallet, currencyCode: txnInfo.currencyCode, cryptoChain: txnInfo.cryptoChain,
+          fireblocksWorkspaceId: txnInfo.workspaceId, env: envName, txnId: txnInfo.txnId, amount: txnInfo.amount,
+          companyClientId: inboundClient?.id,
+        });
+        if (pending) console.log(`[FB] 入金：发送方地址未登记，已记录待确认对手方 (entryId=${pending.id}, wallet=${txnInfo.fromWallet}, created=${pending.inserted})`);
+        // 仅在真正新建时通知收款的本公司客户「先在 Fireblocks 为这个对手方创建白名单」（重复入金只刷新、不再发；
+        // 不再此时发带确认链接的邮件——地址还没白名单，对手方身份和邮箱都未知；白名单 webhook 到达后才发确认链接，
+        // 见 inbound-whitelist-service.js）。notifyUnwhitelistedSender 绝不抛出。
+        // Only when actually newly created, tell the receiving company client to "first create a whitelist for this
+        // counterparty in Fireblocks" (repeat deposits just refresh and don't re-send; no email with a confirmation
+        // link goes out now — the address isn't whitelisted, so the counterparty's identity and email are unknown;
+        // the confirmation link is sent after the whitelist webhook arrives, see inbound-whitelist-service.js).
+        // notifyUnwhitelistedSender never throws.
+        if (pending?.inserted) await inboundWhitelist.notifyUnwhitelistedSender({ entry: pending, txnInfo, inboundClient });
       }
     } catch (e) {
       console.warn('[FB] 入金：交易对手地址簿匹配失败，回退原有流程:', e.message);

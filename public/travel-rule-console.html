@@ -134,6 +134,7 @@ nav.sidebar button.on{background:rgba(109,123,255,.16);color:#8b96ff}
   <span class="bdg bdg-sb" id="env-badge">SANDBOX</span>
   <div class="hbar">
     <a href="/travel-rule.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🖥️ 经典单页版</a>
+    <a href="/counterparties.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">📇 对手方管理页</a>
     <a href="/test-cases.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🧪 测试用例</a>
     <a href="/api-tester.html" style="color:rgba(255,255,255,.7);font-size:12px;text-decoration:none;margin-right:8px">🔧 API Tester</a>
     <button type="button" onclick="openCredentialSettings()" style="background:none;border:1px solid rgba(255,255,255,.3);color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;margin-right:8px">⚙️ 凭证设置</button>
@@ -1298,6 +1299,9 @@ nav.sidebar button.on{background:rgba(109,123,255,.16);color:#8b96ff}
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>关联本公司客户（选填）</label><select id="cpd-client"><option value="">— 不关联 —</option></select></div>
+    </div>
+    <div class="row">
+      <div class="col" style="flex:2"><label>对方通知邮箱 clientNotifyEmail（选填，钱包归属确认链接发给这个邮箱，由对方确认该钱包归其所有）</label><input id="cpd-client-notify-email" type="email" placeholder="client@example.com"/></div>
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>备注 notes（选填）</label><input id="cpd-notes" placeholder=""/></div>

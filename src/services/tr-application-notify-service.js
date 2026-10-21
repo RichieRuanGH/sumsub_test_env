@@ -168,6 +168,84 @@ async function notifyOnHold(payload, record, envName) {
   }
 }
 
+/**
+ * Travel Rule 在 Sumsub 里进入 awaitingUser（等待用户操作，例如对手方 VASP 找不到）时的处理（用户 2026-10-21 要求）：
+ *   1. 有待处理的**钱包归属验证**，并且对手方通知邮箱已知 → 发给对应的外部客户（对手方），抄送完成通知邮箱
+ *      （复用 handleOnHold 的 walletVerification 邮件）。
+ *   2. 其它情况（没有钱包归属验证、或对手方邮箱未知）→ 只发给完成通知邮箱的内部通知。这封内部邮件**只提示去
+ *      Sumsub 做下一步操作**，只可以附 **Sumsub 自己的链接**（钱包归属验证的 WebSDK 链接，或 Sumsub 返回的通用
+ *      确认链接）；不放本项目的链接，也不指向本项目里的任何操作。
+ * 每个 kytTxnId 只处理一次（event_type=notify_awaiting_user）。force=true 供入金地址确认激活后重新处理
+ * （inbound-whitelist-service.js）：绕过「是否本项目发起」和去重判断，并在内部邮件里写明背景（context）。
+ *
+ * What happens when a Travel Rule enters awaitingUser in Sumsub (waiting on a user action, e.g. the counterparty
+ * VASP was not found) (required by the user on 2026-10-21):
+ *   1. A pending **wallet-ownership verification** and a known counterparty notification email -> sent to the
+ *      corresponding external client (the counterparty), with a copy to the completion mailbox (reusing
+ *      handleOnHold's walletVerification email).
+ *   2. Anything else (no wallet-ownership verification, or an unknown counterparty email) -> an internal notice to
+ *      the completion mailbox only. That internal email **only points the reader to Sumsub for the next step** and
+ *      may only attach a **Sumsub link** (the wallet-ownership WebSDK link, or a generic confirmation link Sumsub
+ *      returned); it never carries this project's links or points to any operation inside this project.
+ * Once per kytTxnId (event_type=notify_awaiting_user). force=true is for re-handling after an inbound address was
+ * confirmed and activated (inbound-whitelist-service.js): it bypasses the "initiated by this project" check and the
+ * dedup, and states the background (context) in the internal email.
+ * @returns {Promise<{action:string, reason?:string, via?:string, hasLink?:boolean, emailTo?:string}>}
+ */
+async function notifyAwaitingUser(payload, record, envName, { force = false, context = null } = {}) {
+  const kytTxnId = payload?.kytTxnId;
+  try {
+    if (!kytTxnId) return { action: 'skipped', reason: 'no_kytTxnId' };
+    if (!force) {
+      if (!(await isProjectInitiated(payload))) return { action: 'skipped', reason: 'not_project_initiated' };
+      if (await alreadyNotified(kytTxnId, 'notify_awaiting_user')) return { action: 'skipped', reason: 'already_notified' };
+    }
+
+    let rec = record;
+    if (!rec) {
+      try { rec = await trService.getKytTransaction(kytTxnId, envName); }
+      catch (e) { console.warn(`[TR Application Notify] 获取交易详情失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message); }
+    }
+    const unhosted = require('./unhosted-wallet-service'); // 懒加载：避免加载期互相引用 / lazily required to avoid a load-time cycle
+    const actionLink = rec ? await unhosted.generateActionLink(rec, kytTxnId, envName) : null;
+
+    // 1. 钱包归属验证 + 对手方邮箱已知 → 发给对手方（抄送完成通知邮箱）
+    // 1. Wallet-ownership verification + a known counterparty email -> to the counterparty (copy to the completion mailbox)
+    if (actionLink?.url) {
+      const { notifyEntry } = await unhosted.findCounterpartyEntries(rec, envName, kytTxnId);
+      if (notifyEntry?.client_notify_email) {
+        const r = await unhosted.handleOnHold({ kytTxnId }, envName, { force: true });
+        if (r?.action === 'sent') {
+          if (!force) await markNotified(kytTxnId, envName, 'notify_awaiting_user');
+          return { action: 'notified', via: 'counterparty', hasLink: true, emailTo: r.emailTo };
+        }
+        console.warn(`[TR Application Notify] awaitingUser 发给对手方未成功 (${r?.action}/${r?.reason || ''})，改发内部通知 (kytTxnId=${kytTxnId})`);
+      }
+    }
+
+    // 2. 内部通知（只发完成通知邮箱）：只附 Sumsub 的链接
+    // 2. Internal notice (completion mailbox only): Sumsub links only
+    const toEmail = await levelSettings.getCompletionNotifyEmail();
+    if (!toEmail) return { action: 'skipped', reason: 'no_completion_email' };
+    // 钱包归属验证链接也要确认确实是 Sumsub 的域名（防御性：内部邮件只允许 Sumsub 链接）
+    // The wallet-ownership link is also checked to really be on a Sumsub domain (defensive: the internal email allows Sumsub links only)
+    let link = actionLink?.url && unhosted.isSumsubUrl(actionLink.url) ? actionLink : null;
+    if (!link && rec && !actionLink?.skip) link = await unhosted.generateSumsubGenericLink(rec, envName);
+    const travelRuleStatus = rec?.travelRuleInfo?.status || null;
+    await notify.sendTrAwaitingUserEmail({
+      toEmail, record: rec, travelRuleStatus,
+      statusDescription: STATUS_DESCRIPTIONS[travelRuleStatus] || null,
+      pendingActionId: rec?.scoringResult?.applicantActions?.[0]?.applicantActionId || null,
+      linkUrl: link?.url || null, linkKind: link?.template || null, context,
+    });
+    if (!force) await markNotified(kytTxnId, envName, 'notify_awaiting_user');
+    return { action: 'notified', via: 'internal', hasLink: !!link?.url, emailTo: toEmail };
+  } catch (e) {
+    console.error(`[TR Application Notify] awaitingUser 处理失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+    return { action: 'error', reason: e?.response?.data ? JSON.stringify(e.response.data) : e.message };
+  }
+}
+
 /** 反查客户自己的邮箱，仅用于在拒绝通知邮件正文里展示——查不到就留空，不影响邮件本身发送 */
 /** Resolves the customer's own email, shown in the rejection email body only — a miss leaves it blank, doesn't block the email itself */
 async function resolveCustomerEmail(record) {
@@ -287,6 +365,6 @@ async function notifyCancelled(kytTxnId, record, envName) {
 //   polluted row pointed at.
 
 module.exports = {
-  isProjectInitiated, notifyCreated, notifyApproved, notifyOnHold, notifyRejected,
+  isProjectInitiated, notifyCreated, notifyApproved, notifyOnHold, notifyAwaitingUser, notifyRejected,
   notifySubmissionFailed, notifyCancelled,
 };

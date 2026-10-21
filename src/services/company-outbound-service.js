@@ -134,7 +134,7 @@ async function tryHandle(txnInfo, envName) {
   const matchedViaDirectory = !matchedEntry;
   if (!matchedEntry) {
     try {
-      matchedEntry = await counterpartyDirectoryService.findEntryByWallet(txnInfo.toWallet, envName, { excludeSumsubVerified: true, currencyCode: txnInfo.currencyCode });
+      matchedEntry = await counterpartyDirectoryService.findEntryByWallet(txnInfo.toWallet, envName, { excludeSumsubVerified: true, currencyCode: txnInfo.currencyCode, workspaceId: txnInfo.workspaceId });
       if (matchedEntry) {
         console.log(`[Company Outbound] 自动捕获档案未命中，回退地址簿命中 (clientId=${client.id}, directoryEntryId=${matchedEntry.id})`);
       }

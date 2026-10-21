@@ -92,6 +92,20 @@
  * Silently gives up sending (console.warn only) when none of the three hit — never affects the
  * webhook's main flow.
  *
+ * 钱包归属确认邮件的收件人（2026-10-15 起，仅 walletVerification 模板）：不再发给上面 resolveRecipient()
+ * 解析出的本公司客户，改发给对手方——按对手方钱包地址匹配地址簿（travel_rule_counterparty_directory），
+ * 取 client_notify_email，称呼用个人 firstName / 公司全称；同时抄送 Level 配置的 completionNotifyEmail。
+ * 匹配不到对手方或没填邮箱时只发 completionNotifyEmail，邮件顶部带"没有客户邮箱、链接未发给对手方"的
+ * 醒目提示。SDK Init 兜底（transaction 模板）仍发给 resolveRecipient() 解析出的本公司客户，不变。
+ * Wallet-ownership-confirmation recipients (from 2026-10-15, walletVerification template only): no
+ * longer the company client resolved by resolveRecipient() above, but the counterparty — the directory
+ * (travel_rule_counterparty_directory) is matched by the counterparty wallet address and its
+ * client_notify_email used, greeted by first name (individual) / full company name; a copy also goes to
+ * the Level Config's completionNotifyEmail. With no matched counterparty or no email filled, only
+ * completionNotifyEmail receives it, with a prominent banner saying there is no client email and the
+ * link was not sent to the counterparty. The SDK Init fallback (transaction template) still goes to the
+ * company client from resolveRecipient(), unchanged.
+ *
  * 去重：除了原有的进程内存 Set（服务重启即丢失），新增一层持久化去重——发送前查
  * travel_rule_status_events 是否已有这个 kytTxnId 的 websdk_link 记录（不管是这里自动生成的、
  * 还是合规人员手动点卡片2.5生成的），有就跳过，避免 Sumsub webhook 重推 + 服务重启窗口期内
@@ -109,6 +123,7 @@ const companyClientPersist    = require('./company-client-persistence-service');
 const fbTxnPersist            = require('./fb-transaction-persistence-service');
 const trStatusEvents          = require('./tr-status-event-service');
 const levelSettings           = require('./level-settings-service');
+const counterpartyDirectory   = require('./counterparty-directory-service');
 
 // 已处理过的 kytTxnId（同一进程生命周期内的快速去重，避免每次 webhook 重发都重新走一遍查询/生成流程）。
 // 纯内存，服务重启即丢失——重启窗口期内的重复发送由下面的持久化去重（travel_rule_status_events）兜底。
@@ -175,6 +190,83 @@ async function resolveRecipient(kytTxnId, externalUserId) {
   if (defaultEmail) return { email: defaultEmail, name: undefined };
 
   return null;
+}
+
+/**
+ * 钱包归属确认链接（walletVerification 模板）的发送对象不再是我方本公司客户，而是持有该钱包的
+ * 对手方：按对手方钱包地址匹配地址簿，取其 client_notify_email；同时抄送一份给 Level 配置的
+ * completionNotifyEmail。出金的对手方钱包是接收地址，入金是发送地址——两个方向在 KYT 记录里都是
+ * record.data.counterparty.paymentMethod.accountId。
+ * The wallet-ownership confirmation link (walletVerification template) no longer goes to our own
+ * company client but to the counterparty holding the wallet: the directory is matched by the
+ * counterparty wallet address and its client_notify_email is used; a copy also goes to the Level
+ * Config's completionNotifyEmail. The counterparty wallet is the receiving address on outbound and
+ * the sending address on inbound — both are record.data.counterparty.paymentMethod.accountId in the
+ * KYT record.
+ *
+ * @returns {Promise<{walletAddress:string|null, notifyEntry:object|null, anyEntry:object|null}>}
+ *   notifyEntry：已填 client_notify_email 的匹配条目；anyEntry：同地址上任意条目（没填邮箱时用来
+ *   区分"地址簿里压根没有这个钱包"和"有但没填邮箱"，并取称呼）
+ *   notifyEntry: the matched entry that has client_notify_email filled; anyEntry: any entry on that
+ *   address (to tell "wallet not in the directory at all" from "in the directory but no email", and
+ *   to take the greeting name from)
+ */
+async function findCounterpartyEntries(record, envName, kytTxnId) {
+  const walletAddress = record.data?.counterparty?.paymentMethod?.accountId || null;
+  if (!walletAddress) return { walletAddress: null, notifyEntry: null, anyEntry: null };
+  const currencyCode = record.data?.info?.currencyCode || null;
+  // 交易所属 workspace（取自我方落库的交易行）：同地址在多个 workspace 里都有记录时，优先用这笔交易自己
+  // workspace 的那条——只是排序偏好，查不到 workspace 就不加偏好
+  // The transaction's workspace (from our persisted transaction row): when the same address has records in
+  // several workspaces, prefer the one in this transaction's own workspace — an ordering preference only;
+  // with no workspace found, no preference is applied
+  let workspaceId = null;
+  try { workspaceId = (await fbTxnPersist.findByTrTxnId(kytTxnId))?.workspace_id || null; } catch (_) { /* 无 workspace 就不加偏好 / no preference without one */ }
+  const notifyEntry = await counterpartyDirectory.findEntryByWallet(walletAddress, envName, { currencyCode, requireClientNotifyEmail: true, workspaceId });
+  const anyEntry = notifyEntry || await counterpartyDirectory.findEntryByWallet(walletAddress, envName, { currencyCode, workspaceId });
+  return { walletAddress, notifyEntry, anyEntry };
+}
+
+/**
+ * 决定钱包归属确认邮件要发给谁、每封带什么提示（纯函数，不碰数据库/网络，便于单测）。
+ *   - 对手方有邮箱：发给对手方；opsEmail 另发一份抄送，顶部提示"已发给谁"
+ *   - 对手方没有邮箱（没匹配到条目，或匹配到但没填）：只发给 opsEmail，顶部醒目提示"没有客户邮箱，
+ *     链接未发给对手方，请补录或人工转发"
+ *   - 两者都没有：返回空数组
+ * Decides who gets the wallet-ownership confirmation email and what banner each one carries (a pure
+ * function — no DB/network — so it's easy to unit-test).
+ *   - Counterparty has an email: sent to the counterparty; opsEmail gets a separate copy whose banner
+ *     says who it was sent to
+ *   - Counterparty has no email (no entry matched, or matched but unfilled): sent to opsEmail only,
+ *     with a prominent banner saying there's no client email, the link was NOT sent to the
+ *     counterparty, and to add the email or forward manually
+ *   - Neither: returns an empty array
+ */
+function buildWalletVerificationDeliveries({ notifyEntry, anyEntry, walletAddress, opsEmail }) {
+  const entry = notifyEntry || anyEntry;
+  const name = counterpartyDirectory.counterpartyGreetingName(entry);
+  const clientEmail = notifyEntry?.client_notify_email || null;
+  const ops = (opsEmail || '').trim() || null;
+  const deliveries = [];
+
+  if (clientEmail) {
+    deliveries.push({ toEmail: clientEmail, toName: name, role: 'counterparty' });
+    if (ops && ops.toLowerCase() !== clientEmail.toLowerCase()) {
+      deliveries.push({
+        toEmail: ops, toName: name, role: 'internal-copy',
+        noticeText: `Internal copy — this link was also sent to the counterparty at ${clientEmail}.`,
+      });
+    }
+  } else if (ops) {
+    const why = anyEntry
+      ? `The counterparty directory entry for wallet ${walletAddress} has no counterparty notification email (client_notify_email).`
+      : `Wallet ${walletAddress} was not found in the counterparty directory, so there is no counterparty notification email (client_notify_email).`;
+    deliveries.push({
+      toEmail: ops, toName: name, role: 'internal-copy',
+      noticeText: `ACTION NEEDED: ${why} This link was NOT sent to the counterparty — please add the email in the counterparty directory, or forward this link to the counterparty manually.`,
+    });
+  }
+  return deliveries;
 }
 
 /** 已有该 kytTxnId 的 websdk_link 记录（不管自动/手动生成）时返回 true，供发送前去重判断 */
@@ -262,6 +354,62 @@ async function trySdkInitLink(record, envName) {
 }
 
 /**
+ * 这个链接是不是 Sumsub 自己的（纯函数）：https 且域名是 sumsub.com 或其子域，并且不是本项目自己的域名。
+ * 内部 awaitingUser 通知邮件只允许附 Sumsub 的链接——Travel Rule SDK Init 在 Sumsub 没返回 link 时，
+ * resolveSdkUrl() 会兜底拼出本项目自己的页面链接，那种链接绝不能出现在这封邮件里。
+ * Is this a Sumsub link (pure): https and a hostname of sumsub.com or a subdomain, and not this project's own
+ * host. The internal awaitingUser notice may only carry Sumsub links — when Sumsub returns no link, the Travel Rule
+ * SDK Init's resolveSdkUrl() falls back to assembling this project's own page link, which must never appear in
+ * that email.
+ */
+function isSumsubUrl(url) {
+  try {
+    const u = new URL(String(url));
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    let own = '';
+    try { own = new URL(config.app.baseUrl).hostname.toLowerCase(); } catch (_) { /* 无法解析就当没有 / unparsable counts as none */ }
+    if (own && host === own) return false;
+    return host === 'sumsub.com' || host.endsWith('.sumsub.com');
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * 只生成「绑定待处理 action 的钱包归属验证链接」（Sumsub 的外部 WebSDK 链接）。返回 { url, template:'walletVerification' }；
+ * action 已完成返回 { skip: true }；没有待处理 action / 失败返回 null。绝不抛出。
+ * Generates only the "wallet-ownership verification link tied to a pending action" (a Sumsub external WebSDK link).
+ * Returns { url, template:'walletVerification' }; { skip: true } when the action is already verified; null when there
+ * is no pending action or it fails. Never throws.
+ */
+async function generateActionLink(record, kytTxnId, envName) {
+  try {
+    const r = await tryActionBasedLink(record, kytTxnId, envName);
+    return r || null;
+  } catch (e) {
+    console.warn(`[Remediation Link] 生成 Action 关联链接失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
+    return null;
+  }
+}
+
+/**
+ * 通用确认链接（Travel Rule SDK Init），**只返回 Sumsub 自己的链接**：Sumsub 没返回 link、被兜底拼成本项目页面链接时
+ * 返回 null。绝不抛出。
+ * The generic confirmation link (Travel Rule SDK Init), **returning only a Sumsub link**: null when Sumsub returned
+ * no link and the result would be this project's own page link. Never throws.
+ */
+async function generateSumsubGenericLink(record, envName) {
+  try {
+    const r = await trySdkInitLink(record, envName);
+    return r?.url && isSumsubUrl(r.url) ? r : null;
+  } catch (e) {
+    console.warn('[Remediation Link] SDK Init 链接生成失败:', e?.response?.data || e.message);
+    return null;
+  }
+}
+
+/**
  * Sumsub Webhook: applicantKytOnHold。触发范围见文件头注释——不再局限于 Unhosted Wallet 场景，
  * 只要能把这笔 onHold 交易的发起人反查到已登记的本公司客户，就自动尝试生成并发送 WebSDK 链接。
  * 其余 on-hold 场景（如入金预检交叉核对）均由既有的 incomingTransfer.handleOnHold /
@@ -273,20 +421,28 @@ async function trySdkInitLink(record, envName) {
  * on-hold scenarios (e.g. inbound precheck cross-validation) are handled in parallel by the existing
  * incomingTransfer.handleOnHold / freezeCoordinator.handleTrStatusChange, without interference.
  */
-async function handleOnHold(payload, envName) {
+async function handleOnHold(payload, envName, { force = false } = {}) {
   const kytTxnId = payload.kytTxnId;
-  if (!kytTxnId || handledKytTxnIds.has(kytTxnId)) return;
+  if (!kytTxnId) return { action: 'skipped', reason: 'no_kytTxnId' };
+  // force：入金陌生发送方的地址被确认激活后重新补救（inbound-whitelist-service.js）——绕过「已处理过 / 已发过
+  // WebSDK 链接」的去重，因为当时发过的链接要么只发给了内部、要么早已过期（Sumsub 链接默认 1 小时有效），
+  // 现在对手方邮箱已知，需要重新生成并发给对手方
+  // force: re-remediation after an unknown inbound sender's address has been confirmed and activated
+  // (inbound-whitelist-service.js) — bypasses the "already handled / WebSDK link already sent" dedup, since the
+  // link sent back then either only went to internal staff or expired long ago (Sumsub links last 1 hour by
+  // default); the counterparty email is known now, so a fresh link must be generated and sent to them
+  if (!force && handledKytTxnIds.has(kytTxnId)) return { action: 'skipped', reason: 'already_handled' };
 
   let record;
   try {
     record = await trService.getKytTransaction(kytTxnId, envName);
   } catch (e) {
     console.warn(`[onHold Remediation] 获取交易详情失败 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
-    return;
+    return { action: 'error', reason: 'fetch_record_failed' };
   }
 
   const direction = record?.data?.info?.direction;
-  if (direction !== 'out' && direction !== 'in') return; // 方向不明，不属于本场景 / direction unknown, out of scope
+  if (direction !== 'out' && direction !== 'in') return { action: 'skipped', reason: 'unknown_direction' }; // 方向不明，不属于本场景 / direction unknown, out of scope
 
   // 2026-09-23：这里原本有一道排除——若 kytTxnId 存在于 travel_rule_incoming_requests（F-19
   // 对手方预检表），就跳过本补救流程，理由是"预检场景不需要我方客户补交钱包归属验证"。
@@ -303,23 +459,31 @@ async function handleOnHold(payload, envName) {
   // effect: our own records that had been misregistered into that table matched it too, silently
   // suppressing remediation links/emails that should have been sent.
 
+  // 本公司客户收件人只服务于 SDK Init 兜底路径（通用确认邮件，不变）；钱包归属确认邮件改发对手方 +
+  // completionNotifyEmail，所以这里三个收件来源都查，任何一个有人收才继续往下生成链接。
+  // The company-client recipient now only serves the SDK Init fallback path (the generic confirmation
+  // email, unchanged); wallet-ownership confirmation emails go to the counterparty + completionNotifyEmail
+  // instead, so all three sources are looked up here, and link generation continues as long as at least
+  // one of them could receive something.
   const recipient = await resolveRecipient(kytTxnId, record.externalUserId);
-  if (!recipient?.email) {
-    console.warn(`[onHold Remediation] 未找到可用通知邮箱（发起人不是已登记本公司客户，或未配置通知邮箱），跳过 (kytTxnId=${kytTxnId})`);
+  const cptyEntries = await findCounterpartyEntries(record, envName, kytTxnId);
+  const opsEmail = await levelSettings.getCompletionNotifyEmail();
+  if (!recipient?.email && !cptyEntries.notifyEntry && !opsEmail) {
+    console.warn(`[onHold Remediation] 未找到可用通知邮箱（发起人不是已登记本公司客户，对手方钱包无通知邮箱，也未配置完成通知邮箱），跳过 (kytTxnId=${kytTxnId})`);
     handledKytTxnIds.add(kytTxnId); // 已尝试处理过，避免每次 webhook 重发都重新查一遍
-    return;
+    return { action: 'skipped', reason: 'no_recipient' };
   }
 
-  if (await alreadySentWebSdkLink(kytTxnId)) {
+  if (!force && await alreadySentWebSdkLink(kytTxnId)) {
     console.log(`[onHold Remediation] 已存在该交易的 WebSDK 链接记录（自动或手动生成过），跳过重复发送 (kytTxnId=${kytTxnId})`);
     handledKytTxnIds.add(kytTxnId);
-    return;
+    return { action: 'skipped', reason: 'link_already_sent' };
   }
 
   let linkResult = null;
   try {
     const actionResult = await tryActionBasedLink(record, kytTxnId, envName);
-    if (actionResult?.skip) { handledKytTxnIds.add(kytTxnId); return; } // action 已完成验证，onHold 另有原因，不生成任何链接
+    if (actionResult?.skip) { handledKytTxnIds.add(kytTxnId); return { action: 'skipped', reason: 'action_already_completed' }; } // action 已完成验证，onHold 另有原因，不生成任何链接
     linkResult = actionResult;
   } catch (e) {
     console.warn(`[onHold Remediation] 生成 Action 关联链接失败，尝试退回 SDK Init 兜底 (kytTxnId=${kytTxnId}):`, e?.response?.data || e.message);
@@ -336,7 +500,7 @@ async function handleOnHold(payload, envName) {
   if (!linkResult) {
     console.warn(`[onHold Remediation] 两种方式均未能生成 WebSDK 链接，放弃本次自动通知 (kytTxnId=${kytTxnId})`);
     handledKytTxnIds.add(kytTxnId);
-    return;
+    return { action: 'error', reason: 'no_link_generated' };
   }
 
   const txnInfoForEmail = {
@@ -390,24 +554,48 @@ async function handleOnHold(payload, envName) {
   // immediately after being generated (with emailSent/emailError fields), and marked handled — a
   // failed send is not auto-retried (to avoid endlessly regenerating links), but the record is
   // queryable, and compliance staff can resend via card 2.5's manual button or the link in the record.
-  let emailSent = false;
-  let emailError = null;
-  try {
-    if (linkResult.template === 'walletVerification') {
-      await notify.sendWalletVerificationEmail({ toEmail: recipient.email, toName: recipient.name, sdkUrl: linkResult.url, txnInfo: txnInfoForEmail });
-    } else {
-      await notify.sendTransactionEmail({ toEmail: recipient.email, toName: recipient.name, sdkUrl: linkResult.url, txnInfo: txnInfoForEmail });
+  // 逐个收件人发送并各自 try/catch：一个失败不影响其它收件人。emailSent 要求"至少有一封发出且全部
+  // 成功"，emailTo 是实际尝试发送的地址（逗号分隔，前端状态历史按字符串展示）。
+  // Sends to each recipient with its own try/catch: one failure doesn't affect the others. emailSent
+  // requires "at least one sent and every one succeeded"; emailTo is the addresses actually attempted
+  // (comma-separated — the frontend status history renders it as a string).
+  let deliveries;
+  if (linkResult.template === 'walletVerification') {
+    deliveries = buildWalletVerificationDeliveries({ ...cptyEntries, opsEmail });
+    if (!cptyEntries.notifyEntry) {
+      console.warn(`[onHold Remediation] 对手方钱包没有通知邮箱 client_notify_email，链接不会发给对手方，仅${opsEmail ? '抄送完成通知邮箱并提示补录' : '记录（也未配置完成通知邮箱，无人会收到）'} (kytTxnId=${kytTxnId}, wallet=${cptyEntries.walletAddress}, entryFound=${!!cptyEntries.anyEntry})`);
     }
-    emailSent = true;
-  } catch (e) {
-    emailError = e?.response?.data || e.message;
-    console.error(`[onHold Remediation] 链接已生成但邮件发送失败，需人工核实/补发 (kytTxnId=${kytTxnId}, url=${linkResult.url}):`, emailError);
+  } else if (recipient?.email) {
+    deliveries = [{ toEmail: recipient.email, toName: recipient.name, role: 'client' }];
+  } else {
+    deliveries = [];
   }
+
+  const errors = [];
+  let sentCount = 0;
+  for (const d of deliveries) {
+    try {
+      if (linkResult.template === 'walletVerification') {
+        await notify.sendWalletVerificationEmail({ toEmail: d.toEmail, toName: d.toName, sdkUrl: linkResult.url, txnInfo: txnInfoForEmail, recipientRole: 'counterparty', noticeText: d.noticeText });
+      } else {
+        await notify.sendTransactionEmail({ toEmail: d.toEmail, toName: d.toName, sdkUrl: linkResult.url, txnInfo: txnInfoForEmail });
+      }
+      sentCount++;
+    } catch (e) {
+      const msg = e?.response?.data || e.message;
+      errors.push(`${d.toEmail}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+      console.error(`[onHold Remediation] 链接已生成但邮件发送失败，需人工核实/补发 (kytTxnId=${kytTxnId}, to=${d.toEmail}, role=${d.role}, url=${linkResult.url}):`, msg);
+    }
+  }
+  if (!deliveries.length) errors.push('no recipient (no counterparty client_notify_email and no completionNotifyEmail configured)');
+  const emailSent = deliveries.length > 0 && sentCount === deliveries.length;
+  const emailError = errors.length ? errors.join('; ') : null;
+  const emailTo = deliveries.map(d => d.toEmail).join(', ') || null;
 
   await trStatusEvents.record({
     kytTxnId, txnId: record.data?.txnId, env: envName,
     eventType: 'websdk_link',
-    rawPayload: { url: linkResult.url, viaAction: linkResult.template === 'walletVerification', auto: true, emailTo: recipient.email, emailSent, emailError },
+    rawPayload: { url: linkResult.url, viaAction: linkResult.template === 'walletVerification', auto: true, emailTo, emailSent, emailError },
   });
 
   // 命中公司出金自动化场景时，把监控面板的 tr_outcome 推进为 on_hold（复用既有更新函数，
@@ -422,10 +610,11 @@ async function handleOnHold(payload, envName) {
 
   handledKytTxnIds.add(kytTxnId);
   if (emailSent) {
-    console.log(`[onHold Remediation] WebSDK 链接已发送 (kytTxnId=${kytTxnId}, to=${recipient.email}, via=${linkResult.template})`);
+    console.log(`[onHold Remediation] WebSDK 链接已发送 (kytTxnId=${kytTxnId}, to=${emailTo}, via=${linkResult.template})`);
   } else {
     console.warn(`[onHold Remediation] 链接已生成但发信失败，已记录到状态历史供人工核对/补发 (kytTxnId=${kytTxnId})`);
   }
+  return { action: emailSent ? 'sent' : 'send_failed', template: linkResult.template, emailTo, emailSent, emailError };
 }
 
-module.exports = { handleOnHold };
+module.exports = { handleOnHold, buildWalletVerificationDeliveries, findCounterpartyEntries, isSumsubUrl, generateActionLink, generateSumsubGenericLink };

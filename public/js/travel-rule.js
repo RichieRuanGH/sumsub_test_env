@@ -2835,6 +2835,9 @@ async function saveCounterpartyDirectoryEntry() {
     cryptoChain: v('cpd-chain') || undefined,
     vaspInternalId: v('cpd-vasp') || undefined,
     externalUserId: v('cpd-external-user-id') || undefined,
+    // 编辑时必须带空串：undefined 会被 JSON 丢掉，后端就没法把已有邮箱清空
+    // Send an empty string on edit: undefined is dropped by JSON, leaving the backend unable to clear an existing email
+    clientNotifyEmail: v('cpd-client-notify-email'),
     fireblocksWorkspaceId: v('cpd-ws') || undefined,
     companyClientId: v('cpd-client') || undefined,
     // env 不再由表单单独选择，改由服务端按页面顶部凭证选择解析（PATCH 更新时服务端本就不处理
@@ -2891,6 +2894,7 @@ function editCounterpartyDirectoryEntry(id) {
   g('cpd-ws').value       = e.fireblocks_workspace_id || '';
   g('cpd-client').value   = e.company_client_id || '';
   g('cpd-notes').value    = e.notes || '';
+  g('cpd-client-notify-email').value = e.client_notify_email || '';
 
   g('cpd-save-btn').textContent = '💾 更新';
   g('cpd-cancel-btn').style.display = '';
@@ -2985,6 +2989,7 @@ function renderCounterpartyDirectoryList(list, total, page) {
         <th style="padding:6px 4px">币种</th>
         <th style="padding:6px 4px">链</th>
         <th style="padding:6px 4px">Workspace</th>
+        <th style="padding:6px 4px">对方通知邮箱</th>
         <th style="padding:6px 4px">关联客户</th><th style="padding:6px 4px"></th>
       </tr></thead>
       <tbody>
@@ -2999,6 +3004,7 @@ function renderCounterpartyDirectoryList(list, total, page) {
             <td style="padding:6px 4px;white-space:nowrap">${e.currency_code || '-'}</td>
             <td style="padding:6px 4px;white-space:nowrap">${e.crypto_chain || '-'}</td>
             <td style="padding:6px 4px" title="${e.fireblocks_workspace_id || ''}">${e.fireblocks_workspace_id ? fbWorkspaceLabel(e.fireblocks_workspace_id) : '-'}</td>
+            <td style="padding:6px 4px;word-break:break-all">${e.client_notify_email || '<span style="color:#f59e0b">未填</span>'}</td>
             <td style="padding:6px 4px">${e.company_client_id ? '#' + e.company_client_id : '-'}</td>
             <td style="padding:6px 4px;white-space:nowrap">
               <button class="btn g" style="font-size:11px;padding:3px 10px" onclick="editCounterpartyDirectoryEntry(${e.id})">✏️</button>

@@ -1170,6 +1170,12 @@ async function handleTrWebhookPayload(payload, envName) {
     // travelRuleInfo.status='awaitingCounterparty' — recorded the same way so staff see "⏳ hold,
     // awaiting counterparty response" in the panel instead of no status at all
     await freezeCoordinator.recordTravelRuleOutcome(payload, envName);
+    // 内部通知：awaitingUser（例如对手方 VASP 找不到）只发给完成通知邮箱，不发给本公司客户或对手方，有补救链接就带上
+    // （见 tr-application-notify-service.js 的 notifyAwaitingUser）。此前这个事件只记日志，不发任何邮件。
+    // Internal notice: awaitingUser (e.g. counterparty VASP not found) goes only to the completion mailbox, never
+    // to the company client or the counterparty, with a remediation link when one exists (see notifyAwaitingUser
+    // in tr-application-notify-service.js). This event used to only log, sending no email at all.
+    await trApplicationNotify.notifyAwaitingUser(payload, trDetail, envName);
   } else if (trType === 'applicantCreated') {
     // Applicant 创建确认 → 登记表 PostgreSQL 持久化流程的第一个条件（见 applicant-persistence-service.js）
     // Applicant creation confirmed → the first condition of the registration-table PostgreSQL persistence flow (see applicant-persistence-service.js)

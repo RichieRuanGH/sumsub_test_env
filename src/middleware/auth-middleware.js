@@ -25,10 +25,53 @@ const auditLogService = require('../services/audit-log-service');
 const EXEMPT_PATHS = [
   '/health', '/login.html', '/auth/login', '/auth/logout', '/auth/me',
   '/api/tr/webhook', '/api/fireblocks/webhook',
+  // 对手方确认链接：页面 + 公开接口，凭链接里的 token 访问单条记录（见 counterparty-confirm-routes.js）
+  // Counterparty confirm link: the page + its public endpoint, single-record access by the link's token (see counterparty-confirm-routes.js)
+  '/counterparty-confirm.html', '/js/counterparty-confirm.js', '/api/public/counterparty-confirm',
 ];
 
+/**
+ * 路径里带「回到上级目录」的写法（.. 或它的编码形式、反斜杠）：绝不放行，也不当作免登录 / 受限账号白名单里的路径。
+ * 否则 `/counterparty-confirm.html/../travel-rule.html` 这类请求会因为前缀匹配被当成免登录路径，随后 express.static
+ * 把 .. 解析回 public/ 下的受保护页面——登录墙就被绕过了（此前 `/login.html/../…` 就有这个问题）。
+ * A path carrying a "back to the parent directory" form (.. or its encoded forms, a backslash) is never let through and
+ * never counts as an exempt / restricted-role-allowed path. Otherwise a request like
+ * `/counterparty-confirm.html/../travel-rule.html` would be taken as an exempt path by the prefix match and
+ * express.static would then resolve the .. back to a protected page under public/ — bypassing the login wall (the
+ * earlier `/login.html/../…` had the same problem).
+ */
+function hasTraversal(path) {
+  return /(^|\/)\.\.(\/|$)/.test(path) || /%2e|%2f|%5c/i.test(path) || path.includes('\\');
+}
+
+/**
+ * 路径是否免登录：写明具体文件的条目（最后一段带扩展名，如 /login.html）只做精确匹配；目录 / 路由条目（如
+ * /api/tr/webhook）允许其下的子路径。含 .. 的一律不免登录。
+ * Is the path login-exempt: an entry naming a concrete file (a last segment with an extension, e.g. /login.html)
+ * matches exactly only; a directory / route entry (e.g. /api/tr/webhook) also allows sub-paths beneath it. Anything
+ * containing .. is never exempt.
+ */
 function isExempt(path) {
-  return EXEMPT_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
+  if (hasTraversal(path)) return false;
+  return EXEMPT_PATHS.some((p) => path === p || (!/\.[A-Za-z0-9]+$/.test(p) && path.startsWith(`${p}/`)));
+}
+
+// 'counterparty_only' 角色的访问白名单：只有「已录入对手方管理」页本身、它引用的两个脚本、以及它的接口。
+// 其余一律拒绝——页面请求跳回 /counterparties.html，API 请求返回 403。
+// Access allowlist for the 'counterparty_only' role: the "Entered Counterparties" page itself, the two
+// scripts it loads, and its APIs. Everything else is refused — page requests bounce back to
+// /counterparties.html, API requests get 403.
+const COUNTERPARTY_ONLY_HOME = '/counterparties.html';
+const COUNTERPARTY_ONLY_PAGE_PATHS = [COUNTERPARTY_ONLY_HOME, '/js/counterparties.js', '/js/dom-utils.js'];
+const COUNTERPARTY_ONLY_API_PREFIXES = ['/api/counterparties'];
+
+/** 纯函数：该角色能否访问这个路径。role 为空（旧 session 没有 role 字段）按 admin 处理 / Pure: may this role access the path? An empty role (old sessions have none) counts as admin */
+function isAllowedForRole(role, path) {
+  if (!role || role === 'admin') return true;
+  if (role !== 'counterparty_only') return false;
+  if (hasTraversal(path)) return false;
+  if (COUNTERPARTY_ONLY_PAGE_PATHS.includes(path)) return true;
+  return COUNTERPARTY_ONLY_API_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`));
 }
 
 /** AUTH_ENABLED=false 时整个中间件直接放行——见 config.js 里 auth.enabled 的注释 */
@@ -36,12 +79,23 @@ function isExempt(path) {
 function requireAuth(req, res, next) {
   if (!config.auth.enabled) return next();
   if (isExempt(req.path)) return next();
-  if (req.session?.user) return next();
+  const user = req.session?.user;
+  if (user) {
+    if (isAllowedForRole(user.role, req.path)) return next();
+    if (req.path.startsWith('/api/')) {
+      return res.status(403).json({ success: false, error: 'Forbidden for this account' });
+    }
+    return res.redirect(COUNTERPARTY_ONLY_HOME);
+  }
 
   if (req.path.startsWith('/api/')) {
     return res.status(401).json({ success: false, error: 'Not authenticated' });
   }
-  return res.redirect('/login.html');
+  // 带上 next：登录成功后回到原来要去的页面（login.html 会校验 next 只能是本站相对路径）
+  // Carries next so a successful login returns to the page originally requested (login.html validates
+  // that next is a same-site relative path)
+  const next_ = req.method === 'GET' ? `?next=${encodeURIComponent(req.originalUrl)}` : '';
+  return res.redirect(`/login.html${next_}`);
 }
 
 /**
@@ -88,4 +142,4 @@ function auditLog(req, res, next) {
   next();
 }
 
-module.exports = { requireAuth, auditLog };
+module.exports = { requireAuth, auditLog, isAllowedForRole, isExempt };

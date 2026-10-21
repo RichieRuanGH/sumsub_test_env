@@ -101,6 +101,10 @@ app.use(auditLog);
 
 app.use(express.static('public'));
 app.use(cors());
+// 访问日志里把 ?token=… 打码：对手方确认链接的 token 就是访问凭证，不能留在容器日志里
+// Mask ?token=… in the access log: the counterparty confirm link's token is the access credential
+// and must not linger in container logs
+morgan.token('url', req => (req.originalUrl || req.url || '').replace(/([?&]token=)[^&]*/g, '$1***'));
 app.use(morgan('dev'));
 
 // ── 路由 ─────────────────────────────────────────────────
@@ -110,6 +114,7 @@ const trRouter            = require('./routes/tr-routes');
 const walletRouter        = require('./routes/wallet-routes');
 const companyClientRouter = require('./routes/company-client-routes');
 const counterpartyDirectoryRouter = require('./routes/counterparty-directory-routes');
+const counterpartyConfirmRouter   = require('./routes/counterparty-confirm-routes');
 const mailSettingsRouter   = require('./routes/mail-settings-routes');
 const levelSettingsRouter  = require('./routes/level-settings-routes');
 const auditLogRouter       = require('./routes/audit-log-routes');
@@ -118,6 +123,9 @@ app.use('/api/tr', trRouter);
 app.use('/api/wallet', walletRouter);
 app.use('/api/company-clients', companyClientRouter);
 app.use('/api/counterparties', counterpartyDirectoryRouter);
+// 免登录公开接口（auth-middleware.js 的 EXEMPT_PATHS 放行），只能凭链接 token 读写单条记录
+// Login-free public endpoints (allowlisted in auth-middleware.js's EXEMPT_PATHS), single-record access via the link token only
+app.use('/api/public/counterparty-confirm', counterpartyConfirmRouter);
 app.use('/api/mail-settings', mailSettingsRouter);
 app.use('/api/level-settings', levelSettingsRouter);
 app.use('/api/audit-log', auditLogRouter);
@@ -302,5 +310,8 @@ Promise.all([
     app.listen(PORT, () => {
       console.log(`✅ Server: http://localhost:${PORT}`);
       console.log(`🔑 Token: ${!!config.sumsub.appToken} | Secret: ${!!config.sumsub.secretKey}`);
+      // 入金陌生发送方「超过 N 天仍未白名单」的提醒（INBOUND_REMINDER_DAYS，默认 3，0 关闭）
+      // Reminder for inbound unknown senders still "not whitelisted after N days" (INBOUND_REMINDER_DAYS, default 3, 0 disables)
+      require('./services/inbound-whitelist-service').startReminderScheduler();
     });
   });

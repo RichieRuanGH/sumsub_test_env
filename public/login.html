@@ -66,12 +66,26 @@
 // never flashes) or reveals the form — avoiding a "flash of the form, then immediately navigated
 // away" glitch. A request failure (network hiccup, etc.) is treated as not-logged-in and reveals the
 // form, rather than leaving the page stuck blank.
+// 登录后去哪儿：优先回到被登录墙拦下的原页面（?next=…），没有就按角色给默认首页。next 只接受本站
+// 相对路径（以单个 / 开头；拒绝 //host、/\host 这类可被用来跳去外站的写法，也不回跳登录页自己）；
+// 即使 next 指向账号无权访问的页面，服务端也会把它弹回该账号的首页，这里不需要判断权限。
+// Where to go after login: back to the page the login wall intercepted (?next=…) if any, otherwise a
+// role-based default home. next only accepts a same-site relative path (a single leading /; rejects
+// //host and /\host style values that could bounce to another site, and never loops back to the login
+// page itself); even if next points to a page the account may not access, the server bounces it to
+// that account's home, so no permission check is needed here.
+function landingFor(user) {
+  const next = new URLSearchParams(location.search).get('next') || '';
+  if (/^\/(?![\/\\])/.test(next) && !next.startsWith('/login.html')) return next;
+  return user && user.role === 'counterparty_only' ? '/counterparties.html' : '/travel-rule.html';
+}
+
 (async () => {
   try {
     const resp = await fetch('/auth/me');
     const data = await resp.json();
     if (data.success && data.data) {
-      location.replace('/travel-rule.html');
+      location.replace(landingFor(data.data));
       return;
     }
   } catch (_) { /* 网络异常，按未登录处理，往下走显示登录表单 / network error, treat as not logged in and fall through to show the form */ }
@@ -96,7 +110,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     });
     const data = await resp.json();
     if (!data.success) throw new Error(data.error || '登录失败');
-    location.href = '/travel-rule.html';
+    location.href = landingFor(data.data);
   } catch (err) {
     errEl.textContent = err.message;
     errEl.style.display = '';

@@ -133,7 +133,7 @@ class NotificationService {
     <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">Please complete confirmation before the link expires</p>
   </td></tr>
   <tr><td style="padding:32px">
-    <p style="color:#374151;font-size:15px;margin:0 0 12px">Hi ${name},</p>
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Dear ${name},</p>
     <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
       We've detected an <strong>${dirLabel.toLowerCase()}</strong> transaction on your account. Per Travel Rule compliance requirements, we need you to complete an information confirmation.
     </p>
@@ -205,7 +205,7 @@ class NotificationService {
 
     const html = this.buildSDKEmailHtml({ toName, sdkUrl, amount, currencyCode, direction, fromWallet, toWallet, txnId });
     const text = [
-      `Hi ${name},`,
+      `Dear ${name},`,
       '',
       `Please click the link below to complete your ${dirLabel.toLowerCase()} Travel Rule confirmation:`,
       sdkUrl,
@@ -238,7 +238,7 @@ class NotificationService {
    * structure with overridable title/copy/button text, avoiding a full template duplication for
    * the latter.
    */
-  buildTransactionEmailHtml({ dirLabel, isOut, sdkUrl, amount, currencyCode, fromWallet, toWallet, txnId, toName, headerTitle, headerSubtitle, introText, buttonText }) {
+  buildTransactionEmailHtml({ dirLabel, isOut, sdkUrl, amount, currencyCode, fromWallet, toWallet, txnId, toName, headerTitle, headerSubtitle, introText, buttonText, noticeText }) {
     const color = isOut ? '#f59e0b' : '#10b981';
     // 纯色兜底,见 buildSDKEmailHtml() 里 headerBgColor 的同一条注释
     // Solid-color fallback, same rationale as headerBgColor in buildSDKEmailHtml()
@@ -248,7 +248,15 @@ class NotificationService {
       : 'linear-gradient(135deg,#10b981,#059669)';
     const btnColor = isOut ? '#4f6ef7' : '#10b981';
     const ttlHours = Math.round((this.config.sdkTtlSecs || 3600) / 3600);
-    const name = this.greetingName(toName);
+    // 称呼可能是对手方公司全称（如 "Smith & Sons"），进 HTML 前转义
+    // The greeting may be a counterparty company's full name (e.g. "Smith & Sons"), escaped before going into HTML
+    const name = String(this.greetingName(toName)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // noticeText：置顶的醒目提示条（纯文本，这里转义），供内部抄送副本说明"这份链接发给了谁/没发给任何人"
+    // noticeText: a prominent banner at the top (plain text, escaped here), used by the internal copy to
+    // say who the link went to — or that it went to nobody
+    const noticeSection = noticeText
+      ? `<p style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e;font-size:13px;line-height:1.6;margin:0 0 20px;padding:10px 14px">${String(noticeText).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`
+      : '';
 
     const actionSection = sdkUrl
       ? `<table width="100%" cellpadding="0" cellspacing="0">
@@ -277,7 +285,8 @@ class NotificationService {
     <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${headerSubtitle || (sdkUrl ? 'Please complete confirmation before the link expires' : 'An automated transaction notice')}</p>
   </td></tr>
   <tr><td style="padding:32px">
-    <p style="color:#374151;font-size:15px;margin:0 0 12px">Hi ${name},</p>
+    ${noticeSection}
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Dear ${name},</p>
     <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
       ${introText || `We've detected an <strong>${dirLabel.toLowerCase()}</strong> transaction on your account. Per Travel Rule compliance requirements, ${sdkUrl ? 'we need you to complete an information confirmation.' : 'this transaction has been recorded in our system.'}`}
     </p>
@@ -350,7 +359,7 @@ class NotificationService {
     });
 
     const text = [
-      `Hi ${name},`,
+      `Dear ${name},`,
       '',
       sdkUrl
         ? `Please click the link below to complete your ${dirLabel.toLowerCase()} Travel Rule confirmation:\n${sdkUrl}`
@@ -391,7 +400,7 @@ class NotificationService {
    * endpoint's link field) — hence a separate method rather than a branch inside
    * sendTransactionEmail.
    */
-  async sendWalletVerificationEmail({ toEmail, toName, sdkUrl, txnInfo = {} }) {
+  async sendWalletVerificationEmail({ toEmail, toName, sdkUrl, txnInfo = {}, recipientRole = 'client', noticeText }) {
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -416,23 +425,37 @@ class NotificationService {
     const unhostedSide = isOut ? 'receiving' : 'sending';
     const unhostedAddr = isOut ? txnInfo.toWallet : txnInfo.fromWallet;
 
+    // recipientRole='counterparty'：收件人是持有该钱包的对手方（而非发起这笔交易的我方客户），
+    // 文案改成"请确认该钱包归你所有"，不再说"你的一笔交易"。默认 'client' 保持原文案不变。
+    // recipientRole='counterparty': the recipient is the counterparty holding the wallet (not our own
+    // client who initiated the transaction), so the copy asks "please confirm this wallet is yours"
+    // instead of "one of your transactions". The default 'client' keeps the original copy unchanged.
+    const isCpty = recipientRole === 'counterparty';
+    const introText = isCpty
+      ? `An <strong>${dirLabel.toLowerCase()}</strong> transaction involves a wallet registered under your name, which could not be automatically attributed to a VASP (Unhosted Wallet). Per Travel Rule compliance requirements, we need you to confirm that this wallet belongs to you before the transaction can proceed.`
+      : `We've detected that the ${unhostedSide} wallet on one of your <strong>${dirLabel.toLowerCase()}</strong> transactions could not be automatically attributed to a VASP (Unhosted Wallet). Per Travel Rule compliance requirements, wallet ownership verification is required before this transaction can proceed.`;
+    const textIntro = isCpty
+      ? `An ${dirLabel.toLowerCase()} transaction involves a wallet registered under your name, which could not be automatically attributed to a VASP (Unhosted Wallet). Please confirm that this wallet belongs to you before the transaction can proceed:`
+      : `We've detected that the ${unhostedSide} wallet on one of your ${dirLabel.toLowerCase()} transactions could not be automatically attributed to a VASP (Unhosted Wallet). Please complete ownership verification before this transaction can proceed:`;
+
     const html = this.buildTransactionEmailHtml({
-      dirLabel, isOut, sdkUrl, toName,
+      dirLabel, isOut, sdkUrl, toName, noticeText,
       amount: txnInfo.amount,
       currencyCode: txnInfo.currencyCode,
       fromWallet: txnInfo.fromWallet,
       toWallet: txnInfo.toWallet,
       txnId: txnInfo.txnId,
-      headerTitle: '🔐 Unhosted Wallet Ownership Verification',
+      headerTitle: isCpty ? '🔐 Wallet Ownership Confirmation' : '🔐 Unhosted Wallet Ownership Verification',
       headerSubtitle: 'Please complete verification before the link expires — the transaction cannot proceed otherwise',
-      introText: `We've detected that the ${unhostedSide} wallet on one of your <strong>${dirLabel.toLowerCase()}</strong> transactions could not be automatically attributed to a VASP (Unhosted Wallet). Per Travel Rule compliance requirements, wallet ownership verification is required before this transaction can proceed.`,
-      buttonText: 'Complete Wallet Ownership Verification →',
+      introText,
+      buttonText: isCpty ? 'Confirm Wallet Ownership →' : 'Complete Wallet Ownership Verification →',
     });
 
     const text = [
-      `Hi ${name},`,
+      noticeText ? `[${noticeText}]\n` : '',
+      `Dear ${name},`,
       '',
-      `We've detected that the ${unhostedSide} wallet on one of your ${dirLabel.toLowerCase()} transactions could not be automatically attributed to a VASP (Unhosted Wallet). Please complete ownership verification before this transaction can proceed:`,
+      textIntro,
       sdkUrl,
       '',
       `Amount: ${txnInfo.amount} ${txnInfo.currencyCode}`,
@@ -445,12 +468,322 @@ class NotificationService {
     const info = await this.getMailer().sendMail({
       from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
       to: this.formatRecipients(toEmail, toName),
-      subject: '[Travel Rule] Please Complete Unhosted Wallet Ownership Verification',
+      subject: isCpty ? '[Travel Rule] Please Confirm Wallet Ownership' : '[Travel Rule] Please Complete Unhosted Wallet Ownership Verification',
       html,
       text,
     });
     console.log(`[NotificationModule] Unhosted Wallet 验证邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
     return info;
+  }
+
+  /**
+   * 对手方确认提醒邮件：新白名单 / 入金新发现的对手方条目缺 client notify email 时，发给关联的本公司
+   * 客户，邮件里的 link 是仅限这条记录的确认页链接（见 counterparty-confirm-service.js）。
+   * entryInfo: { walletAddress, walletName?, currencyCode?, cryptoChain?, identity?, reasonText }
+   * noticeText（可选）：置顶提示条，供抄送运营的副本说明收件情况。
+   *
+   * Counterparty confirmation reminder: sent to the linked company client when a new whitelisted wallet /
+   * inbound-discovered counterparty entry lacks a client notify email; the link is the confirm page
+   * scoped to that single record (see counterparty-confirm-service.js).
+   * entryInfo: { walletAddress, walletName?, currencyCode?, cryptoChain?, identity?, reasonText }
+   * noticeText (optional): a banner at the top, used by the ops copy to explain who it reached.
+   */
+  async sendCounterpartyConfirmEmail({ toEmail, toName, link, entryInfo = {}, noticeText }) {
+    if (!this.isConfigured()) {
+      console.warn('[NotificationModule] 邮件未配置,跳过发送');
+      return null;
+    }
+    const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const name = this.greetingName(toName);
+    const ttlDays = parseInt(process.env.CONFIRM_LINK_TTL_DAYS, 10) > 0 ? parseInt(process.env.CONFIRM_LINK_TTL_DAYS, 10) : 7;
+    const asset = [entryInfo.currencyCode, entryInfo.cryptoChain].filter(Boolean).join(' · ');
+    // 冲突确认：同一地址 + 资产已有一份不同的信息，把「现有」和「最新」并排摆给客户，由客户在确认页二选一
+    // Conflict confirmation: the same address + asset already has different details; "existing" and "latest" are
+    // put side by side for the client, who picks one on the confirm page
+    const cf = entryInfo.conflict || null;
+    const rows = [
+      ['Wallet address', `<span style="font-family:monospace;font-size:11px;word-break:break-all">${esc(entryInfo.walletAddress)}</span>`],
+      entryInfo.walletName ? ['Wallet name', esc(entryInfo.walletName)] : null,
+      asset ? ['Asset / chain', esc(asset)] : null,
+      cf
+        ? ['Existing information', esc([cf.existingIdentity || '(no name)', cf.existingEmail].filter(Boolean).join(' · '))]
+        : (entryInfo.identity ? ['Identity on file', esc(entryInfo.identity)] : null),
+      cf ? ['Latest information', esc(cf.latestIdentity || '(no name)')] : null,
+    ].filter(Boolean);
+    const rowsHtml = rows.map(([k, v], i) => `
+      <tr${i % 2 === 0 ? ' style="background:#f8fafc"' : ''}>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%${i ? ';border-top:1px solid #e5e7eb' : ''}">${k}</td>
+        <td style="padding:10px 16px;font-size:14px;color:#1a1a2e${i ? ';border-top:1px solid #e5e7eb' : ''}">${v}</td>
+      </tr>`).join('');
+    const notice = noticeText
+      ? `<p style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e;font-size:13px;line-height:1.6;margin:0 0 20px;padding:10px 14px">${esc(noticeText)}</p>`
+      : '';
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"/></head>
+<body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr><td align="center" style="padding:32px 16px">
+<table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
+  <tr><td style="background-color:#1a1a2e;background:linear-gradient(135deg,#1a1a2e,#16213e);padding:28px 32px">
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">${cf ? '📇 Different Details Received for a Known Wallet' : '📇 Please Confirm a Counterparty Wallet'}</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${cf ? 'Please choose which details to keep' : 'Your confirmation is needed to complete the counterparty details'}</p>
+  </td></tr>
+  <tr><td style="padding:32px">
+    ${notice}
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Dear ${esc(name)},</p>
+    <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
+      ${esc(entryInfo.reasonText || 'A new counterparty wallet was recorded.')}
+      ${cf
+        ? 'Please open the link and choose whether to use the latest information (it will overwrite the existing record) or keep the existing information (the latest is discarded).'
+        : 'Please review the details below and confirm who owns this wallet, and which email address should receive wallet-ownership requests for it.'}
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">${rowsHtml}</table>
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px">
+      <a href="${esc(link)}" style="display:inline-block;background:#4f6ef7;color:#fff;padding:14px 36px;border-radius:10px;text-decoration:none;font-weight:700;font-size:15px">${cf ? 'Review and Decide →' : 'Review and Confirm →'}</a>
+    </td></tr></table>
+    <p style="color:#9ca3af;font-size:12px;text-align:center;margin:8px 0 0">
+      This link works for this wallet only and expires in <strong>${ttlDays} day(s)</strong> · Contact support if you have any questions
+    </p>
+  </td></tr>
+  <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+
+    const text = [
+      noticeText ? `[${noticeText}]\n` : '',
+      `Dear ${name},`,
+      '',
+      cf
+        ? `${entryInfo.reasonText} Please open the link and choose whether to use the latest information (it overwrites the existing record) or keep the existing information:`
+        : `${entryInfo.reasonText || 'A new counterparty wallet was recorded.'} Please review the details and confirm who owns this wallet, and which email address should receive wallet-ownership requests for it:`,
+      link,
+      '',
+      `Wallet address: ${entryInfo.walletAddress || '-'}`,
+      entryInfo.walletName ? `Wallet name: ${entryInfo.walletName}` : '',
+      asset ? `Asset / chain: ${asset}` : '',
+      cf ? `Existing information: ${[cf.existingIdentity || '(no name)', cf.existingEmail].filter(Boolean).join(' · ')}` : '',
+      cf ? `Latest information: ${cf.latestIdentity || '(no name)'}` : '',
+      !cf && entryInfo.identity ? `Identity on file: ${entryInfo.identity}` : '',
+      '',
+      `This link works for this wallet only and expires in ${ttlDays} day(s).`,
+    ].filter(v => v !== '' || false).join('\n');
+
+    const info = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail, toName),
+      subject: cf ? '[Travel Rule] Please Review Conflicting Counterparty Details' : '[Travel Rule] Please Confirm a Counterparty Wallet',
+      html,
+      text,
+    });
+    console.log(`[NotificationModule] 对手方确认邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
+    return info;
+  }
+
+  /**
+   * 新白名单「已自动沿用通知邮箱」的告知邮件：同一个白名单名称下新增了一个钱包地址，它的客户信息和对手方通知邮箱是
+   * 自动沿用同名下已有记录的——这封邮件只是告知，**没有确认链接**，客户不需要操作；信息有误或需要修改时，请登录
+   * Counterparty Management 页面更改（pageUrl 是该页面的地址，需要登录）。noticeText（可选）是置顶提示条，供抄送
+   * 内部的那份说明收件情况。
+   * entryInfo: { walletAddress, walletName, currencyCode, cryptoChain, identity, notifyEmail }
+   * Informational email for "a new whitelist entry whose notification email was reused automatically": a new wallet
+   * address was added under an existing whitelist name, and its customer details and counterparty notification email
+   * were carried over from the existing record(s) under that name — this email only informs, it has **no confirmation
+   * link** and needs no action; if anything is wrong or needs changing, please sign in to the Counterparty Management
+   * page to change it (pageUrl is that page's address, login required). noticeText (optional) is a banner at the top,
+   * used by the internal copy to explain who it reached.
+   */
+  async sendWhitelistAutoFilledEmail({ toEmail, toName, entryInfo = {}, pageUrl, noticeText }) {
+    if (!this.isConfigured()) {
+      console.warn('[NotificationModule] 邮件未配置,跳过发送');
+      return null;
+    }
+    const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const name = this.greetingName(toName);
+    const asset = [entryInfo.currencyCode, entryInfo.cryptoChain].filter(Boolean).join(' · ');
+    const rows = [
+      entryInfo.walletName ? ['Whitelist name', esc(entryInfo.walletName)] : null,
+      ['Wallet address', `<span style="font-family:monospace;font-size:11px;word-break:break-all">${esc(entryInfo.walletAddress)}</span>`],
+      asset ? ['Asset / network', esc(asset)] : null,
+      ['Customer details', esc(entryInfo.identity || '—')],
+      ['Notification email', esc(entryInfo.notifyEmail || '—')],
+    ].filter(Boolean);
+    const rowsHtml = rows.map(([k, v], i) => `
+      <tr${i % 2 === 0 ? ' style="background:#f8fafc"' : ''}>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%${i ? ';border-top:1px solid #e5e7eb' : ''}">${k}</td>
+        <td style="padding:10px 16px;font-size:14px;color:#1a1a2e${i ? ';border-top:1px solid #e5e7eb' : ''}">${v}</td>
+      </tr>`).join('');
+    const notice = noticeText
+      ? `<p style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e;font-size:13px;line-height:1.6;margin:0 0 20px;padding:10px 14px">${esc(noticeText)}</p>`
+      : '';
+    const intro = 'A new whitelist entry has been added. Because it sits under a whitelist name that is already registered, its customer details and notification email were filled in automatically from the existing record under the same whitelist name. No action is required.';
+    const change = 'If any of this needs to be changed, please sign in to the Counterparty Management page and update it there.';
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"/></head>
+<body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr><td align="center" style="padding:32px 16px">
+<table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
+  <tr><td style="background-color:#1a1a2e;background:linear-gradient(135deg,#1a1a2e,#16213e);padding:28px 32px">
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">📇 New Whitelist Entry Added</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">For your information — customer details were filled in automatically</p>
+  </td></tr>
+  <tr><td style="padding:32px">
+    ${notice}
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Dear ${esc(name)},</p>
+    <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">${esc(intro)}</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">${rowsHtml}</table>
+    <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">${esc(change)}</p>
+    ${pageUrl ? `<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:8px">
+      <a href="${esc(pageUrl)}" style="display:inline-block;background:#4f6ef7;color:#fff;padding:14px 36px;border-radius:10px;text-decoration:none;font-weight:700;font-size:15px">Open Counterparty Management →</a>
+    </td></tr></table>` : ''}
+  </td></tr>
+  <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+
+    const text = [
+      noticeText ? `[${noticeText}]\n` : '',
+      `Dear ${name},`,
+      '',
+      intro,
+      '',
+      entryInfo.walletName ? `Whitelist name: ${entryInfo.walletName}` : '',
+      `Wallet address: ${entryInfo.walletAddress || '-'}`,
+      asset ? `Asset / network: ${asset}` : '',
+      `Customer details: ${entryInfo.identity || '-'}`,
+      `Notification email: ${entryInfo.notifyEmail || '-'}`,
+      '',
+      change,
+      pageUrl ? `Counterparty Management: ${pageUrl}` : '',
+    ].filter(v => v !== '').join('\n');
+
+    const info = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail, toName),
+      subject: '[Travel Rule] New Whitelist Entry Added — Please Review',
+      html,
+      text,
+    });
+    console.log(`[NotificationModule] 白名单自动沿用邮箱告知邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
+    return info;
+  }
+
+  /**
+   * 入金陌生发送方通知：本公司客户的收款地址收到一笔来自「尚未在 Fireblocks 白名单」的地址的入金，请客户先为
+   * 这个对手方创建白名单，之后系统会再发带确认链接的邮件（见 inbound-whitelist-service.js）。reminder=true 时是
+   * 过了若干天仍未白名单的提醒。info: { senderAddress, network, asset, amount, receivingAddress, txnId, receivedAt, daysWaiting }。
+   * noticeText（可选）：置顶提示条，供抄送内部的那份说明收件情况。
+   *
+   * Inbound unknown-sender notice: the company client's receiving address got a deposit from an address that is
+   * not whitelisted in Fireblocks yet; asks the client to whitelist this counterparty first, after which the
+   * system sends the email with the confirmation link (see inbound-whitelist-service.js). reminder=true is the
+   * follow-up after several days still without a whitelist. noticeText (optional) is a banner at the top, used
+   * by the internal copy to explain who it reached.
+   */
+  async sendUnwhitelistedSenderEmail({ toEmail, toName, info = {}, reminder = false, noticeText }) {
+    if (!this.isConfigured()) {
+      console.warn('[NotificationModule] 邮件未配置,跳过发送');
+      return null;
+    }
+    const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const name = this.greetingName(toName);
+    const asset = [info.asset, info.network].filter(Boolean).join(' · ');
+    const intro = reminder
+      ? `This is a reminder: a deposit from an address that is still not whitelisted in Fireblocks has been waiting${info.daysWaiting ? ` for ${info.daysWaiting} day(s)` : ''}. The transaction cannot be completed until the sender is identified.`
+      : 'A deposit to your account arrived from an address that is not whitelisted in Fireblocks yet. Under Travel Rule requirements the sender must be identified, so please create a whitelist entry for this counterparty first.';
+    const rows = [
+      ['Sender address', `<span style="font-family:monospace;font-size:11px;word-break:break-all">${esc(info.senderAddress)}</span>`],
+      asset ? ['Network / asset', esc(asset)] : null,
+      info.amount !== undefined && info.amount !== null ? ['Amount', esc(`${info.amount} ${info.asset || ''}`.trim())] : null,
+      info.receivingAddress ? ['Receiving address', `<span style="font-family:monospace;font-size:11px;word-break:break-all">${esc(info.receivingAddress)}</span>`] : null,
+      info.txnId ? ['Deposit transaction', `<span style="font-family:monospace;font-size:11px;word-break:break-all">${esc(info.txnId)}</span>`] : null,
+      info.receivedAt ? ['Received at', esc(info.receivedAt)] : null,
+    ].filter(Boolean);
+    const rowsHtml = rows.map(([k, v], i) => `
+      <tr${i % 2 === 0 ? ' style="background:#f8fafc"' : ''}>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%${i ? ';border-top:1px solid #e5e7eb' : ''}">${k}</td>
+        <td style="padding:10px 16px;font-size:14px;color:#1a1a2e${i ? ';border-top:1px solid #e5e7eb' : ''}">${v}</td>
+      </tr>`).join('');
+    const notice = noticeText
+      ? `<p style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e;font-size:13px;line-height:1.6;margin:0 0 20px;padding:10px 14px">${esc(noticeText)}</p>`
+      : '';
+    const steps = [
+      'In Fireblocks, in the same workspace that received the deposit, add the sender address above to the whitelist for this asset.',
+      'Name the wallet <code style="background:#eef0f6;padding:1px 6px;border-radius:4px">XXXXXX-COM-Company Name_externalUserId</code> for a company, or <code style="background:#eef0f6;padding:1px 6px;border-radius:4px">XXXXXX-IND-First+Last_externalUserId</code> for an individual — the system reads the owner\'s identity from the name.',
+      'As soon as we see the new whitelist entry, we will email you a link to review and confirm the counterparty details.',
+    ];
+    const stepsHtml = steps.map((t, i) => `<tr><td style="vertical-align:top;padding:4px 10px 4px 0;color:#4f6ef7;font-weight:700">${i + 1}.</td><td style="padding:4px 0;font-size:14px;color:#374151;line-height:1.6">${t}</td></tr>`).join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"/></head>
+<body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr><td align="center" style="padding:32px 16px">
+<table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
+  <tr><td style="background-color:#1a1a2e;background:linear-gradient(135deg,#10b981,#059669);padding:28px 32px">
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">${reminder ? '⏰ Reminder: ' : '📥 '}Deposit From an Unwhitelisted Address</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.75);font-size:13px">Action needed: please whitelist the sender in Fireblocks</p>
+  </td></tr>
+  <tr><td style="padding:32px">
+    ${notice}
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Dear ${esc(name)},</p>
+    <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">${esc(intro)}</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">${rowsHtml}</table>
+    <p style="color:#1a1a2e;font-size:14px;font-weight:700;margin:0 0 8px">What to do</p>
+    <table cellpadding="0" cellspacing="0" style="margin-bottom:8px">${stepsHtml}</table>
+  </td></tr>
+  <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+
+    const text = [
+      noticeText ? `[${noticeText}]\n` : '',
+      `Dear ${name},`,
+      '',
+      intro,
+      '',
+      `Sender address: ${info.senderAddress || '-'}`,
+      asset ? `Network / asset: ${asset}` : '',
+      info.amount !== undefined && info.amount !== null ? `Amount: ${`${info.amount} ${info.asset || ''}`.trim()}` : '',
+      info.receivingAddress ? `Receiving address: ${info.receivingAddress}` : '',
+      info.txnId ? `Deposit transaction: ${info.txnId}` : '',
+      info.receivedAt ? `Received at: ${info.receivedAt}` : '',
+      '',
+      'What to do:',
+      '1. In Fireblocks, in the same workspace that received the deposit, add the sender address to the whitelist for this asset.',
+      '2. Name the wallet XXXXXX-COM-Company Name_externalUserId (company) or XXXXXX-IND-First+Last_externalUserId (individual).',
+      '3. As soon as we see the new whitelist entry, we will email you a link to review and confirm the counterparty details.',
+    ].filter(v => v !== '').join('\n');
+
+    const info2 = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail, toName),
+      subject: reminder ? '[Travel Rule] Reminder: Please Whitelist the Sender of a Deposit' : '[Travel Rule] Deposit From an Unwhitelisted Address — Please Whitelist the Sender',
+      html,
+      text,
+    });
+    console.log(`[NotificationModule] 入金陌生发送方通知已发送 → ${toEmail} | messageId: ${info2.messageId}`);
+    return info2;
   }
 
   /**
@@ -868,6 +1201,52 @@ class NotificationService {
       html, text,
     });
     console.log(`[NotificationModule] TR 挂起通知邮件已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
+    return mailInfo;
+  }
+
+  /**
+   * Travel Rule 在 Sumsub 里进入 awaitingUser（等待用户操作）时的内部通知——只发给完成通知邮箱。邮件**只提示去 Sumsub
+   * 做下一步操作**：只可以附 Sumsub 自己的链接（linkUrl，调用方保证它是 Sumsub 的链接），不放本项目的链接，也不指向
+   * 本项目里的任何操作（不提卡片、按钮、管理页）。statusDescription 是 travelRuleInfo.status 的人类可读说明；context
+   * 非空时在顶部加一行背景说明。
+   * Internal notice when a Travel Rule enters awaitingUser in Sumsub (waiting on a user action) — sent to the completion
+   * mailbox only. The email **only points the reader to Sumsub for the next step**: it may carry a Sumsub link only
+   * (linkUrl — the caller guarantees it is a Sumsub link), never this project's links, and never points to any
+   * operation inside this project (no cards, buttons or management pages). statusDescription is the human-readable text
+   * for travelRuleInfo.status; a non-empty context adds a background row at the top.
+   */
+  async sendTrAwaitingUserEmail({ toEmail, record, travelRuleStatus, statusDescription, pendingActionId, linkUrl, linkKind, context }) {
+    if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
+    const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const data = record?.data || {};
+    const kindLabel = linkKind === 'walletVerification' ? 'Sumsub wallet ownership verification link' : 'Sumsub confirmation link';
+    const nextStep = 'Please open this transaction in Sumsub (use the Sumsub KYT Record ID above) and complete the pending action there.'
+      + (linkUrl ? ' You can also use the Sumsub link below.' : '');
+    const linkCell = linkUrl
+      ? `<a href="${esc(linkUrl)}" style="color:#4f6ef7;font-weight:700">${esc(kindLabel)} →</a><br/><span style="font-family:monospace;font-size:11px;word-break:break-all;color:#6b7280">${esc(linkUrl)}</span><br/><span style="font-size:11px;color:#9ca3af">Sumsub links expire (1 hour by default).</span>`
+      : null;
+    const rows = [
+      context ? ['Context', esc(context)] : null,
+      ...this.buildTrCommonRows(record),
+      ['Travel Rule Status', `${esc(travelRuleStatus || '-')}${statusDescription ? `<br/><span style="color:#6b7280">${esc(statusDescription)}</span>` : ''}`],
+      ['Pending Applicant Action ID', esc(pendingActionId || '-')],
+      ['Next step', esc(nextStep)],
+      linkCell ? ['Sumsub link', linkCell] : null,
+      ['Recipients', 'This email went to the internal completion mailbox only.'],
+    ].filter(Boolean);
+    const { html, text } = this.renderStatusTableEmail({
+      icon: '⏳', title: 'Travel Rule Awaiting User Action',
+      subtitle: 'Internal notice — the next step is in Sumsub',
+      gradientFrom: '#0891b2', gradientTo: '#0e7490', rows,
+    });
+    const textWithLink = linkUrl ? `${text}\n\nSumsub link: ${linkUrl}` : text;
+    const mailInfo = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail),
+      subject: `[Travel Rule] Awaiting User Action${travelRuleStatus ? ` — ${travelRuleStatus}` : ''} (${data.txnId || record?.id || 'N/A'})`,
+      html, text: textWithLink,
+    });
+    console.log(`[NotificationModule] TR awaitingUser 内部通知已发送 → ${toEmail} | messageId: ${mailInfo.messageId}`);
     return mailInfo;
   }
 

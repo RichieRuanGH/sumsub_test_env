@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="robots" content="noindex,nofollow"/>
+<meta name="referrer" content="no-referrer"/>
+<title>Confirm Counterparty Wallet</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#eef0f4;color:#1a1a2e;min-height:100vh}
+header{background:#1b1c20;color:#fff;padding:14px 24px}
+header h1{font-size:1.05rem;font-weight:700}
+main{width:100%;padding:20px 24px 40px;display:grid;gap:18px}
+.card{background:#fff;border-radius:12px;padding:22px 24px;box-shadow:0 2px 8px rgba(0,0,0,.07);min-width:0}
+.ctitle{font-size:.95rem;font-weight:700;margin-bottom:14px}
+.lead{font-size:14px;line-height:1.7;color:#374151}
+label{font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.4px}
+input,select{padding:9px 12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:14px;outline:none;width:100%;background:#fff}
+input:focus,select:focus{border-color:#4f6ef7}
+input[readonly]{background:#f8fafc;color:#4b5563}
+.field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-bottom:14px}
+.grid .wide{grid-column:1/-1}
+.radios{display:flex;gap:20px;align-items:center;height:38px}
+.radios label{text-transform:none;font-weight:500;font-size:14px;letter-spacing:0;color:#1a1a2e;display:flex;align-items:center;gap:6px}
+.radios input{width:auto}
+.btn{padding:11px 26px;border:none;border-radius:8px;cursor:pointer;font-size:14px;font-weight:700;background:#4f6ef7;color:#fff}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.msg{border-radius:9px;padding:12px 14px;font-size:13.5px;line-height:1.6;border:1.5px solid}
+.msg.er{background:#fff5f5;border-color:#fca5a5;color:#991b1b}
+.msg.ok{background:#f0fff4;border-color:#86efac;color:#166534}
+.msg.info{background:#eff6ff;border-color:#93c5fd;color:#1e40af}
+.hint{font-size:12px;color:#6b7280;margin-top:2px}
+.sub{font-size:12px;font-weight:700;color:#4b5563;margin:4px 0 8px}
+.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}
+.btn.sec{background:#fff;color:#4f6ef7;border:1.5px solid #4f6ef7;text-decoration:none;display:inline-block}
+.note{font-size:12.5px;color:#4b5563;margin-top:10px}
+.cmp{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin-bottom:16px}
+.cmp-col{border:1.5px solid #e5e7eb;border-radius:10px;padding:12px 14px;min-width:0}
+.cmp-col.latest{border-color:#93c5fd;background:#f5f9ff}
+.cmp-h{font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.4px;margin-bottom:8px}
+.cmp dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;font-size:13.5px}
+.cmp dt{color:#6b7280}
+.cmp dd{margin:0;word-break:break-word}
+.choices{display:grid;gap:10px}
+.choice{display:flex;gap:10px;align-items:flex-start;border:1.5px solid #e5e7eb;border-radius:10px;padding:12px 14px;cursor:pointer;text-transform:none;font-weight:400;letter-spacing:0;font-size:14px;color:#1a1a2e}
+.choice input{width:auto;margin-top:4px}
+.choice:has(input:checked){border-color:#4f6ef7;background:#f5f7ff}
+code{font-size:12px;word-break:break-all}
+@media (max-width:560px){main{padding:12px}}
+</style>
+</head>
+<body>
+<header><h1>📇 Confirm Counterparty Wallet</h1></header>
+<main>
+  <div id="status" class="card" style="display:none"></div>
+  <div id="done-actions" class="card" style="display:none">
+    <div class="ctitle">What would you like to do next?</div>
+    <div class="actions">
+      <button class="btn" type="button" onclick="closeWindow()">Close window</button>
+      <a class="btn sec" href="/counterparties.html">Go to Counterparty Management →</a>
+    </div>
+    <div class="note" id="close-note" style="display:none">Your browser did not allow this page to close itself — you can simply close this tab.</div>
+    <div class="note">Opening Counterparty Management requires signing in.</div>
+  </div>
+
+  <div id="form-area" style="display:none;gap:18px">
+    <div class="card">
+      <div class="ctitle">Wallet details</div>
+      <p class="lead" style="margin-bottom:14px">
+        Please review everything below — the details we already have are pre-filled. Correct or complete anything that is
+        wrong or missing, then click <strong>Confirm</strong>. This link works for this wallet only.
+      </p>
+      <div class="grid">
+        <div class="field wide"><label>Wallet address</label><input id="v-wallet" readonly/></div>
+        <div class="field"><label>Wallet name</label><input id="v-name" readonly/></div>
+        <div class="field"><label>Asset / chain</label><input id="v-asset" readonly/></div>
+      </div>
+    </div>
+
+    <div class="card" id="conflict-card" style="display:none">
+      <div class="ctitle">Different details for the same wallet</div>
+      <p class="lead" style="margin-bottom:14px">
+        This address and asset are already registered in your workspace, and a new whitelisted wallet was just added for them.
+        Only one set of details can be kept for the same address. Please choose which to keep.
+      </p>
+      <div class="cmp">
+        <div class="cmp-col"><div class="cmp-h">Existing information</div><dl id="cmp-existing"></dl></div>
+        <div class="cmp-col latest"><div class="cmp-h">Latest information</div><dl id="cmp-latest"></dl></div>
+      </div>
+      <div class="choices" role="radiogroup" aria-label="Which details to keep">
+        <label class="choice"><input type="radio" name="decision" value="overwrite" onchange="onDecision()"/>
+          <span><b>Use the latest information</b><br/><span class="hint">Overwrites the existing record. You can still correct the details below before confirming.</span></span></label>
+        <label class="choice"><input type="radio" name="decision" value="keep" onchange="onDecision()"/>
+          <span><b>Keep the existing information</b><br/><span class="hint">The latest information is discarded. Nothing else needs to be filled in.</span></span></label>
+      </div>
+    </div>
+
+    <div class="card" id="owner-card">
+      <div class="ctitle">Owner of this wallet</div>
+      <div class="grid">
+        <div class="field"><label>Type</label>
+          <div class="radios">
+            <label><input type="radio" name="type" value="individual" checked onchange="onType()"/> 🧑 Individual</label>
+            <label><input type="radio" name="type" value="company" onchange="onType()"/> 🏢 Company</label>
+          </div>
+        </div>
+      </div>
+      <div class="grid" id="ind">
+        <div class="field"><label>First name *</label><input id="f-first" maxlength="255" autocomplete="off"/></div>
+        <div class="field"><label>Last name *</label><input id="f-last" maxlength="255" autocomplete="off"/></div>
+        <div class="field"><label>First name (English, optional)</label><input id="f-first-en" maxlength="255" autocomplete="off"/></div>
+        <div class="field"><label>Last name (English, optional)</label><input id="f-last-en" maxlength="255" autocomplete="off"/></div>
+      </div>
+      <div id="com" style="display:none">
+        <div class="grid">
+          <div class="field"><label>Company full name *</label><input id="f-full" maxlength="255" autocomplete="off"/></div>
+          <div class="field"><label>Company full name (English, optional)</label><input id="f-full-en" maxlength="255" autocomplete="off"/></div>
+        </div>
+        <div class="sub">CEO / director (optional — if you fill one name, please fill both)</div>
+        <div class="grid">
+          <div class="field"><label>CEO first name</label><input id="f-ceo-first" maxlength="255" autocomplete="off"/></div>
+          <div class="field"><label>CEO last name</label><input id="f-ceo-last" maxlength="255" autocomplete="off"/></div>
+          <div class="field"><label>CEO first name (English)</label><input id="f-ceo-first-en" maxlength="255" autocomplete="off"/></div>
+          <div class="field"><label>CEO last name (English)</label><input id="f-ceo-last-en" maxlength="255" autocomplete="off"/></div>
+        </div>
+      </div>
+      <div class="sub">Identifiers (optional)</div>
+      <div class="grid" id="client-row" style="display:none">
+        <div class="field wide"><label>Linked company client</label>
+          <select id="f-client"></select>
+          <div class="hint">Please check which of our company clients this wallet belongs to.</div>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="field"><label>VASP ID (internalId)</label><input id="f-vasp" maxlength="64" autocomplete="off"/></div>
+        <div class="field"><label>External user ID</label><input id="f-external-user-id" maxlength="255" autocomplete="off"/></div>
+      </div>
+      <div class="grid">
+        <div class="field wide"><label>Notification email *</label>
+          <input id="f-email" type="email" maxlength="255" placeholder="name@example.com" autocomplete="off"/>
+          <div class="hint">Wallet-ownership confirmation requests for this wallet will be sent to this address.</div>
+        </div>
+      </div>
+      <div id="err" class="msg er" style="display:none;margin-bottom:14px"></div>
+      <button class="btn" id="submit-btn" onclick="submitForm()">Confirm</button>
+    </div>
+  </div>
+</main>
+<script src="/js/counterparty-confirm.js"></script>
+</body>
+</html>

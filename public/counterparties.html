@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>已录入对手方管理</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#eef0f4;color:#1a1a2e;min-height:100vh}
+header{background:#1b1c20;color:#fff;padding:12px 24px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-bottom:1px solid #2c2d33}
+header h1{font-size:1.05rem;font-weight:700}
+header a{color:rgba(255,255,255,.7);font-size:12px;text-decoration:none}
+header a:hover{color:#fff}
+.hbar{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px;color:rgba(255,255,255,.8)}
+.hbar button{background:none;border:1px solid rgba(255,255,255,.3);color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer}
+
+/* 宽度随窗口自适应：不设 max-width，不居中 / fluid width: no max-width, not centered */
+main{width:100%;padding:18px 24px 40px;display:grid;gap:18px}
+.card{background:#fff;border-radius:12px;padding:20px 22px;box-shadow:0 2px 8px rgba(0,0,0,.07);min-width:0}
+.ctitle{font-size:.92rem;font-weight:700;display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.info{background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;border-radius:9px;padding:10px 14px;font-size:12.5px;line-height:1.7}
+
+label{font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.4px}
+input,select{padding:8px 11px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;outline:none;width:100%;background:#fff;transition:border .15s}
+input:focus,select:focus{border-color:#4f6ef7}
+.field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:12px}
+.grid .wide{grid-column:span 2}
+@media (max-width:560px){.grid .wide{grid-column:span 1}main{padding:12px}}
+.radios{display:flex;gap:18px;align-items:center;height:36px}
+.radios label{text-transform:none;font-weight:500;font-size:13px;letter-spacing:0;color:#1a1a2e;display:flex;align-items:center;gap:5px}
+.radios input{width:auto}
+
+.toolbar{display:grid;grid-template-columns:minmax(220px,2fr) minmax(140px,1fr) auto auto;gap:12px;align-items:end;margin-bottom:12px}
+@media (max-width:700px){.toolbar{grid-template-columns:1fr 1fr}}
+
+.btn{padding:9px 18px;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;transition:filter .15s}
+.btn:hover{filter:brightness(.92)}.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.sm{padding:4px 10px;font-size:11px}
+.p{background:#4f6ef7;color:#fff}.s{background:#10b981;color:#fff}.g{background:#6b7280;color:#fff}
+
+/* 列表表格：占满卡片宽度，列多时在自己的容器内横向滚动，不撑破页面 */
+/* list table: fills the card width, scrolls horizontally inside its own wrapper when there are many columns */
+.tbl-wrap{overflow-x:auto;width:100%}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb;padding:7px 6px;white-space:nowrap;font-weight:600}
+td{padding:7px 6px;border-bottom:1px solid #f3f4f6;vertical-align:top}
+tr.pending td{background:#fffbeb}
+tr.superseded td{background:#f3f4f6;color:#6b7280}
+.issue-banner{background:#fff7ed;border:1.5px solid #fdba74;color:#9a3412;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.issue-banner button{margin-left:auto}
+code{font-size:11px;word-break:break-all}
+/* 多行单元格 / multi-line cells */
+td .main{font-size:13px;font-weight:600;line-height:1.5;word-break:break-word}
+td .sub{font-size:11.5px;color:#6b7280;line-height:1.6;word-break:break-word}
+td .name{font-size:15px;font-weight:700;line-height:1.4;color:#111827;word-break:break-word}
+td .name .en{font-size:12px;font-weight:500;color:#6b7280}
+td .label-small{font-size:10.5px;color:#9ca3af;word-break:break-all}
+.tag{display:inline-block;font-size:10px;font-weight:700;color:#4f6ef7;background:#eef2ff;border-radius:4px;padding:0 5px;margin-right:2px}
+td{min-width:120px}
+.nowrap{white-space:nowrap}
+.muted{color:#9ca3af}
+.warn{color:#f59e0b}
+.pager{display:flex;align-items:center;justify-content:space-between;margin-top:10px;font-size:11px;color:#9ca3af;gap:8px;flex-wrap:wrap}
+
+.res{margin-top:12px;border-radius:9px;padding:12px;font-size:12px;border:1.5px solid;max-height:260px;overflow:auto;display:none}
+.res.show{display:block}
+.res.ok{background:#f0fff4;border-color:#86efac;color:#166534}
+.res.er{background:#fff5f5;border-color:#fca5a5;color:#991b1b}
+.res.info{background:#eff6ff;border-color:#93c5fd;color:#1e40af}
+.empty{color:#9ca3af;font-size:13px;padding:14px;text-align:center}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>📇 已录入对手方管理</h1>
+  <a href="/travel-rule.html" data-admin-only>← Travel Rule 中间件</a>
+  <a href="/travel-rule-console.html" data-admin-only>🖥️ 新后台控制台</a>
+  <div class="hbar">
+    <span id="who"></span>
+    <button type="button" id="logout-btn" onclick="logout()" style="display:none">退出登录</button>
+  </div>
+</header>
+
+<main>
+  <div class="info">
+    录入、查看、修改、删除交易对手（身份信息 + 钱包地址 + 对方通知邮箱）。数据与「📇 对手方及白名单管理」页完全相同。
+    <strong style="display:inline">待确认</strong>条目是自动入金收到未登记的发送方地址时系统自动建立的：它们<strong style="display:inline">不参与任何自动匹配</strong>，
+    也不会出现在各手动表单的下拉框里。其中带「⚠ 冲突 / 重复」标记的待确认条目有两种：webhook 新增白名单时与旧条目冲突的，由本公司客户在确认邮件的链接里选择覆盖或保留；Fireblocks 全量同步后出现的重复记录，由管理员在这里处理——要保留就改为「已确认」，不要就改为「已替代 / 舍弃」（不要直接删除，否则下次同步会再次出现）；在下方把「状态」改为「已确认」并补全身份信息后才会开始生效。
+    新条目的 env 与租户取自主 Travel Rule 页面顶部当前选中的 Sumsub 凭证（本页不单独选择）。
+  </div>
+
+  <!-- 上：已录入的对手方 / Top: entered counterparties -->
+  <div class="card">
+    <div class="ctitle">
+      <span>📋 已录入的对手方</span>
+      <button class="btn p sm" style="margin-left:auto" onclick="onSearch()">🔄 刷新</button>
+    </div>
+    <div id="issue-banner" class="issue-banner" style="display:none"></div>
+    <div class="toolbar">
+      <div class="field"><label>搜索（姓名/公司名/钱包地址）</label><input id="f-search" placeholder="输入后回车或点查询" onkeydown="if(event.key==='Enter')onSearch()"/></div>
+      <div class="field"><label>状态</label>
+        <select id="f-status" onchange="onSearch()">
+          <option value="all">全部</option>
+          <option value="active">已确认</option>
+          <option value="pending">待确认</option>
+          <option value="issue">⚠ 冲突 / 重复待处理</option>
+          <option value="superseded">已替代 / 舍弃</option>
+        </select>
+      </div>
+      <button class="btn s" onclick="onSearch()">🔍 查询</button>
+      <button class="btn g" onclick="startCreate()">➕ 新建</button>
+    </div>
+    <div id="list"><div class="empty">加载中...</div></div>
+  </div>
+
+  <!-- 下：新建 / 编辑 / Bottom: create / edit -->
+  <div class="card" id="form-card">
+    <div class="ctitle"><span id="form-title">➕ 录入对手方</span></div>
+
+    <div class="grid">
+      <div class="field wide"><label>别名 label（可选，用于下拉框展示，留空则用姓名/公司名）</label><input id="f-label" placeholder="如：ACME 常用出金对手"/></div>
+      <div class="field"><label>类型</label>
+        <div class="radios">
+          <label><input type="radio" name="f-type" value="individual" checked onchange="onTypeChange()"/> 🧑 Individual</label>
+          <label><input type="radio" name="f-type" value="company" onchange="onTypeChange()"/> 🏢 Company</label>
+        </div>
+      </div>
+      <div class="field"><label>状态</label>
+        <select id="f-entry-status">
+          <option value="active">已确认（参与匹配）</option>
+          <option value="pending">待确认（不参与匹配）</option>
+          <option value="superseded">已替代 / 舍弃（不参与匹配）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="grid" id="individual-fields">
+      <div class="field"><label>名 firstName</label><input id="f-fname" placeholder="Jack"/></div>
+      <div class="field"><label>姓 lastName</label><input id="f-lname" placeholder="Posek"/></div>
+      <div class="field"><label>名(英文,选填)</label><input id="f-fname-en" placeholder="Jack"/></div>
+      <div class="field"><label>姓(英文,选填)</label><input id="f-lname-en" placeholder="Posek"/></div>
+    </div>
+    <div class="grid" id="company-fields" style="display:none">
+      <div class="field wide"><label>公司全称 fullName</label><input id="f-fullname" placeholder="Jack Posek Ltd."/></div>
+      <div class="field wide"><label>公司全称(英文,选填)</label><input id="f-fullname-en" placeholder="Jack Posek Ltd."/></div>
+    </div>
+    <div class="grid" id="ceo-fields" style="display:none">
+      <div class="field"><label>CEO 名 firstName（选填）</label><input id="f-ceo-fname" placeholder="Jack"/></div>
+      <div class="field"><label>CEO 姓 lastName（选填）</label><input id="f-ceo-lname" placeholder="Posek"/></div>
+      <div class="field"><label>CEO 名(英文,选填)</label><input id="f-ceo-fname-en" placeholder="Jack"/></div>
+      <div class="field"><label>CEO 姓(英文,选填)</label><input id="f-ceo-lname-en" placeholder="Posek"/></div>
+    </div>
+
+    <div class="grid">
+      <div class="field wide"><label>钱包地址 walletAddress</label><input id="f-wallet" placeholder="0x... / bc1q..."/></div>
+      <div class="field"><label>对方 VASP ID internalId（选填）</label><input id="f-vasp" placeholder="645a5a60294c3b043c84594f"/></div>
+      <div class="field"><label>externalUserId（选填，对手方在我方系统内的用户标识）</label><input id="f-external-user-id" placeholder="uwccpr7tp4kjbontf"/></div>
+    </div>
+    <div class="grid">
+      <div class="field"><label>币种 currencyCode（选填）</label><input id="f-currency" placeholder="ETH"/></div>
+      <div class="field"><label>链 cryptoChain（选填）</label><input id="f-chain" placeholder="ETH"/></div>
+      <div class="field"><label>所属 Fireblocks Workspace（选填）</label><select id="f-ws"><option value="">— 不指定 —</option></select></div>
+      <div class="field"><label>关联本公司客户（选填）</label><select id="f-client"><option value="">— 不关联 —</option></select></div>
+    </div>
+    <div class="grid">
+      <div class="field wide"><label>对方通知邮箱 clientNotifyEmail（选填，钱包归属确认链接发给这个邮箱，由对方确认该钱包归其所有）</label><input id="f-notify-email" type="email" placeholder="client@example.com"/></div>
+      <div class="field wide"><label>备注 notes（选填）</label><input id="f-notes"/></div>
+    </div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button class="btn s" id="save-btn" onclick="save()">➕ 保存</button>
+      <button class="btn g" id="cancel-btn" style="display:none" onclick="startCreate()">✖ 取消编辑</button>
+    </div>
+    <div class="res" id="res"></div>
+  </div>
+</main>
+
+<script src="/js/dom-utils.js"></script>
+<script src="/js/counterparties.js"></script>
+</body>
+</html>

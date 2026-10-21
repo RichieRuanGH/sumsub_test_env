@@ -22,6 +22,10 @@ const dbClient = require('./db-client');
 
 const SALT_ROUNDS = 10;
 
+// 角色：'admin' 全部页面；'counterparty_only' 只能访问「已录入对手方管理」页（由 auth-middleware.js 强制）
+// Roles: 'admin' = every page; 'counterparty_only' = only the "Entered Counterparties" page (enforced by auth-middleware.js)
+const ROLES = ['admin', 'counterparty_only'];
+
 /** 按用户名查账号（含 password_hash，仅供内部校验用；对外接口不应该把这个字段透出去） */
 /** Looks up an account by username (includes password_hash, for internal verification only — external-facing responses must never leak this field) */
 async function findByUsername(username) {
@@ -38,18 +42,19 @@ async function getById(id) {
 
 /** 创建账号——用于 scripts/create-admin-user.js。用户名已存在时抛错，不做静默覆盖。 */
 /** Creates an account — used by scripts/create-admin-user.js. Throws if the username already exists; never silently overwrites. */
-async function createUser({ username, password, displayName }) {
+async function createUser({ username, password, displayName, role = 'admin' }) {
   if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法创建账号');
   if (!username || !password) throw new Error('username 和 password 均为必填');
+  if (!ROLES.includes(role)) throw new Error(`role 必须是 ${ROLES.join(' 或 ')}，收到 "${role}"`);
 
   const existing = await findByUsername(username);
   if (existing) throw new Error(`账号已存在: ${username}`);
 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
   const result = await dbClient.query(
-    `INSERT INTO app_users (username, password_hash, display_name) VALUES ($1, $2, $3)
-     RETURNING id, username, display_name, status, created_at`,
-    [username, passwordHash, displayName || null]
+    `INSERT INTO app_users (username, password_hash, display_name, role) VALUES ($1, $2, $3, $4)
+     RETURNING id, username, display_name, role, status, created_at`,
+    [username, passwordHash, displayName || null, role]
   );
   return result.rows[0];
 }
@@ -73,13 +78,13 @@ async function verifyPassword(username, password) {
   if (!ok) return null;
 
   await dbClient.query(`UPDATE app_users SET last_login_at = NOW() WHERE id = $1`, [user.id]);
-  return { id: user.id, username: user.username, displayName: user.display_name };
+  return { id: user.id, username: user.username, displayName: user.display_name, role: user.role || 'admin' };
 }
 
 async function listUsers() {
   if (!dbClient.isConfigured()) return [];
   const result = await dbClient.query(
-    `SELECT id, username, display_name, status, created_at, last_login_at FROM app_users ORDER BY id`
+    `SELECT id, username, display_name, role, status, created_at, last_login_at FROM app_users ORDER BY id`
   );
   return result.rows;
 }
@@ -97,4 +102,4 @@ async function changePassword(id, newPassword) {
   await dbClient.query(`UPDATE app_users SET password_hash = $1 WHERE id = $2`, [passwordHash, id]);
 }
 
-module.exports = { findByUsername, getById, createUser, verifyPassword, listUsers, setStatus, changePassword };
+module.exports = { ROLES, findByUsername, getById, createUser, verifyPassword, listUsers, setStatus, changePassword };

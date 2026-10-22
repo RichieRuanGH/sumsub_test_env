@@ -70,16 +70,25 @@
  * not on our own client to complete verification). Determined by checking whether the kytTxnId
  * exists in travel_rule_incoming_requests — if it does, this is skipped.
  *
- * 收件人解析（resolveRecipient()）依次尝试三条路径，命中第一条即用：
- * Recipient resolution (resolveRecipient()) tries three paths in order, using the first hit:
+ * 收件人解析（resolveRecipient()）依次尝试，命中第一条即用（已登记客户的配置邮箱优先，
+ * DEFAULT_NOTIFY_EMAIL 仅作最后兜底）：
+ * Recipient resolution (resolveRecipient()) tries in order, using the first hit (a registered
+ * client's configured email first, DEFAULT_NOTIFY_EMAIL only as the very last fallback):
  *   1. 出金自动化场景1（本公司客户）：automation-event-persistence-service.getByTrTxnId() → company_client_id → notify_email
- *   2. 通用分支1/2（fireblocks-transaction-service.js 的动态 applicant 流程）：fb-transaction-persistence-service.findByTrTxnId() → user_email
- *   3. 【新增】任意入口提交、发起人是已登记本公司客户：按 KYT 交易详情里的 externalUserId 反查
- *      travel_rule_company_clients → notify_email（覆盖"直接提交"面板等第1/2条查不到的场景）
- *   3. [NEW] Submitted via any entry point, sender is a registered company client: reverse-looks-up
+ *   2. 任意入口提交、发起人是已登记本公司客户：按 KYT 交易详情里的 externalUserId 反查
+ *      travel_rule_company_clients → notify_email（入金时 applicant 即收款地址命中的登记客户）
+ *   2. Submitted via any entry point, applicant is a registered company client: reverse-looks-up
  *      travel_rule_company_clients by the externalUserId on the KYT transaction detail -> notify_email
- *      (covers the "direct submit" panel and other cases paths 1/2 can't find)
- * 三条都查不到时静默放弃发送（只 console.warn），不影响 webhook 主流程。
+ *      (for inbound, the applicant is the registered client matched by the receiving address)
+ *   2b. 入金：按 fbTxn 的收款地址 + workspace 重新匹配登记客户（applicant 未复用登记身份时的兜底）
+ *   2b. Inbound: re-matches the registered client by fbTxn's receiving address + workspace (fallback
+ *       for when the applicant didn't reuse the registered identity)
+ *   3. 通用分支1/2：fb-transaction-persistence-service.findByTrTxnId() → user_email，但仅当它是
+ *      customerRefId 里带的邮箱（不等于 DEFAULT_NOTIFY_EMAIL）才采用
+ *   3. Generic Branch 1/2: fb-transaction-persistence-service.findByTrTxnId() → user_email, used only
+ *      when it is the email carried in customerRefId (i.e. not equal to DEFAULT_NOTIFY_EMAIL)
+ *   4. config.mail.defaultNotifyEmail（DEFAULT_NOTIFY_EMAIL）
+ * 四条都查不到时静默放弃发送（只 console.warn），不影响 webhook 主流程。
  * Silently gives up sending (console.warn only) when none of the three hit — never affects the
  * webhook's main flow.
  *
@@ -92,13 +101,13 @@
  * for this kytTxnId (whether generated automatically here, or manually via card 2.5's button); if
  * so, skips — avoiding duplicate emails from Sumsub webhook retries during a restart window.
  */
+const config                  = require('../config');
 const trService              = require('./travel-rule-service');
 const notify                  = require('./notification-service');
 const automationEventPersist  = require('./automation-event-persistence-service');
 const companyClientPersist    = require('./company-client-persistence-service');
 const fbTxnPersist            = require('./fb-transaction-persistence-service');
 const trStatusEvents          = require('./tr-status-event-service');
-const incomingReqPersist      = require('./incoming-request-persistence-service');
 const levelSettings           = require('./level-settings-service');
 
 // 已处理过的 kytTxnId（同一进程生命周期内的快速去重，避免每次 webhook 重发都重新走一遍查询/生成流程）。
@@ -121,23 +130,49 @@ async function resolveRecipient(kytTxnId, externalUserId) {
     console.warn(`[onHold Remediation] 查询公司客户收件人失败 (kytTxnId=${kytTxnId}):`, e.message);
   }
 
-  // 通用分支1/2场景：命中的只是 fbTxn 记录，不是已登记公司客户，没有可信的姓名来源可用——
-  // name 不填，邮件模板统一显示 "Customer"，不使用 fbTxn.user_id（内部标识，不是姓名）
-  // Generic Branch 1/2 scenario: only an fbTxn record is matched, not a registered company client
-  // — no trustworthy name source is available; name is left unset so the email template uniformly
-  // shows "Customer", instead of fbTxn.user_id (an internal identifier, not a name)
-  const fbTxn = await fbTxnPersist.findByTrTxnId(kytTxnId);
-  if (fbTxn?.user_email) return { email: fbTxn.user_email, name: undefined };
-
-  // 新增第三条路径：按 externalUserId 反查本公司客户表，覆盖"直接提交"面板等前两条查不到的场景
-  // （见 company-client-persistence-service.js 的 findClientByExternalUserId()）
-  // New third path: reverse-looks-up the company client table by externalUserId, covering the
-  // "direct submit" panel and other scenarios the first two paths can't find (see
-  // findClientByExternalUserId() in company-client-persistence-service.js)
+  // 任意入口提交、发起人是已登记本公司客户：按 externalUserId 反查本公司客户表，用其配置的
+  // notify_email。放在 fbTxn.user_email 之前——后者落库时已混入 DEFAULT_NOTIFY_EMAIL，不能让它
+  // 抢在已登记客户自己的配置邮箱之前命中
+  // Submitted via any entry point, applicant is a registered company client: reverse-looks-up the
+  // company client table by externalUserId and uses its configured notify_email. Placed before
+  // fbTxn.user_email — that value has DEFAULT_NOTIFY_EMAIL mixed in when persisted, and must not
+  // pre-empt the registered client's own configured email
   if (externalUserId) {
     const client = await companyClientPersist.findClientByExternalUserId(externalUserId);
     if (client?.notify_email) return { email: client.notify_email, name: client.company_info?.companyName };
   }
+
+  // 通用分支1/2场景：命中的只是 fbTxn 记录，不是已登记公司客户，没有可信的姓名来源可用——
+  // name 不填，邮件模板统一显示 "Customer"，不使用 fbTxn.user_id（内部标识，不是姓名）。
+  // 仅采用 customerRefId 带来的邮箱；等于默认邮箱的留给下面最后一步统一兜底
+  // Generic Branch 1/2 scenario: only an fbTxn record is matched, not a registered company client
+  // — no trustworthy name source is available; name is left unset so the email template uniformly
+  // shows "Customer", instead of fbTxn.user_id (an internal identifier, not a name). Only an email
+  // that came from customerRefId is used; one equal to the default email is left to the final
+  // fallback below
+  const defaultEmail = config.mail?.defaultNotifyEmail || null;
+  const fbTxn = await fbTxnPersist.findByTrTxnId(kytTxnId);
+
+  // 入金：applicant 的 externalUserId 只有在收款地址命中的登记客户已有 sumsub_applicant_id 时才会
+  // 复用其 external_user_id（见 fireblocks-transaction-service.js 入金 Step 0），否则 applicant 是
+  // 临时身份，上面按 externalUserId 反查必然落空。这里直接按收款地址（fbTxn.to_wallet）+ workspace
+  // 重新匹配登记客户，与入金 Step 0 同一个 findClientByVaultOrAddress()，保证入金总能找到绑定的邮箱。
+  // Inbound: the applicant's externalUserId only reuses the registered client's external_user_id when
+  // that client already has a sumsub_applicant_id (see inbound Step 0 in
+  // fireblocks-transaction-service.js); otherwise the applicant is a throwaway identity and the
+  // externalUserId lookup above necessarily misses. Re-matches the registered client directly by the
+  // receiving address (fbTxn.to_wallet) + workspace here, via the same findClientByVaultOrAddress()
+  // as inbound Step 0 — so inbound always finds its bound mailbox.
+  if (fbTxn?.direction === 'in' && fbTxn.workspace_id && fbTxn.to_wallet) {
+    const client = await companyClientPersist.findClientByVaultOrAddress(fbTxn.workspace_id, null, fbTxn.to_wallet);
+    if (client?.notify_email) return { email: client.notify_email, name: client.company_info?.companyName };
+  }
+
+  if (fbTxn?.user_email && fbTxn.user_email !== defaultEmail) return { email: fbTxn.user_email, name: undefined };
+
+  // 最后兜底：DEFAULT_NOTIFY_EMAIL
+  // Last fallback: DEFAULT_NOTIFY_EMAIL
+  if (defaultEmail) return { email: defaultEmail, name: undefined };
 
   return null;
 }
@@ -253,23 +288,20 @@ async function handleOnHold(payload, envName) {
   const direction = record?.data?.info?.direction;
   if (direction !== 'out' && direction !== 'in') return; // 方向不明，不属于本场景 / direction unknown, out of scope
 
-  // 入金只处理"After Deposit"自主发起的场景（fireblocks-transaction-service.js 未命中对手方预检
-  // 记录时走的兜底流程）——对手方 VASP 主动发起的入金预检（travel_rule_incoming_requests 表里
-  // 有对应记录）走的是完全不同的合规判断流程，已经由 incomingTransfer.handleOnHold 单独处理
-  // （只更新数据库状态，不涉及生成链接/发邮件，语义上也不需要——预检场景不存在"我方客户需要
-  // 补交钱包归属验证"这件事，是对方 VASP 尚未确认这笔转账）。2026-08-08 用户明确要求仅在
-  // "没有对手主动发起"时才补这条自动化，此处按 kytTxnId 是否在预检表中排除该场景。
-  // For inbound, only handle the self-initiated "After Deposit" scenario (the fallback path
-  // fireblocks-transaction-service.js takes when no counterparty precheck record matches) — an
-  // inbound precheck actively initiated by the counterparty VASP (a matching row exists in
-  // travel_rule_incoming_requests) goes through an entirely different compliance-review flow,
-  // already handled separately by incomingTransfer.handleOnHold (which only updates a DB status,
-  // never generates a link/sends an email — nor should it: in the precheck scenario there's no
-  // "our client needs to complete wallet-ownership verification," it's the counterparty VASP that
-  // hasn't yet confirmed the transfer). Per the user's 2026-08-08 instruction to only add this
-  // automation "when not counterparty-initiated," this is excluded here by checking whether the
-  // kytTxnId exists in the precheck table.
-  if (direction === 'in' && await incomingReqPersist.exists(kytTxnId)) return;
+  // 2026-09-23：这里原本有一道排除——若 kytTxnId 存在于 travel_rule_incoming_requests（F-19
+  // 对手方预检表），就跳过本补救流程，理由是"预检场景不需要我方客户补交钱包归属验证"。
+  // F-19 已整体停用（见 fireblocks-transaction-service.js 入金段），入金 on-hold 此后必然来自
+  // 我方 After Deposit 自主提交，正是本流程该处理的场景，因此该排除条件移除。
+  // 注：这道排除此前还有副作用——被误登记进预检表的我方自己的记录同样会命中它，导致本该发出的
+  // 补救链接/邮件被静默压制。
+  // 2026-09-23: an exclusion used to sit here — if the kytTxnId existed in
+  // travel_rule_incoming_requests (the F-19 counterparty precheck table), this remediation was
+  // skipped on the grounds that "a precheck needs no wallet-ownership verification from our
+  // client." F-19 has been retired entirely (see the inbound section of
+  // fireblocks-transaction-service.js), so an inbound on-hold is now always our own After Deposit
+  // submission — exactly what this flow is for — and the exclusion is gone. Note it also had a side
+  // effect: our own records that had been misregistered into that table matched it too, silently
+  // suppressing remediation links/emails that should have been sent.
 
   const recipient = await resolveRecipient(kytTxnId, record.externalUserId);
   if (!recipient?.email) {
@@ -310,8 +342,19 @@ async function handleOnHold(payload, envName) {
   const txnInfoForEmail = {
     amount      : record.data?.info?.amount,
     currencyCode: record.data?.info?.currencyCode,
-    fromWallet  : record.data?.applicant?.paymentMethod?.accountId,
-    toWallet    : record.data?.counterparty?.paymentMethod?.accountId,
+    // applicant/counterparty 的语义随方向不同：出金 applicant=我方发送方、counterparty=对方接收方；
+    // 入金 applicant=我方收款方（命中的登记客户）、counterparty=外部发送方（见 travel-rule.service.js
+    // 的 createInboundTravelRule()）。邮件里的 Sending/Receiving Wallet 是按真实资金流向标注的，
+    // 入金时必须互换，否则会把客户自己的收款地址标成 Sending Wallet、把需要验证的外部发送方
+    // 地址标成 Receiving Wallet。
+    // applicant/counterparty mean different things per direction: outbound applicant = our sender,
+    // counterparty = the external receiver; inbound applicant = our receiver (the matched registered
+    // client), counterparty = the external sender (see createInboundTravelRule() in
+    // travel-rule.service.js). The email's Sending/Receiving Wallet labels follow the real flow of
+    // funds, so inbound must swap them — otherwise the client's own receiving address is labeled
+    // Sending Wallet and the external sender address that needs verifying is labeled Receiving.
+    fromWallet  : direction === 'in' ? record.data?.counterparty?.paymentMethod?.accountId : record.data?.applicant?.paymentMethod?.accountId,
+    toWallet    : direction === 'in' ? record.data?.applicant?.paymentMethod?.accountId    : record.data?.counterparty?.paymentMethod?.accountId,
     txnId       : record.data?.txnId,
     // direction 跟随交易本身，供 sendWalletVerificationEmail() 渲染正确的 Inbound/Outbound 文案
     // （此前这里没传，该方法内部硬编码成了 Outbound，入金 onHold 场景会发出方向错误的邮件）

@@ -21,7 +21,6 @@ const freezeCoordinator  = require('../services/freeze-coordinator-service');
 const applicantPersist   = require('../services/applicant-persistence-service');
 const trHashSync          = require('../services/tr-hash-sync-service');
 const counterpartyCapture = require('../services/counterparty-profile-capture-service');
-const incomingTransfer    = require('../services/incoming-transfer-service');
 const vaspDirectory       = require('../services/vasp-directory-service');
 const directSubmission    = require('../services/direct-submission-service');
 const inboundCheckSubmission = require('../services/inbound-check-submission-service');
@@ -1098,7 +1097,6 @@ async function handleTrWebhookPayload(payload, envName) {
     // without affecting it (record + display only, not part of the decision — see the function's
     // header comment)
     await freezeCoordinator.recordTravelRuleOutcome(payload, envName);
-    await incomingTransfer.handleApprovalOutcome(payload);
     // 出金自动化场景1的结果通知（步骤5）——按 kytTxnId 命中该场景登记的事件才处理，未命中忽略
     // Outbound automation scenario 1's outcome notification (step 5) — only processed when kytTxnId
     // matches an event registered by this scenario, ignored otherwise
@@ -1149,7 +1147,6 @@ async function handleTrWebhookPayload(payload, envName) {
     // Step 4 cross-validation) — stays frozen, marked pending manual handling
     await freezeCoordinator.handleTrStatusChange(payload);
     await freezeCoordinator.recordTravelRuleOutcome(payload, envName);
-    await incomingTransfer.handleOnHold(payload);
     // 出金 Unhosted Wallet 挂起——按 kytTxnId 命中"我方出金交易因 Unhosted Wallet 被挂起"才处理
     // （内部先取交易详情判断，未命中直接返回），与上面两个 on-hold 处理并列执行、互不干扰
     // Outbound Unhosted Wallet hold — only processed when the kytTxnId matches "our outbound
@@ -1159,9 +1156,12 @@ async function handleTrWebhookPayload(payload, envName) {
     await unhostedWalletService.handleOnHold(payload, envName);
     await trApplicationNotify.notifyOnHold(payload, trDetail, envName);
   } else if (trType === 'applicantKytTxnDataChanged') {
-    // 交易数据发生变更 —— 仅刷新预检记录快照，不触发状态跳转
-    // Transaction data changed — only refreshes the precheck record snapshot, no state transition
-    await incomingTransfer.handleDataChanged(payload, envName);
+    // 交易数据发生变更 —— 此前仅用于刷新 F-19 对手方预检记录的钱包快照，该流程已于 2026-09-23
+    // 停用（见 fireblocks-transaction-service.js 入金段的说明），这里不再有需要处理的事，只记日志
+    // Transaction data changed — previously only refreshed the wallet snapshot on an F-19
+    // counterparty precheck row; that flow was retired on 2026-09-23 (see the inbound section of
+    // fireblocks-transaction-service.js), so there is nothing to do here beyond logging
+    console.log(`[TR Webhook] 交易数据变更 (kytTxnId=${payload.kytTxnId})`);
   } else if (trType === 'applicantKytTxnAwaitingUser') {
     console.log(`[TR Webhook] TR 等待对方 VASP 响应 (kytTxnId=${payload.kytTxnId})，交易保持冻结`);
     // 这个事件本身不影响冻结决策（保持冻结），但对应 travelRuleInfo.status='awaitingCounterparty'，
@@ -1198,13 +1198,16 @@ async function handleTrWebhookPayload(payload, envName) {
     await counterpartyCapture.handleApplicantKytTxnCreatedWebhook(payload, envName);
     await freezeCoordinator.handleApplicantKytTxnCreatedWebhook(payload, envName);
     await trApplicationNotify.notifyCreated(payload, trDetail, envName);
-    // 若以上两个都判定"非本系统自主提交" → 视为对手方主动发起的入金预检请求，
-    // 走 Step 2-3（取详情 + 钱包归属权确认）并登记预检记录（内部会自行判断是否需要介入）
-    // If both of the above determine "not one of our own self-initiated submissions" → treat as a
-    // counterparty-VASP-initiated inbound precheck request, run Steps 2-3 (fetch details + wallet
-    // ownership confirmation) and register the precheck record (internally self-guards whether it
-    // needs to intervene at all)
-    await incomingTransfer.handleApplicantKytTxnCreated(payload, envName);
+    // 2026-09-23：此处原本还会调用 incomingTransfer.handleApplicantKytTxnCreated()，把所有
+    // "判定为非本系统自主提交"的记录登记成 F-19 对手方预检。该流程已停用并整体移除——它与入金
+    // After Deposit 主动查询（trService.findInboundTxn）功能重叠，却因为登记入口不校验方向而把
+    // 出金记录也收进预检表，造成过真实入金被误冻结。详见 fireblocks-transaction-service.js 入金段。
+    // 2026-09-23: this used to also call incomingTransfer.handleApplicantKytTxnCreated(), registering
+    // every record judged "not self-initiated" as an F-19 counterparty precheck. That flow has been
+    // retired and removed — it duplicated what the inbound After Deposit active lookup
+    // (trService.findInboundTxn) already does, while its registration path never checked direction,
+    // pulling outbound records into the precheck table and causing a real deposit to be wrongly
+    // frozen. See the inbound section of fireblocks-transaction-service.js.
   }
 }
 

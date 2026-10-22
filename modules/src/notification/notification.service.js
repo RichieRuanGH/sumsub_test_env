@@ -408,6 +408,13 @@ class NotificationService {
     const isOut = txnInfo.direction !== 'in';
     const dirLabel = isOut ? 'Outbound' : 'Inbound';
     const name = this.greetingName(toName);
+    // 需要验证归属的 unhosted 钱包永远是"对手方"那一侧：出金是外部接收方，入金是外部发送方。
+    // 调用方传入的 fromWallet/toWallet 已按真实资金流向标注（入金时 from=外部发送方）。
+    // The unhosted wallet needing verification is always the counterparty's side: the external
+    // receiver on outbound, the external sender on inbound. The caller passes fromWallet/toWallet
+    // already labeled by the real flow of funds (inbound: from = the external sender).
+    const unhostedSide = isOut ? 'receiving' : 'sending';
+    const unhostedAddr = isOut ? txnInfo.toWallet : txnInfo.fromWallet;
 
     const html = this.buildTransactionEmailHtml({
       dirLabel, isOut, sdkUrl, toName,
@@ -418,18 +425,20 @@ class NotificationService {
       txnId: txnInfo.txnId,
       headerTitle: '🔐 Unhosted Wallet Ownership Verification',
       headerSubtitle: 'Please complete verification before the link expires — the transaction cannot proceed otherwise',
-      introText: `We've detected that the receiving wallet on one of your <strong>${dirLabel.toLowerCase()}</strong> transactions could not be automatically attributed to a VASP (Unhosted Wallet). Per Travel Rule compliance requirements, wallet ownership verification is required before this transaction can proceed.`,
+      introText: `We've detected that the ${unhostedSide} wallet on one of your <strong>${dirLabel.toLowerCase()}</strong> transactions could not be automatically attributed to a VASP (Unhosted Wallet). Per Travel Rule compliance requirements, wallet ownership verification is required before this transaction can proceed.`,
       buttonText: 'Complete Wallet Ownership Verification →',
     });
 
     const text = [
       `Hi ${name},`,
       '',
-      `We've detected that the receiving wallet on one of your ${dirLabel.toLowerCase()} transactions could not be automatically attributed to a VASP (Unhosted Wallet). Please complete ownership verification before this transaction can proceed:`,
+      `We've detected that the ${unhostedSide} wallet on one of your ${dirLabel.toLowerCase()} transactions could not be automatically attributed to a VASP (Unhosted Wallet). Please complete ownership verification before this transaction can proceed:`,
       sdkUrl,
       '',
       `Amount: ${txnInfo.amount} ${txnInfo.currencyCode}`,
+      `Sending wallet: ${txnInfo.fromWallet || '-'}`,
       `Receiving wallet: ${txnInfo.toWallet || '-'}`,
+      `Wallet to verify (${unhostedSide}): ${unhostedAddr || '-'}`,
       txnInfo.txnId ? `Transaction ID: ${txnInfo.txnId}` : '',
     ].filter(Boolean).join('\n');
 

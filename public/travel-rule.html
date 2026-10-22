@@ -1034,6 +1034,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>合规提醒邮箱 notifyEmail（步骤5，逐客户独立配置；多个邮箱用英文分号 ; 分隔）</label><input id="cc-email" type="text" placeholder="compliance@example.com;ops@example.com"/></div>
+      <div class="col" style="flex:2"><label>Source Key sourceKey（选填；填写后提交 Travel Rule 时带上，留空则不提交）</label><input id="cc-sourcekey" type="text" placeholder="your-source-key-name"/></div>
     </div>
 
     <details>
@@ -1068,6 +1069,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div class="row" id="ci-bind-fields" style="display:none">
         <div class="col" style="flex:2"><label>Fireblocks Workspace ID</label><select id="ci-ws"><option value="">— 请选择 —</option></select></div>
         <div class="col" style="flex:2"><label>合规提醒邮箱 notifyEmail（选填，多个用英文分号 ; 分隔）</label><input id="ci-email" placeholder="compliance@example.com"/></div>
+        <div class="col" style="flex:2"><label>Source Key sourceKey（选填；填写后提交 Travel Rule 时带上，留空则不提交）</label><input id="ci-sourcekey" type="text" placeholder="your-source-key-name"/></div>
       </div>
       <div class="row" id="ci-import-btn-row" style="display:none">
         <button class="btn s" onclick="importCompanyClient()">📥 导入到本公司客户列表</button>
@@ -1101,6 +1103,7 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       </div>
       <div class="row">
         <div class="col" style="flex:2"><label>合规提醒邮箱 notifyEmail（选填，多个用英文分号 ; 分隔）</label><input id="ie-email" placeholder="compliance@example.com"/></div>
+        <div class="col" style="flex:2"><label>Source Key sourceKey（选填；填写后提交 Travel Rule 时带上，留空则不提交）</label><input id="ie-sourcekey" type="text" placeholder="your-source-key-name"/></div>
       </div>
 
       <details>

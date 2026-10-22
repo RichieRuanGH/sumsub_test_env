@@ -286,6 +286,34 @@ async function upsertFromWalletAssetAddedEvent({ workspaceId, walletType, wallet
     console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 获取资产详情失败 asset=${assetId}，链信息留空:`, e?.response?.data || e.message);
   }
 
+  // 补救：同一 (钱包, 资产) 在缓存里已有记录、且地址和这次事件不同——说明之前的 removed 事件没有被
+  // 处理（或根本没收到）就又加了新地址。缓存下面的 ON CONFLICT 本来就会把地址更新成新的；这里先
+  // 记下旧地址，供下面同步修正地址簿（把旧地址的行更新成新地址，而不是留下孤儿），并打警告日志。
+  // 这只是兜底——正常路径是 removed 事件先清掉旧记录（见 handleWalletAssetRemovedWebhook()）。
+  // Remediation: the cache already has a record for this same (wallet, asset) with a different
+  // address from this event — meaning an earlier removed event was never processed (or never
+  // arrived) before a new address was added. The ON CONFLICT below already updates the cache to the
+  // new address; this first notes the old one so the directory below can be corrected too (rewriting
+  // the old address's row to the new address instead of leaving an orphan), and logs a warning. A
+  // safety net only — the normal path is the removed event clearing the old record first (see
+  // handleWalletAssetRemovedWebhook()).
+  let previousAddress = null;
+  try {
+    const prev = await dbClient.query(
+      `SELECT address FROM fireblocks_whitelisted_addresses
+        WHERE wallet_type = $1 AND wallet_id = $2 AND asset_id = $3
+          AND (workspace_id = $4 OR ($4::VARCHAR IS NULL AND workspace_id IS NULL))
+        LIMIT 1`,
+      [walletType, String(walletId), assetId, workspaceId || null]
+    );
+    previousAddress = prev.rows[0]?.address || null;
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 查询已有缓存记录失败 wallet=${walletId} asset=${assetId}:`, e.message);
+  }
+  if (previousAddress && previousAddress !== address) {
+    console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: wallet=${walletId} asset=${assetId} 已有不同地址 ${previousAddress}，将更新为 ${address}（对应的 removed 事件可能未处理）`);
+  }
+
   try {
     await dbClient.query(
       `INSERT INTO fireblocks_whitelisted_addresses
@@ -304,6 +332,20 @@ async function upsertFromWalletAssetAddedEvent({ workspaceId, walletType, wallet
   } catch (e) {
     console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 缓存写入失败 wallet=${walletId} asset=${assetId}:`, e.message);
     return null;
+  }
+
+  // 地址簿侧的补救同样不依赖缓存里是否有旧记录——地址簿可能有缓存里已经没有的孤儿行
+  // The directory-side remediation doesn't depend on the cache having an old record either — the
+  // directory can hold orphan rows the cache no longer has
+  try {
+    const fix = await counterpartyDirectoryService.replaceWhitelistAddress({
+      walletId: `${walletType}:${walletId}`, currencyCode: assetId, newAddress: address,
+    });
+    if (fix.replaced || fix.deleted) {
+      console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 地址簿已修正 wallet=${walletId} asset=${assetId} 旧地址=[${fix.oldAddresses.join(', ')}] → ${address}（更新 ${fix.replaced} 行，删除 ${fix.deleted} 行）`);
+    }
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] ${walletType}.asset.added: 地址簿旧地址修正失败 (wallet=${walletId} asset=${assetId}):`, e.message);
   }
 
   let directoryEntry = null;
@@ -448,6 +490,82 @@ async function handleWalletAssetAddedWebhook(eventType, data, workspaceId) {
 }
 
 /**
+ * 处理 `internal_wallet.asset.removed` / `external_wallet.asset.removed` webhook：白名单钱包的某个
+ * 资产地址被移除。实测载荷（2026-10-12 external_wallet.asset.removed）：
+ *   { assetId, walletId, walletName, address, activationTime }   // address 是被移除的那个地址
+ * 清理两处：缓存表 fireblocks_whitelisted_addresses 和联动写入的地址簿（source='whitelist'）。
+ *
+ * 只删除"地址与事件一致"的记录：缓存里同一 (钱包, 资产) 的地址如果已经是别的（比如乱序投递时新地址的
+ * added 先到了），就不动它——这样 removed 永远不会误删已经换上的新地址，也不影响之后同一 (钱包, 资产)
+ * 再次 added。载荷缺 address 时退回按 (钱包, 资产) 整体删除。
+ * 不调用任何 Sumsub / Fireblocks API，纯本地表操作，与 asset.added 一样不需要凭证解析，只需要租户
+ * clientId 上下文让地址簿删除遵循与写入一致的租户条件。
+ *
+ * Handles the `internal_wallet.asset.removed` / `external_wallet.asset.removed` webhooks: an asset
+ * address was removed from a whitelisted wallet. Observed payload (2026-10-12
+ * external_wallet.asset.removed): { assetId, walletId, walletName, address, activationTime }, where
+ * address is the one being removed. Cleans up both the cache table fireblocks_whitelisted_addresses
+ * and the linked directory rows (source='whitelist').
+ *
+ * Only records whose address matches the event are deleted: if the cache's address for the same
+ * (wallet, asset) is already a different one (e.g. a newer address's added event arrived first under
+ * out-of-order delivery), it is left alone — so removed never deletes a newer address that has
+ * already replaced it, and a later added for the same (wallet, asset) is unaffected. When the payload
+ * has no address, falls back to deleting by (wallet, asset) as a whole. Makes no Sumsub/Fireblocks
+ * API call, pure local-table operations; like asset.added it needs no credential resolution beyond
+ * the tenant clientId context, so the directory delete follows the same tenant condition as the write.
+ */
+async function handleWalletAssetRemovedWebhook(eventType, data, workspaceId) {
+  const walletType = eventType === 'internal_wallet.asset.removed' ? 'INTERNAL_WALLET' : 'EXTERNAL_WALLET';
+  const { walletId, assetId, address } = data || {};
+  if (!walletId || !assetId) {
+    return { action: 'skipped', reason: 'missing_walletId_or_assetId' };
+  }
+  if (!dbClient.isConfigured()) {
+    return { action: 'skipped', reason: 'db_not_configured', walletType, walletId, assetId };
+  }
+
+  let credClientId = null;
+  try {
+    const boundCred = await sumsubCredentialService.resolveForWorkspace(workspaceId);
+    if (boundCred) credClientId = boundCred.clientId;
+  } catch (e) {
+    console.warn(`[FB Whitelist Addr] 解析 workspace 绑定凭证失败，removed 事件将不带租户上下文:`, e.message);
+  }
+
+  const run = async () => {
+    let cacheDeleted = 0;
+    try {
+      const result = await dbClient.query(
+        `DELETE FROM fireblocks_whitelisted_addresses
+          WHERE wallet_type = $1 AND wallet_id = $2 AND asset_id = $3
+            AND (workspace_id = $4 OR ($4::VARCHAR IS NULL AND workspace_id IS NULL))
+            AND ($5::VARCHAR IS NULL OR address = $5)`,
+        [walletType, String(walletId), assetId, workspaceId || null, address || null]
+      );
+      cacheDeleted = result.rowCount || 0;
+    } catch (e) {
+      console.warn(`[FB Whitelist Addr] ${walletType}.asset.removed: 缓存删除失败 wallet=${walletId} asset=${assetId}:`, e.message);
+      return { action: 'error', reason: 'cache_delete_failed', error: e.message, walletType, walletId, assetId };
+    }
+
+    let directoryDeleted = 0;
+    try {
+      directoryDeleted = await counterpartyDirectoryService.deleteWhitelistEntries({
+        walletId: `${walletType}:${walletId}`, currencyCode: assetId, walletAddress: address || null,
+      });
+    } catch (e) {
+      console.warn(`[FB Whitelist Addr] ${walletType}.asset.removed: 地址簿删除失败 wallet=${walletId} asset=${assetId}:`, e.message);
+    }
+
+    console.log(`[FB Whitelist Addr] ${walletType}.asset.removed 已清理: wallet=${walletId} asset=${assetId} address=${address || '(未提供)'}（缓存 ${cacheDeleted} 行，地址簿 ${directoryDeleted} 行）`);
+    return { action: 'removed', walletType, walletId: String(walletId), assetId, address: address || null, cacheDeleted, directoryDeleted };
+  };
+
+  return credClientId ? requestContext.runWithClientId(credClientId, run) : run();
+}
+
+/**
  * 按 (workspaceId, walletType, walletId, assetId) 精确查询已缓存的白名单地址——出金自动化的
  * "中间表"兜底路径：当 Fireblocks 实时 API 查询失败(未配置该 Workspace 凭证、接口临时不可用、
  * 目标属于我们无权限访问的对方 Workspace 等)时，由 fireblocks-transaction-service.js 的
@@ -543,5 +661,5 @@ async function deleteByWorkspace(workspaceId) {
 
 module.exports = {
   syncAddresses, resolveWallet, list, deleteByWorkspace,
-  upsertFromWalletAssetAddedEvent, handleWalletAssetAddedWebhook,
+  upsertFromWalletAssetAddedEvent, handleWalletAssetAddedWebhook, handleWalletAssetRemovedWebhook,
 };

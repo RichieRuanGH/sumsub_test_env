@@ -27,6 +27,7 @@
  */
 const { sumsubPost } = require('./sumsub-client');
 const dbClient = require('./db-client');
+const companyClientPersist = require('./company-client-persistence-service');
 const levelSettings = require('./level-settings-service');
 const trApplicationNotify = require('./tr-application-notify-service');
 
@@ -57,7 +58,7 @@ function buildIdentity(side) {
 
 /** 组装 POST /resources/applicants/-/kyt/txns/-/data 的完整请求体 */
 /** Assembles the full request body for POST /resources/applicants/-/kyt/txns/-/data */
-function buildRequestBody({ txnId, direction, applicant, counterparty, amount, currencyCode, cryptoChain, contractAddress }) {
+function buildRequestBody({ txnId, direction, applicant, counterparty, amount, currencyCode, cryptoChain, contractAddress, sourceKey }) {
   const applicantBody = {
     ...buildIdentity(applicant),
     externalUserId: applicant.externalUserId,
@@ -83,6 +84,9 @@ function buildRequestBody({ txnId, direction, applicant, counterparty, amount, c
   return {
     txnId: txnId || `direct_${Date.now()}`,
     type: 'travelRule',
+    // 仅当 applicant 关联的本公司客户配置了 sourceKey 才带，见 submitDirect()
+    // Only sent when the company client associated with the applicant has a sourceKey, see submitDirect()
+    ...(sourceKey ? { sourceKey } : {}),
     applicant: applicantBody,
     counterparty: counterpartyBody,
     info: {
@@ -130,7 +134,12 @@ async function persistAttempt({ scenario, direction, env, applicant, counterpart
  */
 async function submitDirect(params) {
   const { scenario, direction, env, applicant, counterparty, amount, currencyCode, cryptoChain, contractAddress, applicantId } = params;
-  const requestBody = buildRequestBody(params);
+  // applicant 是我方一侧的客户（出金=发送方，入金=收款方）：按其 externalUserId 反查本公司客户的
+  // sourceKey；调用方显式传了就以调用方为准
+  // The applicant is our own side's client (outbound = sender, inbound = receiver): looks up the
+  // company client's sourceKey by its externalUserId; an explicit one from the caller wins
+  const sourceKey = params.sourceKey || await companyClientPersist.findSourceKeyByExternalUserId(applicant?.externalUserId);
+  const requestBody = buildRequestBody({ ...params, sourceKey });
 
   // 发送方是从"本公司客户"下拉框选的，前端会一并带上该客户已有的 Sumsub applicantId——这种
   // 情况下改走 Sumsub「为已存在申请人提交交易」的姊妹端点（真实 applicantId 直接拼进路径，

@@ -238,8 +238,10 @@ CREATE TABLE IF NOT EXISTS travel_rule_incoming_requests (
   kyt_txn_id          VARCHAR(64) UNIQUE NOT NULL,
   workspace_id        VARCHAR(128),                 -- 由命中的 Vault 地址缓存反查得出 / resolved from the matched Vault address cache entry
   need_masking        BOOLEAN,
-  destination_wallet  VARCHAR(255),                 -- 我方钱包 / our wallet
+  destination_wallet  VARCHAR(255),                 -- 我方钱包（入金时即收款地址）/ our wallet (the receiving address, this table being inbound-only)
   origin_wallet       VARCHAR(255),                 -- 对方钱包 / counterparty's wallet
+  direction           VARCHAR(10),                  -- Sumsub data.info.direction，预检记录应恒为 'in' / should always be 'in'
+  record_type         VARCHAR(20),                  -- Sumsub data.type，应为 'travelRule' / should be 'travelRule'
   ownership_status    VARCHAR(20) NOT NULL DEFAULT 'pending_manual', -- 'pending_manual' | 'confirmed' | 'unconfirmed'
   tr_status           VARCHAR(20) NOT NULL DEFAULT 'created',        -- 'created' | 'on_hold' | 'approved' | 'rejected'
   applicant_id        VARCHAR(64),
@@ -256,3 +258,4 @@ CREATE TABLE IF NOT EXISTS travel_rule_incoming_requests (
 CREATE INDEX IF NOT EXISTS idx_tr_incoming_req_wallets ON travel_rule_incoming_requests(destination_wallet, origin_wallet);
 CREATE INDEX IF NOT EXISTS idx_tr_incoming_req_status  ON travel_rule_incoming_requests(ownership_status, tr_status);
 CREATE INDEX IF NOT EXISTS idx_tr_incoming_req_matched ON travel_rule_incoming_requests(matched_fb_txn_id);
+CREATE INDEX IF NOT EXISTS idx_tr_incoming_req_direction ON travel_rule_incoming_requests(direction);

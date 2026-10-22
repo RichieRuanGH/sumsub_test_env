@@ -636,8 +636,96 @@ async function upsertFromWhitelist({ walletAddress, walletName, currencyCode, cr
   }
 }
 
+/**
+ * 白名单资产被移除（external/internal_wallet.asset.removed）时清掉对应的地址簿行
+ * （source='whitelist'）。按 (wallet_id, currency_code) 定位，传了 walletAddress 时只删该地址那一行——
+ * 避免乱序投递时误删同一 (钱包, 资产) 下已经换成的新地址。租户条件与 upsertFromWhitelist() /
+ * findEntryByWallet() 一致（当前请求有 clientId 上下文时只动本租户或未打标的行）。
+ * 与全量同步里的 pruneStaleEntries() 一样不区分 manually_edited——白名单里已经不存在的地址，
+ * 不应继续作为可匹配的对手方留在地址簿里。
+ *
+ * Removes the directory rows (source='whitelist') for a whitelisted asset that was removed
+ * (external/internal_wallet.asset.removed). Located by (wallet_id, currency_code); when walletAddress
+ * is given, only that address's row is deleted — avoiding wrongly deleting a newer address that has
+ * already replaced it under the same (wallet, asset) when events are delivered out of order. The
+ * tenant condition matches upsertFromWhitelist()/findEntryByWallet(). Like pruneStaleEntries() in the
+ * full sync, manually_edited is not spared — an address that no longer exists in the whitelist should
+ * not stay behind as a matchable counterparty.
+ * @returns {Promise<number>} 删除的行数 / number of rows deleted
+ */
+async function deleteWhitelistEntries({ walletId, currencyCode, walletAddress = null }) {
+  if (!dbClient.isConfigured() || !walletId || !currencyCode) return 0;
+  const clientId = requestContext.getCurrentClientId();
+  const result = await dbClient.query(
+    `DELETE FROM travel_rule_counterparty_directory
+      WHERE source = 'whitelist' AND wallet_id = $1 AND currency_code = $2
+        AND ($3::VARCHAR IS NULL OR wallet_address = $3)
+        AND ($4::VARCHAR IS NULL OR client_id = $4 OR client_id IS NULL)`,
+    [walletId, currencyCode, walletAddress, clientId || null]
+  );
+  return result.rowCount || 0;
+}
+
+/**
+ * 补救：asset.added 到达时，发现同一 (wallet_id, currency_code) 下地址簿里已有地址不同的白名单行
+ * （说明之前的 removed 事件没被处理就又加了新地址）→ 把旧行更新成新地址，而不是留下孤儿或另起一行，
+ * 这样运营已经关联的本公司客户 / 手工修改过的身份信息不会丢。
+ *   - 新地址的行已经存在：旧行全部删除（新行本身由随后的 upsertFromWhitelist() 维护）
+ *   - 新地址的行不存在：把最新的一条旧行改成新地址，其余旧行删除
+ * 更新时 updated_at 刷新；唯一索引包含 wallet_address，所以先判断再改，避免撞索引。
+ *
+ * Remediation: when asset.added arrives and the directory already has whitelist rows with a
+ * different address under the same (wallet_id, currency_code) — meaning an earlier removed event was
+ * never processed before a new address was added — update the old row to the new address instead of
+ * leaving an orphan or starting a separate row, so a company client the staff already linked / a
+ * manually edited identity is preserved.
+ *   - A row for the new address already exists: all old rows are deleted (the new row itself is
+ *     maintained by the upsertFromWhitelist() that follows)
+ *   - No row for the new address: the most recent old row is rewritten to the new address, the rest deleted
+ * @returns {Promise<{replaced:number, deleted:number, oldAddresses:string[]}>}
+ */
+async function replaceWhitelistAddress({ walletId, currencyCode, newAddress }) {
+  const none = { replaced: 0, deleted: 0, oldAddresses: [] };
+  if (!dbClient.isConfigured() || !walletId || !currencyCode || !newAddress) return none;
+  const clientId = requestContext.getCurrentClientId();
+  const tenantClause = `($3::VARCHAR IS NULL OR client_id = $3 OR client_id IS NULL)`;
+
+  const olds = await dbClient.query(
+    `SELECT id, wallet_address, client_id FROM travel_rule_counterparty_directory
+      WHERE source = 'whitelist' AND wallet_id = $1 AND currency_code = $2 AND wallet_address <> $4
+        AND ${tenantClause}
+      ORDER BY updated_at DESC`,
+    [walletId, currencyCode, clientId || null, newAddress]
+  );
+  if (!olds.rows.length) return none;
+
+  const existing = await dbClient.query(
+    `SELECT id FROM travel_rule_counterparty_directory
+      WHERE source = 'whitelist' AND wallet_id = $1 AND currency_code = $2 AND wallet_address = $4
+        AND ${tenantClause} LIMIT 1`,
+    [walletId, currencyCode, clientId || null, newAddress]
+  );
+
+  let toDelete = olds.rows;
+  let replaced = 0;
+  if (!existing.rows.length) {
+    const keep = olds.rows[0];
+    await dbClient.query(
+      `UPDATE travel_rule_counterparty_directory SET wallet_address = $1, updated_at = NOW() WHERE id = $2`,
+      [newAddress, keep.id]
+    );
+    replaced = 1;
+    toDelete = olds.rows.slice(1);
+  }
+  for (const row of toDelete) {
+    await dbClient.query(`DELETE FROM travel_rule_counterparty_directory WHERE id = $1`, [row.id]);
+  }
+  return { replaced, deleted: toDelete.length, oldAddresses: olds.rows.map(r => r.wallet_address) };
+}
+
 module.exports = {
   createEntry, listEntries, getEntry, updateEntry, deleteEntry,
   findEntryByWallet, findVerifiedProfile, upsertVerifiedEntry, upsertFromWhitelist,
+  deleteWhitelistEntries, replaceWhitelistAddress,
   deriveFullNameFromWalletName, parseWhitelistWalletName,
 };

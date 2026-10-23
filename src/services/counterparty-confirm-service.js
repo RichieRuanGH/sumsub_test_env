@@ -128,13 +128,16 @@ function validateSubmission(body = {}) {
 }
 
 /**
- * 决定确认邮件发给谁、每封带什么顶部提示（纯函数，不碰数据库/网络）。
- *   - 客户有 notify_email：发给客户；opsEmail 另发一份抄送，提示已发给谁
- *   - 没有客户 / 客户没配 notify_email：只发 opsEmail，ACTION NEEDED 提示（需人工转发链接）
+ * 决定白名单相关邮件发给谁、每封带什么顶部提示（纯函数，不碰数据库/网络）。收件人用客户的「白名单管理邮箱」
+ * whitelist_notify_email（不是 notify_email，也不回退到它）：
+ *   - 客户配了白名单管理邮箱：发给它；opsEmail（完成通知邮箱）另发一份抄送，提示已发给谁
+ *   - 没有客户 / 客户没配白名单管理邮箱：只发 opsEmail，ACTION NEEDED 提示（需人工转发）
  *   - 都没有：空数组
- * Decides who gets the confirmation email and what banner each carries (a pure function — no DB/network).
- *   - Client has a notify_email: sent to the client; opsEmail gets a separate copy noting who it went to
- *   - No client / client has no notify_email: opsEmail only, with an ACTION NEEDED banner (link must be forwarded manually)
+ * Decides who gets the whitelist-related email and what banner each carries (a pure function — no DB/network).
+ * The recipient is the client's "whitelist management email" whitelist_notify_email (not notify_email, and no
+ * fallback to it):
+ *   - Client has a whitelist management email: sent to it; opsEmail (the completion mailbox) gets a separate copy noting who it went to
+ *   - No client / client has no whitelist management email: opsEmail only, with an ACTION NEEDED banner (must be forwarded manually)
  *   - Neither: empty array
  */
 function decideConfirmDeliveries({ client, opsEmail, walletAddress, kind = 'link' }) {
@@ -142,7 +145,7 @@ function decideConfirmDeliveries({ client, opsEmail, walletAddress, kind = 'link
   // kind: 'link' = the email carrying a confirmation link; 'notice' = the inbound unknown-sender "create a
   // whitelist first" notice (no link) — only changes the banner wording
   const what = kind === 'notice' ? 'notice' : 'confirmation link';
-  const clientEmail = (client?.notify_email || '').trim() || null;
+  const clientEmail = (client?.whitelist_notify_email || '').trim() || null;
   const clientName = client?.company_info?.companyName || undefined;
   const ops = (opsEmail || '').trim() || null;
   const deliveries = [];
@@ -156,7 +159,7 @@ function decideConfirmDeliveries({ client, opsEmail, walletAddress, kind = 'link
     }
   } else if (ops) {
     const why = client
-      ? `The linked company client (${clientName || `#${client.id}`}) has no notify email configured.`
+      ? `The linked company client (${clientName || `#${client.id}`}) has no whitelist management email configured.`
       : `This entry is not linked to any company client.`;
     deliveries.push({
       toEmail: ops, toName: clientName, role: 'internal-copy',

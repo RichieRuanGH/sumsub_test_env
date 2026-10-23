@@ -168,15 +168,26 @@ function normalizeSourceKey(sourceKey) {
   return key;
 }
 
-function validateNotifyEmail(notifyEmail) {
+function validateNotifyEmail(notifyEmail, field = 'notifyEmail') {
   if (!notifyEmail) return notifyEmail;
-  const emails = notifyEmail.split(';').map(e => e.trim()).filter(Boolean);
+  const emails = String(notifyEmail).split(';').map(e => e.trim()).filter(Boolean);
   if (!emails.length) return null;
   const invalid = emails.filter(e => !EMAIL_RE.test(e));
   if (invalid.length) {
-    throw new Error(`notifyEmail contains invalid address(es): ${invalid.join(', ')}`);
+    throw new Error(`${field} contains invalid address(es): ${invalid.join(', ')}`);
   }
   return emails.join(';');
+}
+
+/**
+ * 白名单管理邮箱（whitelistNotifyEmail）：与 notifyEmail 同样的多邮箱（; 分隔）校验规则。它只用于与白名单
+ * 相关的邮件（对手方确认链接、入金陌生发送方通知及提醒、白名单沿用邮箱告知）；为空时不回退到 notifyEmail。
+ * Whitelist management mailbox (whitelistNotifyEmail): the same multi-address (; separated) validation as
+ * notifyEmail. Used only by whitelist-related emails (counterparty confirm links, the inbound unknown-sender
+ * notice and its reminder, the auto-filled-email notice); when empty it does NOT fall back to notifyEmail.
+ */
+function validateWhitelistNotifyEmail(value) {
+  return validateNotifyEmail(value, 'whitelistNotifyEmail');
 }
 
 /**
@@ -207,6 +218,7 @@ async function createClient(input) {
 
   const companyInfo = buildCompanyInfo(input);
   const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+  const validatedWhitelistNotifyEmail = validateWhitelistNotifyEmail(input.whitelistNotifyEmail);
   const normalizedSourceKey = normalizeSourceKey(input.sourceKey);
 
   const { applicant } = await applicantService.getOrCreateApplicant(externalUserId, {
@@ -214,7 +226,7 @@ async function createClient(input) {
   });
 
   const clientRow = await companyClientPersist.createClient({
-    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, sourceKey: normalizedSourceKey, env,
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, whitelistNotifyEmail: validatedWhitelistNotifyEmail, sourceKey: normalizedSourceKey, env,
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   return updated || clientRow;
@@ -272,6 +284,7 @@ async function ingestCompanyClient(input) {
 
   const companyInfo = buildCompanyInfo(input);
   const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+  const validatedWhitelistNotifyEmail = validateWhitelistNotifyEmail(input.whitelistNotifyEmail);
   const normalizedSourceKey = normalizeSourceKey(input.sourceKey);
 
   const applicant = await applicantService.ingestCompletedApplicant(externalUserId, {
@@ -279,7 +292,7 @@ async function ingestCompanyClient(input) {
   });
 
   const clientRow = await companyClientPersist.createClient({
-    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, sourceKey: normalizedSourceKey, env,
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, whitelistNotifyEmail: validatedWhitelistNotifyEmail, sourceKey: normalizedSourceKey, env,
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   const finalClient = updated || clientRow;
@@ -397,10 +410,11 @@ async function importClient(input) {
   if (!externalUserId) throw new Error('该 Sumsub applicant 没有 externalUserId，无法导入');
 
   const validatedNotifyEmail = validateNotifyEmail(notifyEmail);
+  const validatedWhitelistNotifyEmail = validateWhitelistNotifyEmail(input.whitelistNotifyEmail);
   const normalizedSourceKey = normalizeSourceKey(input.sourceKey);
 
   const clientRow = await companyClientPersist.createClient({
-    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, sourceKey: normalizedSourceKey, env,
+    externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail: validatedNotifyEmail, whitelistNotifyEmail: validatedWhitelistNotifyEmail, sourceKey: normalizedSourceKey, env,
   });
   const updated = await companyClientPersist.markApplicantCreated(clientRow.id, applicant.id);
   const finalClient = updated || clientRow;
@@ -424,6 +438,7 @@ async function getClient(clientId) {
 async function updateClient(clientId, patch) {
   const validatedPatch = { ...patch };
   if (patch?.notifyEmail !== undefined) validatedPatch.notifyEmail = validateNotifyEmail(patch.notifyEmail);
+  if (patch?.whitelistNotifyEmail !== undefined) validatedPatch.whitelistNotifyEmail = validateWhitelistNotifyEmail(patch.whitelistNotifyEmail);
   if (patch?.sourceKey !== undefined)   validatedPatch.sourceKey   = normalizeSourceKey(patch.sourceKey);
   return companyClientPersist.updateClient(clientId, validatedPatch);
 }

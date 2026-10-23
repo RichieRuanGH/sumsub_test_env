@@ -129,6 +129,7 @@ services:
       - ./docker/init_app_users_role.sql:/docker-entrypoint-initdb.d/45_init_app_users_role.sql
       - ./docker/init_counterparty_directory_conflict.sql:/docker-entrypoint-initdb.d/46_init_counterparty_directory_conflict.sql
       - ./docker/init_counterparty_directory_inbound_followup.sql:/docker-entrypoint-initdb.d/47_init_counterparty_directory_inbound_followup.sql
+      - ./docker/init_company_outbound_whitelist_notify_email.sql:/docker-entrypoint-initdb.d/48_init_company_outbound_whitelist_notify_email.sql
     networks:
       - sumsub-network
     restart: unless-stopped

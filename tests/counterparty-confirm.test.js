@@ -125,7 +125,7 @@ describe('conflict helpers', () => {
 });
 
 describe('decideConfirmDeliveries', () => {
-  const client = { id: 7, notify_email: 'c@x.com', company_info: { companyName: 'Acme' } };
+  const client = { id: 7, notify_email: 'n@x.com', whitelist_notify_email: 'c@x.com', company_info: { companyName: 'Acme' } };
   test('client email + ops copy', () => {
     const d = svc.decideConfirmDeliveries({ client, opsEmail: 'ops@us.com', walletAddress: '0x1' });
     expect(d.map(x => x.toEmail)).toEqual(['c@x.com', 'ops@us.com']);
@@ -141,9 +141,21 @@ describe('decideConfirmDeliveries', () => {
     expect(d).toHaveLength(1);
     expect(d[0].noticeText).toMatch(/ACTION NEEDED.*not linked to any company client.*NOT sent/);
   });
-  test('client without notify_email -> ops only, says so', () => {
-    const d = svc.decideConfirmDeliveries({ client: { ...client, notify_email: null }, opsEmail: 'ops@us.com', walletAddress: '0x1' });
-    expect(d[0].noticeText).toMatch(/no notify email configured/);
+  test('client without whitelist management email -> ops only, says so', () => {
+    const d = svc.decideConfirmDeliveries({ client: { ...client, whitelist_notify_email: null }, opsEmail: 'ops@us.com', walletAddress: '0x1' });
+    expect(d).toHaveLength(1);
+    expect(d[0].toEmail).toBe('ops@us.com');
+    expect(d[0].noticeText).toMatch(/no whitelist management email configured/);
+  });
+  test('notify_email is never used, even when the whitelist management email is empty (no fallback)', () => {
+    const d = svc.decideConfirmDeliveries({ client: { ...client, whitelist_notify_email: '' }, opsEmail: 'ops@us.com', walletAddress: '0x1' });
+    expect(d.map(x => x.toEmail)).toEqual(['ops@us.com']);
+    expect(d.map(x => x.toEmail)).not.toContain('n@x.com');
+  });
+  test('several whitelist management emails stay in one ;-separated recipient string', () => {
+    const d = svc.decideConfirmDeliveries({ client: { ...client, whitelist_notify_email: 'a@x.com;b@x.com' }, opsEmail: 'ops@us.com', walletAddress: '0x1' });
+    expect(d[0].toEmail).toBe('a@x.com;b@x.com');
+    expect(d[1].noticeText).toMatch(/a@x\.com;b@x\.com/);
   });
   test('nobody -> empty', () => {
     expect(svc.decideConfirmDeliveries({ client: null, opsEmail: '', walletAddress: '0x1' })).toEqual([]);

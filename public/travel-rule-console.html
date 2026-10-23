@@ -1085,6 +1085,7 @@ nav.sidebar button.on{background:rgba(109,123,255,.16);color:#8b96ff}
     </div>
     <div class="row">
       <div class="col" style="flex:2"><label>合规提醒邮箱 notifyEmail（步骤5，逐客户独立配置；多个邮箱用英文分号 ; 分隔）</label><input id="cc-email" type="text" placeholder="compliance@example.com;ops@example.com"/></div>
+      <div class="col" style="flex:2"><label>白名单管理邮箱 whitelistNotifyEmail（选填；对手方确认 / 入金未白名单等白名单邮件发到这里，多个用英文分号 ; 分隔；留空则这些邮件只发给完成通知邮箱）</label><input id="cc-wl-email" type="text" placeholder="whitelist@example.com;ops@example.com"/></div>
       <div class="col" style="flex:2"><label>Source Key sourceKey（选填；填写后提交 Travel Rule 时带上，留空则不提交）</label><input id="cc-sourcekey" type="text" placeholder="your-source-key-name"/></div>
     </div>
 
@@ -1120,6 +1121,7 @@ nav.sidebar button.on{background:rgba(109,123,255,.16);color:#8b96ff}
       <div class="row" id="ci-bind-fields" style="display:none">
         <div class="col" style="flex:2"><label>Fireblocks Workspace ID</label><select id="ci-ws"><option value="">— 请选择 —</option></select></div>
         <div class="col" style="flex:2"><label>合规提醒邮箱 notifyEmail（选填，多个用英文分号 ; 分隔）</label><input id="ci-email" placeholder="compliance@example.com"/></div>
+        <div class="col" style="flex:2"><label>白名单管理邮箱 whitelistNotifyEmail（选填；对手方确认 / 入金未白名单等白名单邮件发到这里，多个用英文分号 ; 分隔；留空则这些邮件只发给完成通知邮箱）</label><input id="ci-wl-email" type="text" placeholder="whitelist@example.com;ops@example.com"/></div>
         <div class="col" style="flex:2"><label>Source Key sourceKey（选填；填写后提交 Travel Rule 时带上，留空则不提交）</label><input id="ci-sourcekey" type="text" placeholder="your-source-key-name"/></div>
       </div>
       <div class="row" id="ci-import-btn-row" style="display:none">

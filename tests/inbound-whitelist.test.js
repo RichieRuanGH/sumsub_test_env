@@ -33,7 +33,7 @@ describe('reminderDays', () => {
 });
 
 describe('decideConfirmDeliveries kind=notice', () => {
-  const client = { id: 4, notify_email: 'c@x.com', company_info: { companyName: 'Acme' } };
+  const client = { id: 4, notify_email: 'n@x.com', whitelist_notify_email: 'c@x.com', company_info: { companyName: 'Acme' } };
   test('banner says "notice" instead of "confirmation link"', () => {
     const d = confirmSvc.decideConfirmDeliveries({ client, opsEmail: 'ops@us.com', walletAddress: '0x1', kind: 'notice' });
     expect(d[1].noticeText).toMatch(/this notice was also sent/);

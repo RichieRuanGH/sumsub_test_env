@@ -16,20 +16,20 @@
 const dbClient = require('./db-client');
 
 const CLIENT_COLUMNS = `id, external_user_id, fireblocks_workspace_id, sumsub_applicant_id,
-  company_info, level_name, notify_email, source_key, kyb_status, status, env, created_at, updated_at`;
+  company_info, level_name, notify_email, whitelist_notify_email, source_key, kyb_status, status, env, created_at, updated_at`;
 
 const CLIENT_COLUMNS_PREFIXED = `c.id, c.external_user_id, c.fireblocks_workspace_id, c.sumsub_applicant_id,
-  c.company_info, c.level_name, c.notify_email, c.source_key, c.kyb_status, c.status, c.env, c.created_at, c.updated_at`;
+  c.company_info, c.level_name, c.notify_email, c.whitelist_notify_email, c.source_key, c.kyb_status, c.status, c.env, c.created_at, c.updated_at`;
 
 /** 创建一条客户草稿记录（此时可能尚未拿到 sumsub_applicant_id） */
 /** Creates a draft client row (sumsub_applicant_id may not be known yet at this point) */
-async function createClient({ externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail, sourceKey, env }) {
+async function createClient({ externalUserId, fireblocksWorkspaceId, companyInfo, levelName, notifyEmail, whitelistNotifyEmail, sourceKey, env }) {
   const result = await dbClient.query(
     `INSERT INTO travel_rule_company_clients
-       (external_user_id, fireblocks_workspace_id, company_info, level_name, notify_email, source_key, env)
-     VALUES ($1,$2,$3,$4,$5,$6,$7)
+       (external_user_id, fireblocks_workspace_id, company_info, level_name, notify_email, whitelist_notify_email, source_key, env)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
      RETURNING ${CLIENT_COLUMNS}`,
-    [externalUserId, fireblocksWorkspaceId, JSON.stringify(companyInfo || {}), levelName || null, notifyEmail || null, sourceKey || null, env || 'sandbox']
+    [externalUserId, fireblocksWorkspaceId, JSON.stringify(companyInfo || {}), levelName || null, notifyEmail || null, whitelistNotifyEmail || null, sourceKey || null, env || 'sandbox']
   );
   return result.rows[0];
 }
@@ -78,14 +78,15 @@ async function updateKybStatus(sumsubApplicantId, kybStatus) {
   }
 }
 
-/** 更新客户可编辑字段（notify_email / source_key / status / fireblocks_workspace_id） */
-/** Updates the editable client fields (notify_email / source_key / status / fireblocks_workspace_id) */
-async function updateClient(clientId, { notifyEmail, sourceKey, status, fireblocksWorkspaceId } = {}) {
+/** 更新客户可编辑字段（notify_email / whitelist_notify_email / source_key / status / fireblocks_workspace_id） */
+/** Updates the editable client fields (notify_email / whitelist_notify_email / source_key / status / fireblocks_workspace_id) */
+async function updateClient(clientId, { notifyEmail, whitelistNotifyEmail, sourceKey, status, fireblocksWorkspaceId } = {}) {
   const fields = [];
   const params = [clientId];
   const push = (col, val) => { params.push(val); fields.push(`${col} = $${params.length}`); };
 
   if (notifyEmail !== undefined)             push('notify_email', notifyEmail);
+  if (whitelistNotifyEmail !== undefined)    push('whitelist_notify_email', whitelistNotifyEmail || null);
   if (sourceKey !== undefined)               push('source_key', sourceKey || null);
   if (status !== undefined)                  push('status', status);
   if (fireblocksWorkspaceId !== undefined)   push('fireblocks_workspace_id', fireblocksWorkspaceId);

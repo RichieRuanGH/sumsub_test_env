@@ -2083,6 +2083,23 @@ async function editCompanyClientNotifyEmail(clientId, current) {
   }
 }
 
+// 编辑白名单管理邮箱：白名单相关邮件（对手方确认链接、入金未白名单通知及提醒等）发到这里；留空保存即清除，
+// 清除后这些邮件只发给完成通知邮箱（不会回退到通知邮箱）
+// Edits the whitelist management email: whitelist-related emails (counterparty confirm links, the inbound
+// unwhitelisted-sender notice and its reminder, ...) go here; saving an empty value clears it, after which
+// those emails reach the completion mailbox only (no fallback to the notify email)
+async function editCompanyClientWhitelistNotifyEmail(clientId, current) {
+  const input = prompt('白名单管理邮箱（多个用英文分号 ; 分隔；留空表示清除，白名单邮件将只发给完成通知邮箱）：', current || '');
+  if (input === null) return; // 用户取消 / user cancelled
+  try {
+    const d = await api(`/api/company-clients/${clientId}`, 'PATCH', { whitelistNotifyEmail: input || null });
+    if (!d.success) throw new Error(JSON.stringify(d.error));
+    await loadCompanyClients();
+  } catch (e) {
+    alert(`更新失败: ${e.message}`);
+  }
+}
+
 // 编辑本公司客户的 sourceKey：留空保存即清除（之后提交 Travel Rule 不再带 sourceKey）
 // Edits a company client's sourceKey: saving an empty value clears it (Travel Rule submissions then
 // no longer carry a sourceKey)
@@ -2117,7 +2134,7 @@ function renderCompanyClientList(list) {
   // table-layout:fixed, every column's width is dictated by the first row's th width, so all 9
   // columns are given an explicit width below (summing to the table's min-width, so a narrower
   // viewport doesn't squash them out of shape).
-  const ccColWidths = [44, 190, 150, 150, 170, 90, 90, 170, 150, 300];
+  const ccColWidths = [44, 190, 150, 150, 170, 90, 90, 170, 170, 150, 300];
   const ccTableMinWidth = ccColWidths.reduce((a, b) => a + b, 0);
   el.innerHTML = `
     <div style="overflow-x:auto">
@@ -2131,8 +2148,9 @@ function renderCompanyClientList(list) {
         <th style="padding:6px 4px;width:${ccColWidths[5]}px">状态</th>
         <th style="padding:6px 4px;width:${ccColWidths[6]}px">KYB</th>
         <th style="padding:6px 4px;width:${ccColWidths[7]}px">通知邮箱</th>
-        <th style="padding:6px 4px;width:${ccColWidths[8]}px">sourceKey</th>
-        <th style="padding:6px 4px;width:${ccColWidths[9]}px"></th>
+        <th style="padding:6px 4px;width:${ccColWidths[8]}px">白名单管理邮箱</th>
+        <th style="padding:6px 4px;width:${ccColWidths[9]}px">sourceKey</th>
+        <th style="padding:6px 4px;width:${ccColWidths[10]}px"></th>
       </tr></thead>
       <tbody>
         ${list.map(c => `
@@ -2145,11 +2163,13 @@ function renderCompanyClientList(list) {
             <td style="padding:6px 4px">${_ccStatusBadge(c.status)}</td>
             <td style="padding:6px 4px">${_ccKybBadge(c.kyb_status)}</td>
             <td style="padding:6px 4px;word-break:break-all">${_ccNotifyEmailList(c.notify_email)}</td>
+            <td style="padding:6px 4px;word-break:break-all">${c.whitelist_notify_email ? _ccNotifyEmailList(c.whitelist_notify_email) : '<span style="color:#f59e0b">未填</span>'}</td>
             <td style="padding:6px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${(c.source_key || '').replace(/"/g, '&quot;')}">${c.source_key ? `<code style="font-size:11px">${c.source_key.replace(/</g, '&lt;')}</code>` : '-'}</td>
             <td style="padding:6px 4px">
               ${c.sumsub_applicant_id ? `<button class="btn g" style="font-size:11px;padding:3px 10px;margin-bottom:2px" onclick="refreshCompanyClientKyb(${c.id})">🔄 刷新 KYB</button>` : ''}
               <button class="btn g" style="font-size:11px;padding:3px 10px;margin-bottom:2px" onclick="generateCompanyClientWebsdkLink(${c.id})">🔗 生成 WebSDK 链接</button>
               <button class="btn g" style="font-size:11px;padding:3px 10px;margin-bottom:2px" onclick="editCompanyClientNotifyEmail(${c.id}, '${(c.notify_email || '').replace(/'/g, "\\'")}')">✏️ 编辑通知邮箱</button>
+              <button class="btn g" style="font-size:11px;padding:3px 10px;margin-bottom:2px" onclick="editCompanyClientWhitelistNotifyEmail(${c.id}, '${(c.whitelist_notify_email || '').replace(/'/g, "\\'")}')">✏️ 编辑白名单管理邮箱</button>
               <button class="btn g" style="font-size:11px;padding:3px 10px;margin-bottom:2px" onclick="editCompanyClientSourceKey(${c.id}, '${(c.source_key || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}')">✏️ 编辑 sourceKey</button>
               ${c.status === 'disabled'
                 ? `<button class="btn g" style="font-size:11px;padding:3px 10px;margin-bottom:2px" onclick="setCompanyClientStatus(${c.id}, 'active')">✅ 启用</button>`
@@ -2221,6 +2241,7 @@ async function createCompanyClient() {
     country: v('cc-country'),
     registrationNumber: v('cc-regnum') || undefined,
     notifyEmail: v('cc-email') || undefined,
+    whitelistNotifyEmail: v('cc-wl-email') || undefined,
     sourceKey: v('cc-sourcekey') || undefined,
     // 凭证解析只看页面顶部选择 + 系统默认（2026-08-08 用户明确约定），env 仅作最后一档兜底，
     // 与顶部当前显示的环境徽章保持一致，见 sumsub-credential-resolver.js
@@ -2257,6 +2278,7 @@ async function ingestCompanyClient() {
     phone: v('ie-compphone') || undefined,
     website: v('ie-compwebsite') || undefined,
     notifyEmail: v('ie-email') || undefined,
+    whitelistNotifyEmail: v('ie-wl-email') || undefined,
     sourceKey: v('ie-sourcekey') || undefined,
     // 凭证解析只看页面顶部选择 + 系统默认（2026-08-08 用户明确约定），env 仅作最后一档兜底
     env: currentEnv,
@@ -2345,6 +2367,7 @@ async function importCompanyClient() {
       applicantId: _ciApplicant.applicantId,
       fireblocksWorkspaceId,
       notifyEmail: v('ci-email') || undefined,
+      whitelistNotifyEmail: v('ci-wl-email') || undefined,
       sourceKey: v('ci-sourcekey') || undefined,
       env: currentEnv,
       topBarCredentialId: currentCredentialId || undefined,
@@ -2355,6 +2378,7 @@ async function importCompanyClient() {
       _ciApplicant = null;
       g('ci-applicantid').value = '';
       g('ci-email').value = '';
+      g('ci-wl-email').value = '';
       g('ci-preview').innerHTML = '';
       g('ci-bind-fields').style.display = 'none';
       g('ci-import-btn-row').style.display = 'none';

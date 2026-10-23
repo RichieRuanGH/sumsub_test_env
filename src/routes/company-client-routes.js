@@ -115,7 +115,7 @@ router.get('/lookup/:applicantId', wrap(async req =>
 // POST /api/company-clients/import — imports an already-existing Sumsub applicant as a company
 // client, skipping the "call Sumsub to create the applicant" step (as opposed to POST / below —
 // see the header comment on importClient())
-// body: { applicantId, fireblocksWorkspaceId, notifyEmail?, env? }
+// body: { applicantId, fireblocksWorkspaceId, notifyEmail?, whitelistNotifyEmail?, env? }
 router.post('/import', wrap(async req =>
   withResolvedCredential(req, req.body.env, (resolvedEnv) => companyClientService.importClient({ ...req.body, env: resolvedEnv }))
 ));
@@ -132,7 +132,7 @@ router.post('/import', wrap(async req =>
 // is for "Sumsub already has this applicant"; this one is "Sumsub doesn't have it yet, but we
 // want to skip its review flow and create one that's already passed")
 // body: { externalUserId, fireblocksWorkspaceId, levelName, companyName, country,
-//         registrationNumber?, incorporatedOn?, type?, email?, phone?, website?, notifyEmail?, env? }
+//         registrationNumber?, incorporatedOn?, type?, email?, phone?, website?, notifyEmail?, whitelistNotifyEmail?, env? }
 // 字段对应 Sumsub 官方 "Import Applicant" 接口：POST
 // /resources/applicants/-/ingestCompleted?levelName=<levelName>（见
 // https://docs.sumsub.com/reference/import-applicant#overview）。levelName 必须是企业(KYB)专用
@@ -150,7 +150,7 @@ router.post('/ingest', wrap(async req =>
 
 // POST /api/company-clients — 创建本公司客户 + 调 Sumsub 创建企业 applicant（步骤1/2）
 // POST /api/company-clients — creates a company client + calls Sumsub to create the company applicant (steps 1/2)
-// body: { externalUserId, fireblocksWorkspaceId, levelName, companyName, country, registrationNumber?, notifyEmail?, env? }
+// body: { externalUserId, fireblocksWorkspaceId, levelName, companyName, country, registrationNumber?, notifyEmail?, whitelistNotifyEmail?, env? }
 // 字段对应 Sumsub 官方 "Create an applicant" KYB 接口：POST /resources/applicants?levelName=<levelName>,
 // body { externalUserId, type: 'company', fixedInfo: { companyInfo: { companyName, registrationNumber?, country } } }
 // （见 https://docs.sumsub.com/reference/autokyb-api-examples#request-example）。levelName 同时也是
@@ -181,8 +181,8 @@ router.post('/:id/refresh-kyb', wrap(async req =>
   withResolvedCredential(req, req.body?.env, (resolvedEnv) => companyClientService.refreshKybStatus(req.params.id, resolvedEnv))
 ));
 
-// PATCH /api/company-clients/:id — 修改 notifyEmail / status / fireblocksWorkspaceId
-// PATCH /api/company-clients/:id — updates notifyEmail / status / fireblocksWorkspaceId
+// PATCH /api/company-clients/:id — 修改 notifyEmail / whitelistNotifyEmail / sourceKey / status / fireblocksWorkspaceId
+// PATCH /api/company-clients/:id — updates notifyEmail / whitelistNotifyEmail / sourceKey / status / fireblocksWorkspaceId
 router.patch('/:id', wrap(async req => companyClientService.updateClient(req.params.id, req.body)));
 
 // DELETE /api/company-clients/:id — 硬删除，级联清理 Vault 绑定/自动化事件历史，解除地址簿关联

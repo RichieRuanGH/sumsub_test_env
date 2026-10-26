@@ -90,8 +90,13 @@ code{font-size:12px;word-break:break-all}
         <div class="cmp-col latest"><div class="cmp-h">Latest information</div><dl id="cmp-latest"></dl></div>
       </div>
       <div class="choices" role="radiogroup" aria-label="Which details to keep">
+        <!-- value="overwrite" 是历史遗留的名字，现在的含义是「使用最新信息」：新记录生效、旧记录舍弃，不再覆盖写回旧记录。
+             没改名是因为部署时已打开着本页的客户提交的仍是这个值，后端只认 overwrite / keep（见 counterparty-confirm-service.js 的 resolveDecision）。
+             value="overwrite" is a legacy name that now means "use the latest information": the new record takes effect and
+             the old one is retired, nothing is written back over the old record. Not renamed because a client who already has
+             this page open at deploy time still submits it; the backend accepts overwrite / keep only (see resolveDecision). -->
         <label class="choice"><input type="radio" name="decision" value="overwrite" onchange="onDecision()"/>
-          <span><b>Use the latest information</b><br/><span class="hint">Overwrites the existing record. You can still correct the details below before confirming.</span></span></label>
+          <span><b>Use the latest information</b><br/><span class="hint">The latest information becomes the active record and the existing record is retired. You can still correct the details below before confirming.</span></span></label>
         <label class="choice"><input type="radio" name="decision" value="keep" onchange="onDecision()"/>
           <span><b>Keep the existing information</b><br/><span class="hint">The latest information is discarded. Nothing else needs to be filled in.</span></span></label>
       </div>
@@ -143,6 +148,9 @@ code{font-size:12px;word-break:break-all}
           <div class="hint">Wallet-ownership confirmation requests for this wallet will be sent to this address.</div>
         </div>
       </div>
+    </div>
+
+    <div class="card" id="action-card">
       <div id="err" class="msg er" style="display:none;margin-bottom:14px"></div>
       <button class="btn" id="submit-btn" onclick="submitForm()">Confirm</button>
     </div>

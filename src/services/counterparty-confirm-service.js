@@ -141,10 +141,12 @@ function validateSubmission(body = {}) {
  *   - Neither: empty array
  */
 function decideConfirmDeliveries({ client, opsEmail, walletAddress, kind = 'link' }) {
-  // kind：'link' = 带确认链接的邮件；'notice' = 入金陌生发送方的「请先建白名单」通知（没有链接），只影响提示条措辞
+  // kind：'link' = 带确认链接的邮件；'notice' = 入金陌生发送方的「请先建白名单」通知（没有链接）；'result' = 冲突处理结果
+  // 告知（没有链接）；只影响提示条措辞
   // kind: 'link' = the email carrying a confirmation link; 'notice' = the inbound unknown-sender "create a
-  // whitelist first" notice (no link) — only changes the banner wording
-  const what = kind === 'notice' ? 'notice' : 'confirmation link';
+  // whitelist first" notice (no link); 'result' = the conflict-resolution result notification (no link) —
+  // only changes the banner wording
+  const what = kind === 'notice' ? 'notice' : kind === 'result' ? 'result notification' : 'confirmation link';
   const clientEmail = (client?.whitelist_notify_email || '').trim() || null;
   const clientName = client?.company_info?.companyName || undefined;
   const ops = (opsEmail || '').trim() || null;
@@ -332,6 +334,72 @@ async function notifyAutoFilled(entry, clientId) {
   }
 }
 
+/** 把 wallet_id（"EXTERNAL_WALLET:<id>"）拆成给人看的钱包类型 + 纯 id / Splits wallet_id ("EXTERNAL_WALLET:<id>") into a human-readable wallet type + the bare id */
+function describeWalletId(walletId) {
+  const raw = String(walletId || '');
+  const i = raw.indexOf(':');
+  if (i < 0) return { walletType: null, walletId: raw || null };
+  const type = raw.slice(0, i);
+  return {
+    walletType: type === 'EXTERNAL_WALLET' ? 'External wallet' : type === 'INTERNAL_WALLET' ? 'Internal wallet' : type,
+    walletId: raw.slice(i + 1) || null,
+  };
+}
+
+/**
+ * 客户在确认页处理完「同一钱包不同信息」（使用最新 / 保留，不论选哪个）之后，给对应本公司客户的白名单管理邮箱发一封英文
+ * 结果告知（抄送完成通知邮箱）：写明这个地址 + 资产现在绑定的信息，并请客户到源钱包系统（Fireblocks）手动删除被舍弃（superseded）
+ * 的那个白名单地址——选「保留现有」时是新加的那条，选「使用最新」时是原来的旧那条；系统不替客户删 Fireblocks 里的任何东西。
+ * 客户删除后 removed 事件按 wallet_id 精确删除墓碑，不会误伤生效的那条。没有客户 / 客户没配白名单管理邮箱时只发完成通知邮箱并带 ACTION NEEDED。绝不抛出。
+ * After the client has handled "different details for the same wallet" on the confirm page (use the latest or keep —
+ * whichever they chose), sends the linked company client's whitelist management email an English result
+ * notification (with a copy to the completion mailbox): the details this address + asset is now bound to, and a
+ * request to manually delete the retired (superseded) whitelist address from the source wallet system (Fireblocks)
+ * — the newly added one on "keep", the previous one on "use the latest"; the system never deletes anything in
+ * Fireblocks for the client. Once the client deletes it, the removed event deletes the tombstone by exact wallet_id,
+ * so the entry in force is never touched. With no client / no whitelist management email, only the completion
+ * mailbox gets it, with an ACTION NEEDED banner. Never throws.
+ * @param {object} p  { outcome:'replaced'|'kept', superseded: 被舍弃的条目行（keep=新条目 / 使用最新=旧条目）, bound: 现在生效的条目行, clientId }
+ */
+async function notifyConflictResolved({ outcome, superseded, bound, clientId }) {
+  try {
+    if (!dbClient.isConfigured() || !superseded?.id || !bound?.id) return { action: 'skipped', reason: 'no_db_or_entry' };
+    const client = clientId ? await companyClientPersist.getClient(clientId) : null;
+    const opsEmail = await levelSettings.getCompletionNotifyEmail();
+    const deliveries = decideConfirmDeliveries({ client, opsEmail, walletAddress: bound.wallet_address, kind: 'result' });
+    if (!deliveries.length) {
+      console.warn(`[Counterparty Confirm] 无任何可用收件人，未发送冲突处理结果告知邮件 (entryId=${superseded.id})`);
+      return { action: 'skipped', reason: 'no_recipient' };
+    }
+    const dupWallet = describeWalletId(superseded.wallet_id);
+    const entryInfo = {
+      walletAddress: bound.wallet_address, currencyCode: bound.currency_code || null, cryptoChain: bound.crypto_chain || null,
+      outcome,
+      bound: {
+        identity: displayIdentity(bound), type: bound.counterparty_type || null, notifyEmail: bound.client_notify_email || null,
+        vaspInternalId: bound.vasp_internal_id || null, externalUserId: bound.external_user_id || null,
+      },
+      // 被舍弃的条目没有 Fireblocks 钱包（例如人工录入的旧记录）时，没有东西可让客户删除
+      // When the retired entry has no Fireblocks wallet (e.g. a manually entered old record) there is nothing for the client to delete
+      duplicate: dupWallet.walletId ? { name: superseded.label || null, walletId: dupWallet.walletId, walletType: dupWallet.walletType } : null,
+    };
+    let sent = 0;
+    for (const d of deliveries) {
+      try {
+        await notify.sendConflictResolvedEmail({ toEmail: d.toEmail, toName: d.toName, entryInfo, noticeText: d.noticeText });
+        sent++;
+      } catch (e) {
+        console.error(`[Counterparty Confirm] 冲突处理结果告知邮件发送失败 (entryId=${superseded.id}, to=${d.toEmail}):`, e?.response?.data || e.message);
+      }
+    }
+    console.log(`[Counterparty Confirm] 冲突处理结果告知邮件已发送 (entryId=${superseded.id}, outcome=${outcome}, sent=${sent}/${deliveries.length})`);
+    return { action: 'notified', sent };
+  } catch (e) {
+    console.warn(`[Counterparty Confirm] notifyConflictResolved 失败 (entryId=${superseded?.id}):`, e.message);
+    return { action: 'error', error: e.message };
+  }
+}
+
 /** 对外视图：只含白名单字段，绝不带 applicant_id / client_id / wallet_id / company_client_id 等内部字段 */
 /** The public view: whitelisted fields only — never applicant_id / client_id / wallet_id / company_client_id or other internals */
 function buildPublicView(e) {
@@ -420,11 +488,27 @@ async function getByToken(token) {
 }
 
 /**
- * 冲突待决时客户必须明确选择：'overwrite'（用最新信息覆盖现有记录）或 'keep'（保留现有信息、舍弃最新）。
+ * 冲突待决时客户必须明确选择：'overwrite'（使用最新信息）或 'keep'（保留现有信息、舍弃最新）。
  * 不在冲突中则没有决定（返回 null）。纯函数。
- * When a conflict is pending the client must choose explicitly: 'overwrite' (use the latest information to
- * overwrite the existing record) or 'keep' (keep the existing information, discard the latest). Outside a
- * conflict there is no decision (returns null). Pure.
+ *
+ * 注意：请求值 'overwrite' 是历史遗留的名字，现在的含义是「使用最新信息」——新条目写入提交的信息并生效、旧条目被舍弃
+ * （见 submit()），**不再**把信息覆盖写回旧条目。名字故意没改：确认页的单选框 value 是 'overwrite'，部署时已经打开着
+ * 页面的客户提交的还是这个值，改名会让他们的提交被拒（「请选择…」）。对应地，返回给页面的 outcome 已改名为 'replaced'
+ * （页面和后端一起部署，且 outcome 只在提交成功后读一次，不存在新旧不一致的窗口）。
+ * 'keep'（保留现有）不变。无论旧条目是白名单来源还是人工录入，处理方式相同。
+ *
+ * When a conflict is pending the client must choose explicitly: 'overwrite' (use the latest information) or
+ * 'keep' (keep the existing information, discard the latest). Outside a conflict there is no decision (returns
+ * null). Pure.
+ *
+ * Note: the request value 'overwrite' is a legacy name that now means "use the latest information" — the new
+ * entry gets the submitted details and takes effect while the old entry is retired (see submit()); nothing is
+ * written back over the old entry anymore. The name was deliberately NOT changed: the confirm page's radio value
+ * is 'overwrite', and a client who already has the page open at deploy time still submits that value — renaming
+ * it would get their submission rejected ("Please choose…"). The outcome returned to the page, by contrast, was
+ * renamed to 'replaced' (page and backend deploy together, and the outcome is read once, after a successful
+ * submit, so there is no old/new mismatch window). 'keep' is unchanged. The old entry is handled the same way
+ * whether it came from the whitelist or was entered manually.
  */
 function resolveDecision(body, inConflict) {
   if (!inConflict) return null;
@@ -434,24 +518,41 @@ function resolveDecision(body, inConflict) {
 }
 
 /**
+ * 「使用最新」时新条目最终关联哪个本公司客户（纯函数）：表单里明确选了（含「不关联」= null）就用它；没动表单就沿用新条目自己的，
+ * 再没有就沿用旧条目已关联的——旧条目被舍弃后，它辛苦关联好的客户不能丢。返回 undefined 表示不需要写（保持不变）。
+ * Which company client the new entry ends up linked to on "use the latest" (pure): an explicit pick in the form
+ * (including "none" = null) wins; otherwise the new entry's own link, then the one the old entry had — once the
+ * old entry is retired, the client link it carried must not be lost. undefined means nothing needs writing.
+ */
+function pickReplacementClientId(data, row, old) {
+  if (data && data.companyClientId !== undefined) return data.companyClientId;
+  if (row && row.company_client_id) return undefined;
+  return old && old.company_client_id ? old.company_client_id : undefined;
+}
+
+/**
  * 提交确认：校验 → 原子占位（并发重复提交只有一个成功）→ 写条目（事务内，失败整体回滚、占位一并撤销）。
  * 普通确认：写入这条条目并置为已确认。
  * 冲突确认（同一 workspace 里该地址 + 资产已被绑定过，见 findDuplicateEntry）：客户二选一——
- *   overwrite：把提交的新信息写进旧条目（旧条目保留它的关联客户和历史），新条目转为 superseded；
- *   keep：旧条目不动，新条目转为 superseded（舍弃最新信息，不需要填写任何资料）。
- * 新条目留作 superseded 墓碑而不是物理删除：否则 Fireblocks 重复投递同一事件时会把它重新建出来。
+ *   overwrite（用最新信息）：新条目写入提交的信息并转为已确认（active），旧条目转为 superseded（舍弃，不再参与匹配 / 查询）；
+ *     新条目沿用旧条目已关联的本公司客户（表单里没有重新选择时）。不再把信息写回旧条目。
+ *   keep（保留现有）：旧条目不动，新条目转为 superseded（舍弃最新信息，不需要填写任何资料）。
+ * 被舍弃的条目留作 superseded 墓碑而不是物理删除：否则 Fireblocks 重复投递同一事件时会把它重新建出来。
+ * 两种选择之后都会给本公司客户的白名单管理邮箱发结果告知，提醒其到 Fireblocks 手动删除被舍弃的那个白名单地址。
  *
  * Submits the confirmation: validate -> atomic claim (only one of concurrent duplicate submits wins) ->
  * write the entry (inside a transaction; on failure everything rolls back, claim included).
  * Normal confirmation: writes this entry and makes it confirmed.
  * Conflict confirmation (the same workspace has already bound this address + asset, see findDuplicateEntry): the client picks one of two —
- *   overwrite: writes the submitted new details into the old entry (which keeps its linked client and
- *     history) and turns the new entry superseded;
+ *   overwrite ("use the latest"): the new entry gets the submitted details and becomes confirmed (active), and the
+ *     old entry becomes superseded (retired, out of matching / lookups); the new entry inherits the company client
+ *     the old one was linked to (unless the form picked another). Nothing is written back into the old entry anymore.
  *   keep: leaves the old entry alone and turns the new entry superseded (the latest details are discarded,
  *     nothing needs to be filled in).
- * The new entry stays as a superseded tombstone instead of being physically deleted: otherwise a redelivered
- * Fireblocks event would just recreate it.
- * @returns {Promise<{state:'invalid'|'expired'|'submitted'|'done', outcome?:'confirmed'|'overwritten'|'kept'}>}
+ * The retired entry stays as a superseded tombstone instead of being physically deleted: otherwise a redelivered
+ * Fireblocks event would just recreate it. Either way, the linked company client's whitelist management email gets
+ * a result notification asking them to delete the retired whitelist address from Fireblocks by hand.
+ * @returns {Promise<{state:'invalid'|'expired'|'submitted'|'done', outcome?:'confirmed'|'replaced'|'kept'}>}
  */
 async function submit(token, body, ip) {
   if (!dbClient.isConfigured() || typeof token !== 'string' || token.length < 20 || token.length > 128) return { state: 'invalid' };
@@ -494,43 +595,68 @@ async function submit(token, body, ip) {
     }
     const entryId = claim.rows[0].entry_id;
 
-    const writeDetails = (id) => conn.query(
+    // 写入客户提交的信息并置为已确认；conflict_entry_id 一并清掉（冲突已决）。clientId 由调用方算好：
+    // undefined = 不动已有关联；null / 数字 = 明确设置
+    // Writes the submitted details and marks the entry confirmed; conflict_entry_id is cleared too (the conflict
+    // is decided). clientId is computed by the caller: undefined = leave the existing link alone; null / a number = set it
+    const writeDetails = (id, clientId) => conn.query(
       `UPDATE travel_rule_counterparty_directory
           SET counterparty_type = $2, counterparty_info = $3, client_notify_email = $4,
               ceo_info = $5, vasp_internal_id = $6, external_user_id = $7,
               company_client_id = CASE WHEN $8::boolean THEN $9::integer ELSE company_client_id END,
-              status = 'active', manually_edited = TRUE, updated_at = NOW()
+              conflict_entry_id = NULL, status = 'active', manually_edited = TRUE, updated_at = NOW()
         WHERE id = $1`,
       [id, data.counterpartyType, JSON.stringify(data.counterpartyInfo), data.clientNotifyEmail,
        data.ceoInfo ? JSON.stringify(data.ceoInfo) : null, data.vaspInternalId, data.externalUserId,
-       data.companyClientId !== undefined, data.companyClientId ?? null]
+       clientId !== undefined, clientId ?? null]
     );
-    const supersede = (note) => conn.query(
-      `UPDATE travel_rule_counterparty_directory SET status = 'superseded', notes = $2, updated_at = NOW() WHERE id = $1`,
-      [entryId, note]
+    const supersede = (id, note, replacedBy = null) => conn.query(
+      `UPDATE travel_rule_counterparty_directory
+          SET status = 'superseded', notes = $2, conflict_entry_id = COALESCE($3::integer, conflict_entry_id), updated_at = NOW()
+        WHERE id = $1`,
+      [id, note, replacedBy]
     );
 
     let outcome = 'confirmed';
+    // decision 'overwrite' 的含义是「使用最新信息」（名字是历史遗留，见 resolveDecision）：新条目生效、旧条目舍弃；
+    // 旧条目是白名单来源还是人工录入都一样处理，人工录入的旧记录同样会被舍弃（用户确认，2026-10-26）
+    // decision 'overwrite' means "use the latest information" (legacy name, see resolveDecision): the new entry takes
+    // effect and the old one is retired; an old entry from the whitelist and a manually entered one are treated alike —
+    // a manual old record is retired too (confirmed by the user, 2026-10-26)
     if (decision === 'overwrite') {
-      await writeDetails(old.id);
-      await supersede(`已被条目 #${old.id} 替代：客户选择用最新信息覆盖 / Superseded by entry #${old.id}: the client chose to overwrite it with the latest information`);
-      outcome = 'overwritten';
+      await writeDetails(entryId, pickReplacementClientId(data, row, old));
+      await supersede(old.id, `已被条目 #${entryId} 替代：客户选择使用最新信息，本条记录已舍弃 / Superseded by entry #${entryId}: the client chose to use the latest information, so this record was retired`, entryId);
+      outcome = 'replaced';
     } else if (decision === 'keep') {
-      await supersede(`已舍弃：客户选择保留条目 #${old.id} 的现有信息 / Discarded: the client chose to keep the existing information on entry #${old.id}`);
+      await supersede(entryId, `已舍弃：客户选择保留条目 #${old.id} 的现有信息 / Discarded: the client chose to keep the existing information on entry #${old.id}`);
       outcome = 'kept';
     } else {
-      await writeDetails(entryId);
+      await writeDetails(entryId, data.companyClientId);
     }
     await conn.query('COMMIT');
-    // 确认生效后（普通确认 / 覆盖），检查有没有入金交易在等这个地址：有的话继续它们的 Travel Rule 下一步。
+    // 确认生效后（普通确认 / 使用最新），检查有没有入金交易在等这个地址：有的话继续它们的 Travel Rule 下一步。
     // 不等待结果（不拖慢响应）；懒加载避免和 inbound-whitelist-service 循环引用。keep（保留现有）没有新生效的条目。
-    // After the confirmation takes effect (normal confirm / overwrite), check for inbound transactions waiting on
+    // After the confirmation takes effect (normal confirm / use the latest), check for inbound transactions waiting on
     // this address and continue their Travel Rule next step. Not awaited (no slowing the response); lazily
     // required to avoid a cycle with inbound-whitelist-service. "keep" produces no newly effective entry.
     if (decision !== 'keep') {
-      directoryService.getEntry(decision === 'overwrite' ? old.id : entryId)
+      directoryService.getEntry(entryId)
         .then(e => e && require('./inbound-whitelist-service').triggerAfterActivated(e, 'confirm_page'))
         .catch(err => console.warn('[Counterparty Confirm] 触发入金恢复失败:', err.message));
+    }
+    // 冲突处理（使用最新 / 保留，不论选哪个）：告知对应本公司客户现在绑定的信息，并请其到 Fireblocks 手动删除被舍弃的白名单地址。
+    // 收件客户：表单里选的 > 旧条目关联的 > 新条目关联的。不等待结果、不影响响应。
+    // Conflict handled (use the latest / keep, whichever): tell the linked company client what is now bound and ask them
+    // to delete the retired whitelist address from Fireblocks by hand. Recipient client: the one picked in the form >
+    // the one linked on the old entry > the one linked on the new entry. Not awaited, never affects the response.
+    if (old) {
+      const recipientClientId = (decision === 'overwrite' ? data?.companyClientId : null) || old.company_client_id || row.company_client_id || null;
+      Promise.all([directoryService.getEntry(old.id), directoryService.getEntry(entryId)])
+        .then(([oldRow, newRow]) => {
+          const [bound, retired] = decision === 'overwrite' ? [newRow, oldRow] : [oldRow, newRow];
+          return notifyConflictResolved({ outcome, superseded: retired || (decision === 'overwrite' ? old : row), bound, clientId: recipientClientId });
+        })
+        .catch(err => console.warn('[Counterparty Confirm] 冲突处理结果告知失败:', err.message));
     }
     console.log(`[Counterparty Confirm] 客户已提交确认 (entryId=${entryId}, outcome=${outcome}${old ? `, oldEntryId=${old.id}` : ''}, ip=${ip || '-'})`);
     return { state: 'done', outcome };
@@ -543,9 +669,10 @@ async function submit(token, body, ip) {
 }
 
 module.exports = {
+  pickReplacementClientId,
   requestConfirmation, notifyAutoFilled, getByToken, submit,
   // 纯函数，导出供单测 / pure helpers, exported for unit tests
-  generateToken, hashToken, validateSubmission, decideConfirmDeliveries, buildPublicView, pickDefaultClientId,
+  generateToken, hashToken, validateSubmission, decideConfirmDeliveries, notifyConflictResolved, describeWalletId, buildPublicView, pickDefaultClientId,
   resolveDecision, buildConflictView, displayIdentity,
   ConfirmValidationError,
 };

@@ -61,9 +61,9 @@ function fill(view) {
   sel.value = view.companyClientId ? String(view.companyClientId) : '';
   $('client-row').style.display = clients.length ? '' : 'none';
 
-  // 冲突：同地址同资产已有不同信息。左边「现有」右边「最新」，客户先二选一；选「覆盖」才展开可编辑的表单
+  // 冲突：同地址同资产已有不同信息。左边「现有」右边「最新」，客户先二选一；选「使用最新」才展开可编辑的表单
   // Conflict: the same address + asset already has different details. "Existing" on the left, "latest" on the
-  // right; the client picks one first, and only "overwrite" reveals the editable form
+  // right; the client picks one first, and only "use the latest" reveals the editable form
   conflict = view.conflict || null;
   $('conflict-card').style.display = conflict ? '' : 'none';
   if (conflict) {
@@ -100,6 +100,11 @@ function renderFacts(dl, f, latest) {
   }
 }
 
+// 取单选框的值：'overwrite' = 使用最新信息，'keep' = 保留现有信息（'overwrite' 是历史遗留的名字，不再有「覆盖」的含义，
+// 没改名是因为部署时已打开着本页的客户提交的仍是这个值；见后端 resolveDecision）
+// Returns the radio value: 'overwrite' = use the latest information, 'keep' = keep the existing information ('overwrite'
+// is a legacy name that no longer means "overwrite" — not renamed because a client who already has this page open at
+// deploy time still submits it; see resolveDecision on the backend)
 function chosenDecision() {
   const r = document.querySelector('input[name="decision"]:checked');
   return r ? r.value : '';
@@ -109,7 +114,14 @@ function chosenDecision() {
 // On a conflict: the editable form is shown only after choosing "use the latest information"; hidden while
 // "keep existing" is chosen or nothing is chosen yet
 function onDecision() {
-  $('owner-card').style.display = (!conflict || chosenDecision() === 'overwrite') ? '' : 'none';
+  const d = chosenDecision();
+  $('owner-card').style.display = (!conflict || d === 'overwrite') ? '' : 'none';
+  // 提交按钮不在表单卡片里（选「保留现有」时表单卡片是收起的），按钮文案跟随当前选择
+  // The submit button lives outside the form card (which is collapsed while "keep existing" is chosen); its
+  // label follows the current choice
+  $('submit-btn').textContent = conflict && d === 'keep' ? 'Confirm — keep the existing information'
+    : conflict && d === 'overwrite' ? 'Confirm — use the latest information' : 'Confirm';
+  $('err').style.display = 'none';
 }
 
 async function load() {
@@ -158,7 +170,9 @@ async function submitForm() {
     });
     const d = await r.json();
     if (d.success) { const done = {
-        overwritten: 'Thank you — the existing record has been updated with the latest information.',
+        // outcome 由后端返回：replaced = 选了「使用最新」（新记录生效、旧记录舍弃；曾叫 overwritten），kept = 选了「保留现有」
+        // outcome comes from the backend: replaced = "use the latest" (new record in force, old one retired; formerly "overwritten"), kept = "keep existing"
+        replaced: 'Thank you — the latest information is now in use and the previous record has been retired.',
         kept: 'Thank you — the existing information has been kept.',
       };
       showStatus(done[d.outcome] || 'Thank you — this wallet has been confirmed.', 'ok', true); return; }

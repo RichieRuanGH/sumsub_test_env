@@ -157,6 +157,14 @@ describe('decideConfirmDeliveries', () => {
     expect(d[0].toEmail).toBe('a@x.com;b@x.com');
     expect(d[1].noticeText).toMatch(/a@x\.com;b@x\.com/);
   });
+  test("kind='result' banners say \"result notification\" and recipients are the whitelist management email + ops copy", () => {
+    const d = svc.decideConfirmDeliveries({ client, opsEmail: 'ops@us.com', walletAddress: '0x1', kind: 'result' });
+    expect(d.map(x => x.toEmail)).toEqual(['c@x.com', 'ops@us.com']);
+    expect(d[1].noticeText).toMatch(/this result notification was also sent/);
+    const e = svc.decideConfirmDeliveries({ client: { ...client, whitelist_notify_email: null }, opsEmail: 'ops@us.com', walletAddress: '0x1', kind: 'result' });
+    expect(e).toHaveLength(1);
+    expect(e[0].noticeText).toMatch(/ACTION NEEDED.*The result notification for wallet 0x1 was NOT sent/);
+  });
   test('nobody -> empty', () => {
     expect(svc.decideConfirmDeliveries({ client: null, opsEmail: '', walletAddress: '0x1' })).toEqual([]);
   });
@@ -171,5 +179,30 @@ describe('buildPublicView', () => {
     });
     expect(Object.keys(v).sort()).toEqual(['ceoFirstName', 'ceoFirstNameEn', 'ceoLastName', 'ceoLastNameEn', 'clientNotifyEmail', 'counterpartyType', 'currencyCode', 'cryptoChain', 'externalUserId', 'firstName', 'firstNameEn', 'fullName', 'fullNameEn', 'lastName', 'lastNameEn', 'vaspInternalId', 'walletAddress', 'walletName'].sort());
     expect(JSON.stringify(v)).not.toMatch(/SECRET|TENANT|internal|production/);
+  });
+});
+
+describe('describeWalletId (which Fireblocks wallet the client is asked to clean up)', () => {
+  test('splits type and bare id', () => {
+    expect(svc.describeWalletId('EXTERNAL_WALLET:abc-123')).toEqual({ walletType: 'External wallet', walletId: 'abc-123' });
+    expect(svc.describeWalletId('INTERNAL_WALLET:xyz')).toEqual({ walletType: 'Internal wallet', walletId: 'xyz' });
+  });
+  test('missing / unprefixed ids degrade gracefully', () => {
+    expect(svc.describeWalletId(null)).toEqual({ walletType: null, walletId: null });
+    expect(svc.describeWalletId('plain')).toEqual({ walletType: null, walletId: 'plain' });
+  });
+});
+
+describe('pickReplacementClientId ("use the latest": which company client the new entry ends up linked to)', () => {
+  test('an explicit pick in the form wins, including "none" (null)', () => {
+    expect(svc.pickReplacementClientId({ companyClientId: 9 }, { company_client_id: 3 }, { company_client_id: 4 })).toBe(9);
+    expect(svc.pickReplacementClientId({ companyClientId: null }, { company_client_id: 3 }, { company_client_id: 4 })).toBeNull();
+  });
+  test('form untouched: keep the new entry own link, otherwise inherit the old entry link', () => {
+    expect(svc.pickReplacementClientId({}, { company_client_id: 3 }, { company_client_id: 4 })).toBeUndefined();
+    expect(svc.pickReplacementClientId({}, { company_client_id: null }, { company_client_id: 4 })).toBe(4);
+  });
+  test('nothing to inherit: leave unchanged', () => {
+    expect(svc.pickReplacementClientId({}, { company_client_id: null }, { company_client_id: null })).toBeUndefined();
   });
 });

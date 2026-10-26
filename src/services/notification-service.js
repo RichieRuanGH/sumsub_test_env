@@ -106,6 +106,7 @@ module.exports = {
   sendCounterpartyConfirmEmail: async (...args) => (await pickModule()).sendCounterpartyConfirmEmail(...args),
   sendUnwhitelistedSenderEmail: async (...args) => (await pickModule()).sendUnwhitelistedSenderEmail(...args),
   sendWhitelistAutoFilledEmail: async (...args) => (await pickModule()).sendWhitelistAutoFilledEmail(...args),
+  sendConflictResolvedEmail: async (...args) => (await pickModule()).sendConflictResolvedEmail(...args),
   sendVaultUnboundAlertEmail: async (...args) => (await pickModule()).sendVaultUnboundAlertEmail(...args),
   sendTrCompletionEmail: async (...args) => (await pickModule()).sendTrCompletionEmail(...args),
   sendTrApplicationCreatedEmail: async (...args) => (await pickModule()).sendTrApplicationCreatedEmail(...args),

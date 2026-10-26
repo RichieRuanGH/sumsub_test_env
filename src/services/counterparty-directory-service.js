@@ -67,11 +67,11 @@ function normalizeClientNotifyEmail(email) {
   return v;
 }
 
-// 'superseded'：同 workspace 内与旧条目冲突的新白名单条目，客户在确认页选了「覆盖」或「保留现有」后留下的墓碑
+// 'superseded'：同 workspace 内与旧条目冲突的新白名单条目，客户在确认页处理后被舍弃的条目留下的墓碑（选「保留现有」时是新条目，选「使用最新」时是旧条目）
 // （不参与任何匹配；见 docker/migrations/045_counterparty_directory_conflict.sql）
-// 'superseded': the tombstone left by a new whitelist entry that conflicted with an old one in the same
-// workspace, after the client chose "overwrite" or "keep existing" on the confirm page (takes part in no
-// matching; see docker/migrations/045_counterparty_directory_conflict.sql)
+// 'superseded': the tombstone left by the entry retired after the client's choice on the confirm page for a
+// conflict in the same workspace (the new entry on "keep existing", the old entry on "use the latest"); takes
+// part in no matching; see docker/migrations/045_counterparty_directory_conflict.sql)
 const STATUSES = new Set(['active', 'pending', 'superseded']);
 
 /**
@@ -680,7 +680,7 @@ async function propagateEmailToGroup(entry) {
 async function markConflict(newId, oldEntry, origin = 'confirm') {
   const note = origin === 'sync'
     ? `全量同步后出现重复记录：与条目 #${oldEntry.id} 同一 workspace、同地址、同资产，需要管理员处理（保留请改为「已确认」；不要请改为「已替代 / 舍弃」，不要直接删除，否则下次同步会再次出现）/ A duplicate appeared after a full sync: same workspace, address and asset as entry #${oldEntry.id} — needs an admin (to keep it set it Confirmed; to drop it set it Superseded rather than deleting it, otherwise the next sync recreates it)`
-    : `与条目 #${oldEntry.id} 冲突：同一 workspace 下同地址同资产已被绑定过，等待本公司客户在确认页选择覆盖或保留 / Conflicts with entry #${oldEntry.id}: the same workspace has already bound this address and asset — awaiting the company client's choice on the confirm page`;
+    : `与条目 #${oldEntry.id} 冲突：同一 workspace 下同地址同资产已被绑定过，等待本公司客户在确认页选择使用最新信息或保留现有信息 / Conflicts with entry #${oldEntry.id}: the same workspace has already bound this address and asset — awaiting the company client's choice on the confirm page`;
   const result = await dbClient.query(
     `UPDATE travel_rule_counterparty_directory
         SET status = 'pending', conflict_entry_id = $2, notes = $3, updated_at = NOW()

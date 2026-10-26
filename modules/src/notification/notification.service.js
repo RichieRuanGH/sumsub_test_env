@@ -536,7 +536,7 @@ class NotificationService {
     <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">
       ${esc(entryInfo.reasonText || 'A new counterparty wallet was recorded.')}
       ${cf
-        ? 'Please open the link and choose whether to use the latest information (it will overwrite the existing record) or keep the existing information (the latest is discarded).'
+        ? 'Please open the link and choose whether to use the latest information (it becomes the active record and the existing one is retired) or keep the existing information (the latest is discarded).'
         : 'Please review the details below and confirm who owns this wallet, and which email address should receive wallet-ownership requests for it.'}
     </p>
     <table width="100%" cellpadding="0" cellspacing="0" style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">${rowsHtml}</table>
@@ -561,7 +561,7 @@ class NotificationService {
       `Dear ${name},`,
       '',
       cf
-        ? `${entryInfo.reasonText} Please open the link and choose whether to use the latest information (it overwrites the existing record) or keep the existing information:`
+        ? `${entryInfo.reasonText} Please open the link and choose whether to use the latest information (it becomes the active record and the existing one is retired) or keep the existing information:`
         : `${entryInfo.reasonText || 'A new counterparty wallet was recorded.'} Please review the details and confirm who owns this wallet, and which email address should receive wallet-ownership requests for it:`,
       link,
       '',
@@ -679,6 +679,141 @@ class NotificationService {
       text,
     });
     console.log(`[NotificationModule] 白名单自动沿用邮箱告知邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
+    return info;
+  }
+
+  /**
+   * 冲突处理结果告知：客户在确认页对「同一钱包不同信息」做出选择（使用最新信息 / 保留现有信息）之后，不论选哪个，
+   * 都给对应本公司客户的白名单管理邮箱发一封（抄送完成通知邮箱）：写明这个地址 + 资产现在绑定的是什么信息，
+   * 并请他们到源钱包系统（Fireblocks）里手动清理那条多余的重复白名单地址。系统不会替客户删除 Fireblocks 里的
+   * 任何东西。没有确认链接。entryInfo: { walletAddress, currencyCode, cryptoChain, outcome: 'replaced'|'kept',
+   * bound: { identity, type, notifyEmail, vaspInternalId, externalUserId }, duplicate: { name, walletId, walletType } | null }。
+   * duplicate = 要客户去 Fireblocks 删除的那个被舍弃的白名单地址（keep=新加的那条，使用最新=原来的旧那条）；
+   * 为 null（被舍弃的是人工录入的旧记录，没有 Fireblocks 钱包）时邮件不带清理步骤。
+   * noticeText（可选）：置顶提示条，供抄送内部的那份说明收件情况。
+   *
+   * Conflict-resolution result: after the client picks on the confirm page for "different details for the same
+   * wallet" (use the latest / keep the existing), whichever they choose, the linked company client's whitelist
+   * management email gets one (with a copy to the completion mailbox): what details this address + asset is now bound
+   * to, and a request to manually clean up the redundant duplicate whitelist address in the source wallet system
+   * (Fireblocks). The system never deletes anything in Fireblocks on the client's behalf. No confirmation link.
+   */
+  async sendConflictResolvedEmail({ toEmail, toName, entryInfo = {}, noticeText }) {
+    if (!this.isConfigured()) {
+      console.warn('[NotificationModule] 邮件未配置,跳过发送');
+      return null;
+    }
+    const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const name = this.greetingName(toName);
+    const asset = [entryInfo.currencyCode, entryInfo.cryptoChain].filter(Boolean).join(' · ');
+    const bound = entryInfo.bound || {};
+    const dup = entryInfo.duplicate || {};
+    const replaced = entryInfo.outcome === 'replaced';
+    const choice = replaced
+      ? 'You chose to use the latest information, so it is now the active record for this wallet address and asset, and the previous record has been retired.'
+      : 'You chose to keep the existing information, so the details below remain bound to this wallet address and asset, and the latest details were discarded.';
+    const typeLabel = bound.type === 'company' ? 'Company' : bound.type === 'individual' ? 'Individual' : null;
+    const mono = v => `<span style="font-family:monospace;font-size:11px;word-break:break-all">${esc(v)}</span>`;
+    const boundRows = [
+      ['Wallet address', mono(entryInfo.walletAddress)],
+      asset ? ['Asset / network', esc(asset)] : null,
+      typeLabel ? ['Type', esc(typeLabel)] : null,
+      ['Customer details', esc(bound.identity || '—')],
+      ['Notification email', esc(bound.notifyEmail || '—')],
+      bound.vaspInternalId ? ['VASP ID', esc(bound.vaspInternalId)] : null,
+      bound.externalUserId ? ['External user ID', esc(bound.externalUserId)] : null,
+    ].filter(Boolean);
+    const dupRows = [
+      dup.name ? ['Whitelist name', esc(dup.name)] : null,
+      dup.walletId ? ['Wallet ID', mono(dup.walletId)] : null,
+      dup.walletType ? ['Wallet type', esc(dup.walletType)] : null,
+      ['Wallet address', mono(entryInfo.walletAddress)],
+      asset ? ['Asset / network', esc(asset)] : null,
+    ].filter(Boolean);
+    const table = rows => `<table width="100%" cellpadding="0" cellspacing="0" style="border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;margin-bottom:24px">${rows.map(([k, v], i) => `
+      <tr${i % 2 === 0 ? ' style="background:#f8fafc"' : ''}>
+        <td style="padding:10px 16px;font-size:13px;color:#6b7280;font-weight:600;width:35%${i ? ';border-top:1px solid #e5e7eb' : ''}">${k}</td>
+        <td style="padding:10px 16px;font-size:14px;color:#1a1a2e${i ? ';border-top:1px solid #e5e7eb' : ''}">${v}</td>
+      </tr>`).join('')}</table>`;
+    const notice = noticeText
+      ? `<p style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e;font-size:13px;line-height:1.6;margin:0 0 20px;padding:10px 14px">${esc(noticeText)}</p>`
+      : '';
+    const cleanupHeading = replaced ? 'Action needed: remove the previous whitelist entry' : 'Action needed: remove the duplicate whitelist entry';
+    const cleanup = replaced
+      ? 'This address is registered in your Fireblocks workspace more than once. Please manually remove the previous whitelist entry below from Fireblocks, so that only the latest entry remains for this address and asset. We do not remove anything in Fireblocks on your behalf.'
+      : 'This address was added to your Fireblocks workspace more than once. Please manually remove the duplicate whitelist entry below from Fireblocks, so that only one entry remains for this address and asset. We do not remove anything in Fireblocks on your behalf.';
+    const cleanupNote = 'Removing it does not affect the details bound to the address above.';
+    const noCleanup = 'The previous record was not a Fireblocks whitelist entry, so there is nothing to remove from Fireblocks.';
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"/></head>
+<body style="margin:0;padding:0;background:#f0f2f8;font-family:system-ui,sans-serif">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr><td align="center" style="padding:32px 16px">
+<table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.08)">
+  <tr><td style="background-color:#1a1a2e;background:linear-gradient(135deg,#1a1a2e,#16213e);padding:28px 32px">
+    <h1 style="margin:0;color:#fff;font-size:1.15rem">✅ Wallet Details Confirmed</h1>
+    <p style="margin:6px 0 0;color:rgba(255,255,255,.6);font-size:13px">${entryInfo.duplicate ? 'One more step — please remove the retired whitelist entry' : 'The details below are now in force'}</p>
+  </td></tr>
+  <tr><td style="padding:32px">
+    ${notice}
+    <p style="color:#374151;font-size:15px;margin:0 0 12px">Dear ${esc(name)},</p>
+    <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 20px">${esc(choice)}</p>
+    <p style="color:#111827;font-size:14px;font-weight:700;margin:0 0 8px">Details now bound to this address</p>
+    ${table(boundRows)}
+    ${entryInfo.duplicate ? `<p style="color:#111827;font-size:14px;font-weight:700;margin:0 0 8px">${esc(cleanupHeading)}</p>
+    <p style="color:#374151;font-size:14px;line-height:1.7;margin:0 0 12px">${esc(cleanup)}</p>
+    ${table(dupRows)}
+    <p style="color:#6b7280;font-size:13px;line-height:1.7;margin:0">${esc(cleanupNote)}</p>`
+      : `<p style="color:#6b7280;font-size:13px;line-height:1.7;margin:0">${esc(noCleanup)}</p>`}
+  </td></tr>
+  <tr><td style="background:#f8fafc;padding:14px 32px;border-top:1px solid #e5e7eb">
+    <p style="margin:0;color:#9ca3af;font-size:12px;text-align:center">This is an automated email — please do not reply directly</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+
+    const text = [
+      noticeText ? `[${noticeText}]\n` : '',
+      `Dear ${name},`,
+      '',
+      choice,
+      '',
+      'Details now bound to this address',
+      `Wallet address: ${entryInfo.walletAddress || '-'}`,
+      asset ? `Asset / network: ${asset}` : '',
+      typeLabel ? `Type: ${typeLabel}` : '',
+      `Customer details: ${bound.identity || '-'}`,
+      `Notification email: ${bound.notifyEmail || '-'}`,
+      bound.vaspInternalId ? `VASP ID: ${bound.vaspInternalId}` : '',
+      bound.externalUserId ? `External user ID: ${bound.externalUserId}` : '',
+      '',
+      ...(entryInfo.duplicate ? [
+        cleanupHeading,
+        cleanup,
+        dup.name ? `Whitelist name: ${dup.name}` : '',
+        dup.walletId ? `Wallet ID: ${dup.walletId}` : '',
+        dup.walletType ? `Wallet type: ${dup.walletType}` : '',
+        `Wallet address: ${entryInfo.walletAddress || '-'}`,
+        '',
+        cleanupNote,
+      ] : [noCleanup]),
+    ].filter(v => v !== '').join('\n');
+
+    const info = await this.getMailer().sendMail({
+      from: `"${this.config.fromName || 'Travel Rule System'}" <${this.config.fromAddress || 'noreply@example.com'}>`,
+      to: this.formatRecipients(toEmail, toName),
+      subject: !entryInfo.duplicate ? '[Travel Rule] Wallet Details Confirmed'
+        : replaced ? '[Travel Rule] Wallet Details Confirmed — Please Remove the Previous Whitelist Entry'
+        : '[Travel Rule] Wallet Details Confirmed — Please Remove the Duplicate Whitelist Entry',
+      html,
+      text,
+    });
+    console.log(`[NotificationModule] 冲突处理结果告知邮件已发送 → ${toEmail} | messageId: ${info.messageId}`);
     return info;
   }
 

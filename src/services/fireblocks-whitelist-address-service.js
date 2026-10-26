@@ -549,8 +549,8 @@ async function handleWalletAssetAddedWebhook(eventType, data, workspaceId) {
 
   // asset.added 处理完（含自动关联）之后：
   //  1. 冲突检测：同一 workspace 里已有「同地址 + 同资产」的已确认记录（不比较身份，一律算）→ 新记录转为「待确认」
-  //     （不参与匹配，旧记录继续生效），并给本公司客户发冲突确认邮件，由客户在确认页选择「用最新信息覆盖」
-  //     还是「保留现有信息」。不同 workspace、不同资产都不算冲突。
+  //     （不参与匹配，旧记录继续生效），并给本公司客户发冲突确认邮件，由客户在确认页选择「使用最新信息」（新记录生效、旧记录舍弃）
+  //     还是「保留现有信息」（旧记录继续、新记录舍弃）。不同 workspace、不同资产都不算冲突。
   //  2. 无冲突：若这个地址还没有任何带 client notify email 的条目，就给本公司客户发普通确认提醒。
   // 确认邮件的收件客户一律按「这个事件所属 workspace」解析（pickConfirmClientId），不沿用地址簿里别的
   // workspace 的记录所关联的客户。requestConfirmation 幂等、绝不抛出。与 decide() 在同一个 runWithClientId
@@ -559,7 +559,7 @@ async function handleWalletAssetAddedWebhook(eventType, data, workspaceId) {
   //  1. Conflict detection: the same workspace already holds a confirmed record for "same address + same asset"
   //     (identity is not compared — any such record counts) -> the new record becomes Pending (takes no part in matching, the
   //     old record stays in force) and the company client gets a conflict confirmation email, choosing on the
-  //     confirm page between "use the latest information (overwrite)" and "keep the existing information".
+  //     confirm page between "use the latest information" (the new record takes effect, the old one is retired) and "keep the existing information".
   //     A different workspace or a different asset is not a conflict.
   //  2. No conflict: if this address has no entry with a client notify email yet, send the company client the
   //     normal confirmation reminder.

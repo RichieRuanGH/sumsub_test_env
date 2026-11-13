@@ -516,6 +516,9 @@ succeeded only to be lost on the next redeploy.
   server starts accepting requests
 - **Backward compatibility**: lookups check the database cache first and fall back to the legacy file
   config on a miss; create/rename/delete operations only affect the database
+- **Network type (added 2026-11-13)**: `fireblocks_workspaces.network_type` (`mainnet` / `testnet`), required when adding a
+  Workspace and editable in the list; it decides which asset lookup set the Workspace reads/writes, see F-28 and
+  `docs/ASSET_CODE_MAPPING_EN.md`; the default credentials take theirs from the `FIREBLOCKS_NETWORK_TYPE` env var
 
 #### F-23: Login Gate & Operation Audit Log (documented in v2.5, see `docs/AUTH_AND_AUDIT_LOG.md`)
 
@@ -603,6 +606,29 @@ before either writes back.
   `/test/inbound` mock endpoints were removed on 2026-08-19, see F-09)
 - Failures are marked `error` rather than deleted (a 200 has already been returned to Fireblocks, so
   it won't redeliver on failure), keeping the row for ops troubleshooting, with no automatic retry
+
+#### F-28: Fireblocks Asset Code → Generic Currency Code + Chain (documented 2026-11-13, see `docs/ASSET_CODE_MAPPING_EN.md`)
+
+Fireblocks webhooks only carry the internal `assetId` (`USDT_ERC20`, `TRX_USDT_S2UZ`), while Sumsub expects the generic
+currency code and chain name (`USDT` + `ETH`, `USDT` + `TRX`). The `assetId` used to be put as-is into both `currencyCode`
+and `cryptoChain` on Sumsub submissions, and emails showed `USDT_ERC20` too.
+
+- **Converted only at two exits**: request bodies sent to Sumsub (automatic/manual outbound and inbound, WebSDK, Wallet Address
+  Book, linking a wallet, inbound-query filters) and emails; directory matching, whitelist conflicts, auto-bind dedup and
+  database storage all keep using the raw `assetId`
+- **Two public lookup sets (mainnet / testnet), stored in the database, NOT split per Workspace**: `fireblocks_asset_catalog`
+  (assets: currency code, asset name, chain code, chain name), `fireblocks_blockchain_catalog` (chains),
+  `fireblocks_asset_catalog_sync` (refresh record); data comes from Fireblocks `GET /v1/assets` (`displaySymbol`) and
+  `GET /v1/blockchains` (`legacyId`). A restart doesn't refetch
+- **The table is chosen by the Workspace's network type**: picked by hand as Mainnet / Testnet in Workspace management (no API
+  probing); a wrong pick refuses to write and logs, never polluting the public tables
+- **Lookup order**: public table → only when missing, a single Fireblocks asset lookup (1 asset + 1 chain request, stored when
+  found) → built-in native-asset fallback → returned unchanged; the old 6-hourly full reload is gone, replaced by an automatic
+  weekly refresh (the first build takes the same path), 0 requests in steady state
+- **Endpoints**: `GET /api/fireblocks/asset-catalog/status` (state + cumulative request counts),
+  `POST /api/fireblocks/asset-catalog/refresh` (manual refresh)
+- **Migration**: `048_fireblocks_asset_catalog.sql`; existing Workspaces default to `mainnet` after the upgrade, testnet ones must be
+  switched to Testnet by hand
 
 ---
 
@@ -1114,6 +1140,7 @@ Every table below includes a **File** column pointing to the route file that imp
 | Variable | Description |
 |----------|-------------|
 | `FIREBLOCKS_API_KEY` | Fireblocks REST API Key (used for both wallet address lookup and freeze/unfreeze calls) |
+| `FIREBLOCKS_NETWORK_TYPE` | Whether the default / single-workspace credentials are `mainnet` or `testnet` (default `testnet`); decides which asset lookup set they read/write. Dynamically added Workspaces each pick theirs in Workspace management, see F-28 |
 | `auth/fireblocks_secret.key` | Fireblocks RSA private key file (PEM format) — **legacy path**; as of v2.5, multi-workspace credentials are stored encrypted in the database instead, see F-22 |
 
 ### 8.5 Database Configuration

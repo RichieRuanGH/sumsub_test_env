@@ -88,9 +88,28 @@ async function reloadCache() {
     console.warn('[FB Workspace] 数据库未配置，跳过加载 Workspace 缓存（新增 Workspace 功能将不可用）');
     return;
   }
-  const result = await dbClient.query(
-    `SELECT id, label, api_key, secret_key_pem_enc, api_url, webhook_id FROM fireblocks_workspaces`
-  );
+  // EC2 的部署顺序是"先 docker compose up -d 启动新应用、再跑 db-migrate.sh"（见 scripts/ec2-remote-deploy.sh），所以新代码
+  // 启动的那几秒里，迁移 048 加的 network_type 列可能还不存在。此时查询会报 42703（undefined_column）——如果让它直接失败，
+  // 整个 Workspace 凭证缓存加载不出来，看起来像 Workspace 全部丢失（直到重启才恢复）。所以遇到 42703 就退回不带该列的旧查询，
+  // 网络类型暂按默认 mainnet 处理（迁移跑完后下次 reloadCache / 重启就是真实值；这几秒内也不会写任何资产表，见 asset-code-service.js）。
+  // EC2's deploy order is "docker compose up -d starts the new app, THEN db-migrate.sh runs" (see
+  // scripts/ec2-remote-deploy.sh), so in the few seconds after the new code starts, the network_type column added by migration 048
+  // may not exist yet. The query then fails with 42703 (undefined_column) — letting that fail outright would leave the whole
+  // Workspace credential cache unloaded and look like every Workspace vanished (until a restart). So on 42703 it falls back to the
+  // old query without that column, treating the network type as the default mainnet for now (once the migration has run, the next
+  // reloadCache / restart sees the real value; no asset table is written in those seconds either, see asset-code-service.js).
+  let result;
+  try {
+    result = await dbClient.query(
+      `SELECT id, label, api_key, secret_key_pem_enc, api_url, webhook_id, network_type FROM fireblocks_workspaces`
+    );
+  } catch (e) {
+    if (e?.code !== '42703') throw e;
+    console.warn('[FB Workspace] fireblocks_workspaces 还没有 network_type 列（迁移 048 尚未执行），先按旧结构加载，网络类型暂按 mainnet');
+    result = await dbClient.query(
+      `SELECT id, label, api_key, secret_key_pem_enc, api_url, webhook_id FROM fireblocks_workspaces`
+    );
+  }
   const next = new Map();
   for (const row of result.rows) {
     try {
@@ -100,6 +119,7 @@ async function reloadCache() {
         privateKey: credentialCrypto.decrypt(row.secret_key_pem_enc),
         apiUrl: row.api_url,
         webhookId: row.webhook_id || null,
+        networkType: row.network_type === 'testnet' ? 'testnet' : 'mainnet',
       });
     } catch (e) {
       console.error(`[FB Workspace] 解密失败，跳过 (id=${row.id}):`, e.message);
@@ -131,6 +151,7 @@ function list() {
       secretConfigured: require('fs').existsSync(config.fireblocks.secretKeyPath),
       secretKeyFile   : require('path').basename(config.fireblocks.secretKeyPath),
       isDefault       : true,
+      networkType     : config.fireblocks.networkType, // 来自 FIREBLOCKS_NETWORK_TYPE，只读 / from FIREBLOCKS_NETWORK_TYPE, read-only
     });
   }
   for (const [id, ws] of workspaceCache.entries()) {
@@ -141,6 +162,7 @@ function list() {
       secretConfigured: true,
       secretKeyFile   : '(已加密存储于数据库)',
       isDefault       : false,
+      networkType     : ws.networkType || 'mainnet',
       // 2026-08-26 新增：入站 webhook 验证改用这个字段（见文件头部注释），跟私钥一样不在列表里
       // 明文展示，只标"是否已配置"——这个值虽然不是私钥，但功能上是一个共享密钥，泄露了就等于
       // 谁都能伪造这个 workspace 的 webhook，展示上比照私钥的处理方式，不直接回显原文。
@@ -167,6 +189,7 @@ function list() {
       secretConfigured: require('fs').existsSync(ws.secretKeyPath),
       secretKeyFile   : require('path').basename(ws.secretKeyPath) + '（旧版文件存储，建议重新添加迁移到数据库）',
       isDefault       : false,
+      networkType     : ws.networkType || config.fireblocks.networkType,
     });
   }
   return items;
@@ -192,7 +215,7 @@ function list() {
  * no real webhooks until webhookId is filled in — this is intentional (better to receive nothing
  * than to accept unverified).
  */
-async function add({ id, label, apiKey, secretKeyPem, webhookId }) {
+async function add({ id, label, apiKey, secretKeyPem, webhookId, networkType }) {
   if (!id)      throw new Error('workspaceId is required');
   if (!apiKey)  throw new Error('apiKey is required');
   if (!secretKeyPem || !secretKeyPem.includes('PRIVATE KEY')) {
@@ -200,27 +223,42 @@ async function add({ id, label, apiKey, secretKeyPem, webhookId }) {
   }
   if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法保存 Workspace 凭证');
 
+  // 网络类型（mainnet / testnet）：新增全新 workspace 时必须明确选择，不做默认、也不做 API 探测——它决定该
+  // workspace 读写哪一张 Fireblocks 资产公共表（见 asset-code-service.js）。覆盖已有 workspace（比如只是
+  // 轮换密钥）时可以省略，沿用库里已有的值。
+  // Network type (mainnet / testnet): must be chosen explicitly when adding a brand-new workspace — no default
+  // and no API probing; it decides which Fireblocks asset public table this workspace reads/writes (see
+  // asset-code-service.js). May be omitted when overwriting an existing workspace (e.g. just rotating keys),
+  // keeping the stored value.
+  if (networkType !== undefined && networkType !== null && networkType !== '') assertNetworkType(networkType);
+  const existingCached = workspaceCache.get(id);
+  if (!networkType && !existingCached) {
+    throw new Error('networkType is required for a new workspace (mainnet or testnet)');
+  }
+  const resolvedNetworkType = networkType || existingCached.networkType || 'mainnet';
+
   const resolvedLabel = label || id;
   const apiUrl = 'https://api.fireblocks.io';
   const encrypted = credentialCrypto.encrypt(secretKeyPem);
 
   const result = await dbClient.query(
-    `INSERT INTO fireblocks_workspaces (id, label, api_key, secret_key_pem_enc, api_url, webhook_id, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, NOW())
+    `INSERT INTO fireblocks_workspaces (id, label, api_key, secret_key_pem_enc, api_url, webhook_id, network_type, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
      ON CONFLICT (id) DO UPDATE SET
        label = EXCLUDED.label, api_key = EXCLUDED.api_key,
        secret_key_pem_enc = EXCLUDED.secret_key_pem_enc, api_url = EXCLUDED.api_url,
        webhook_id = COALESCE(NULLIF(EXCLUDED.webhook_id, ''), fireblocks_workspaces.webhook_id),
+       network_type = EXCLUDED.network_type,
        updated_at = NOW()
      RETURNING webhook_id`,
-    [id, resolvedLabel, apiKey, encrypted, apiUrl, webhookId || null]
+    [id, resolvedLabel, apiKey, encrypted, apiUrl, webhookId || null, resolvedNetworkType]
   );
   const resolvedWebhookId = result.rows[0]?.webhook_id || null;
 
   // 立即在内存中生效，同一进程内其它请求马上就能用这个新 workspace，不用等下次 reloadCache()
   // Takes effect immediately in memory — other requests within the same process can use this new
   // workspace right away, no need to wait for the next reloadCache()
-  workspaceCache.set(id, { label: resolvedLabel, apiKey, privateKey: secretKeyPem, apiUrl, webhookId: resolvedWebhookId });
+  workspaceCache.set(id, { label: resolvedLabel, apiKey, privateKey: secretKeyPem, apiUrl, webhookId: resolvedWebhookId, networkType: resolvedNetworkType });
 
   // 如果这个 id 之前是走旧文件式配置的，数据库里现在有了更新的一份，内存里的旧文件配置条目
   // 不再需要（列表展示时优先取数据库缓存，见 list()），这里不必特意清理 config.fireblocks.workspaces。
@@ -229,7 +267,7 @@ async function add({ id, label, apiKey, secretKeyPem, webhookId }) {
   // cache when displaying), so there's no need to specifically clear config.fireblocks.workspaces.
 
   return {
-    id, label: resolvedLabel, apiKeyMasked: maskApiKey(apiKey), secretConfigured: true, isDefault: false,
+    id, label: resolvedLabel, apiKeyMasked: maskApiKey(apiKey), secretConfigured: true, isDefault: false, networkType: resolvedNetworkType,
     webhookIdConfigured: !!resolvedWebhookId, webhookIdMasked: resolvedWebhookId ? maskApiKey(resolvedWebhookId) : null,
   };
 }
@@ -308,7 +346,7 @@ async function updateLabel(id, label, webhookId) {
       await dbClient.query(`UPDATE fireblocks_workspaces SET label = $2, updated_at = NOW() WHERE id = $1`, [id, label]);
     }
     cached.label = label;
-    return { id, label, apiKeyMasked: maskApiKey(cached.apiKey), secretConfigured: true, isDefault: false, webhookIdConfigured: !!cached.webhookId, webhookIdMasked: cached.webhookId ? maskApiKey(cached.webhookId) : null };
+    return { id, label, apiKeyMasked: maskApiKey(cached.apiKey), secretConfigured: true, isDefault: false, networkType: cached.networkType || 'mainnet', webhookIdConfigured: !!cached.webhookId, webhookIdMasked: cached.webhookId ? maskApiKey(cached.webhookId) : null };
   }
 
   const legacyEntry = config.fireblocks.workspaces[id];
@@ -317,4 +355,62 @@ async function updateLabel(id, label, webhookId) {
   return { id, label, apiKeyMasked: maskApiKey(legacyEntry.apiKey), secretConfigured: true, isDefault: false, webhookIdConfigured: false, webhookIdMasked: null };
 }
 
-module.exports = { list, add, remove, updateLabel, reloadCache, getCachedCreds, hasCached };
+/** 校验网络类型取值，只允许 'mainnet' / 'testnet' */
+/** Validates a network type — only 'mainnet' / 'testnet' are allowed */
+function assertNetworkType(networkType) {
+  if (networkType !== 'mainnet' && networkType !== 'testnet') {
+    throw new Error(`networkType must be 'mainnet' or 'testnet' (got: ${networkType})`);
+  }
+}
+
+/**
+ * 单独修改一个 workspace 的网络类型（mainnet / testnet），不动凭证本身。
+ * 改完只影响"之后"该 workspace 读写哪张资产公共表；已经写进公共表的行不会被迁移或删除（它们是按资产本身
+ * 记的，不属于某个 workspace）。默认 / 单 workspace 凭证的网络类型来自环境变量 FIREBLOCKS_NETWORK_TYPE，
+ * 不能在这里改。
+ * Changes only a workspace's network type (mainnet / testnet), leaving the credentials untouched. It only
+ * affects which asset public table the workspace reads/writes FROM NOW ON; rows already written to a public
+ * table are neither migrated nor deleted (they're recorded per asset, not per workspace). The default /
+ * single-workspace credentials take their network type from the FIREBLOCKS_NETWORK_TYPE env var and can't be
+ * changed here.
+ */
+async function updateNetworkType(id, networkType) {
+  if (!id || id === '(default)') throw new Error("the default/single-workspace credentials' network type comes from the FIREBLOCKS_NETWORK_TYPE env var and can't be changed here");
+  assertNetworkType(networkType);
+
+  const cached = workspaceCache.get(id);
+  if (cached) {
+    if (!dbClient.isConfigured()) throw new Error('数据库未配置，无法更新 Workspace');
+    await dbClient.query(`UPDATE fireblocks_workspaces SET network_type = $2, updated_at = NOW() WHERE id = $1`, [id, networkType]);
+    cached.networkType = networkType;
+    return { id, networkType, label: cached.label, isDefault: false };
+  }
+
+  const legacyEntry = config.fireblocks.workspaces[id];
+  if (!legacyEntry) throw new Error(`workspace not found: ${id}`);
+  legacyEntry.networkType = networkType; // 旧文件式配置只在内存里改，不写回 JSON 文件 / old file-based config is changed in memory only, not written back to the JSON file
+  return { id, networkType, label: legacyEntry.label, isDefault: false };
+}
+
+/**
+ * 某个 workspace 属于主网还是测试网（'mainnet' / 'testnet'）——决定资产转换时读写哪张公共表。
+ * 同步函数（读内存缓存）。workspaceId 缺省 / '(default)' / 在库里和旧配置里都找不到时，用默认凭证的
+ * config.fireblocks.networkType（环境变量 FIREBLOCKS_NETWORK_TYPE），与 fireblocks-client.js 里"找不到
+ * 就回退默认凭证"的行为保持一致。
+ * Whether a workspace is mainnet or testnet ('mainnet' / 'testnet') — decides which public table asset
+ * conversion reads/writes. Synchronous (reads the in-memory cache). When workspaceId is missing /
+ * '(default)' / found neither in the database nor in the legacy config, it uses the default credentials'
+ * config.fireblocks.networkType (the FIREBLOCKS_NETWORK_TYPE env var), matching fireblocks-client.js's
+ * "fall back to the default credentials when not found" behavior.
+ */
+function getNetworkType(workspaceId) {
+  if (workspaceId && workspaceId !== '(default)') {
+    const cached = workspaceCache.get(workspaceId);
+    if (cached) return cached.networkType || 'mainnet';
+    const legacy = config.fireblocks.workspaces?.[workspaceId];
+    if (legacy?.networkType) return legacy.networkType;
+  }
+  return config.fireblocks.networkType;
+}
+
+module.exports = { list, add, remove, updateLabel, updateNetworkType, getNetworkType, reloadCache, getCachedCreds, hasCached };

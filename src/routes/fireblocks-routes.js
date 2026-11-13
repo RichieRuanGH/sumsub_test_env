@@ -15,6 +15,7 @@ const notify         = require('../services/notification-service');
 const freezeStore    = require('../services/freeze-store');
 const fbEventLog     = require('../services/fb-event-log');
 const txnService     = require('../services/fireblocks-transaction-service');
+const assetCodeService = require('../services/asset-code-service');
 const trHashSync     = require('../services/tr-hash-sync-service');
 const fbClient       = require('../services/fireblocks-client');
 const workspaceService = require('../services/fireblocks-workspace-service');
@@ -622,7 +623,16 @@ router.put('/workspaces/:workspaceId/sumsub-binding', async (req, res) => {
 // whitelist syncs below.
 router.post('/workspaces', async (req, res) => {
   try {
-    const { id, label, apiKey, secretKeyPem, webhookId } = req.body;
+    const { id, label, apiKey, secretKeyPem, webhookId, networkType } = req.body;
+
+    // 网络类型先于凭证探测校验：缺失/写错直接 400，不去打 Fireblocks（新增全新 workspace 必填，见 workspaceService.add()）
+    // The network type is validated before the credential probe: missing/invalid is a 400 straight away without hitting Fireblocks (required for a brand-new workspace, see workspaceService.add())
+    if (networkType !== undefined && networkType !== 'mainnet' && networkType !== 'testnet') {
+      return res.status(400).json({ success: false, error: "networkType must be 'mainnet' or 'testnet'" });
+    }
+    if (!networkType && !workspaceService.getCachedCreds(id)) {
+      return res.status(400).json({ success: false, error: 'networkType is required for a new workspace (mainnet or testnet)' });
+    }
 
     try {
       await fbClient.testCredentials({ apiKey, privateKey: secretKeyPem });
@@ -638,9 +648,13 @@ router.post('/workspaces', async (req, res) => {
     // Records the apiKey this id previously used (if any) — add/remove can both change which apiKey
     // an id maps to, both need clearing from the _services cache, see invalidateService()'s comment
     const previousApiKey = workspaceService.getCachedCreds(id)?.apiKey;
-    const entry = await workspaceService.add({ id, label, apiKey, secretKeyPem, webhookId });
+    const entry = await workspaceService.add({ id, label, apiKey, secretKeyPem, webhookId, networkType });
     if (previousApiKey && previousApiKey !== apiKey) fbClient.invalidateService(previousApiKey);
     fbClient.invalidateService(apiKey);
+
+    // 这个网络类型的资产公共表若还是空的 / 从未刷新过，趁新 workspace 刚加进来后台载入一次（不阻塞响应，失败只打日志）
+    // If this network type's asset public table is still empty / never refreshed, load it once in the background now that a new workspace is in (doesn't block the response, failures only log)
+    assetCodeService.syncIfNeeded({ force: true }).catch(() => {});
 
     let vaultSync = null;
     try {
@@ -670,6 +684,33 @@ router.post('/workspaces', async (req, res) => {
   }
 });
 
+// GET /api/fireblocks/asset-catalog/status — Fireblocks 资产/链公共对照表（主网、测试网各一套）的现状：内存里的资产/链数量、
+// 每个网络类型最近一次整份刷新的时间和结果，以及本进程累计向 Fireblocks 发起的 API 请求次数（核对"查询次数"用）。
+// GET /api/fireblocks/asset-catalog/status — the state of the Fireblocks asset/chain public lookup tables (one set each
+// for mainnet and testnet): asset/chain counts in memory, when each network type was last fully refreshed and the
+// outcome, and the cumulative number of Fireblocks API requests made by this process (for checking "number of queries").
+router.get('/asset-catalog/status', async (req, res) => {
+  try {
+    res.json({ success: true, data: await assetCodeService.getStatus() });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// POST /api/fireblocks/asset-catalog/refresh — 立刻整份刷新某个网络类型的公共表（平时每周自动一次，这个只用于运营临时
+// 核对/修复，比如 Fireblocks 刚改了某个资产的符号）。body: { networkType: 'mainnet' | 'testnet' }
+// POST /api/fireblocks/asset-catalog/refresh — immediately fully refreshes one network type's public tables (normally
+// done automatically once a week; this is only for ad-hoc operator checks/repairs, e.g. Fireblocks just renamed an
+// asset's symbol). body: { networkType: 'mainnet' | 'testnet' }
+router.post('/asset-catalog/refresh', async (req, res) => {
+  const { networkType } = req.body || {};
+  if (networkType !== 'mainnet' && networkType !== 'testnet') {
+    return res.status(400).json({ success: false, error: "networkType must be 'mainnet' or 'testnet'" });
+  }
+  const result = await assetCodeService.refreshNetwork(networkType, 'manual');
+  res.json({ success: result.ok === true, data: result });
+});
+
 // POST /api/fireblocks/workspaces/:id/test-connectivity — 测试该 workspace 已保存的 API Key + 私钥
 // 是否有效（轻量只读调用 GET /v1/vault/accounts_paged?limit=1，不做任何数据同步/写库）
 // POST /api/fireblocks/workspaces/:id/test-connectivity — tests whether this workspace's saved API
@@ -697,10 +738,23 @@ router.post('/workspaces/:id/test-connectivity', async (req, res) => {
 
 // PATCH /api/fireblocks/workspaces/:id — 改 label，和/或补录 webhookId，不动 apiKey/私钥
 // PATCH /api/fireblocks/workspaces/:id — updates label and/or backfills webhookId, apiKey/private key untouched
-// body: { label, webhookId? }
+// body: { label?, webhookId?, networkType? }
+// networkType（'mainnet' / 'testnet'）可单独传，不必带 label：用于运营在 Workspace 管理里切换网络类型（决定它读写哪张
+// Fireblocks 资产公共表）。label / webhookId 的既有语义不变（传了 label 才走 updateLabel）。
+// networkType ('mainnet' / 'testnet') may be sent alone without a label: used by operators to switch the network type
+// in Workspace management (which decides the Fireblocks asset public table it reads/writes). The existing
+// label / webhookId semantics are unchanged (updateLabel only runs when a label is sent).
 router.patch('/workspaces/:id', async (req, res) => {
   try {
-    const entry = await workspaceService.updateLabel(req.params.id, req.body.label, req.body.webhookId);
+    const { label, webhookId, networkType } = req.body;
+    let entry = null;
+    if (label !== undefined || webhookId !== undefined || networkType === undefined) {
+      entry = await workspaceService.updateLabel(req.params.id, label, webhookId);
+    }
+    if (networkType !== undefined) {
+      entry = { ...(entry || {}), ...(await workspaceService.updateNetworkType(req.params.id, networkType)) };
+      assetCodeService.syncIfNeeded({ force: true }).catch(() => {});
+    }
     res.json({ success: true, data: entry });
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });

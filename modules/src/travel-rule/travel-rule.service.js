@@ -7,6 +7,7 @@
  * wrapper with no Express/in-memory-state dependency — directly callable by any system.
  */
 const { resolveSumsub } = require('../_shared/resolve-sumsub');
+const { resolveAsset } = require('../_shared/asset-resolver');
 
 class TravelRuleService {
   /**
@@ -38,6 +39,14 @@ class TravelRuleService {
    * @param {object} counterpartyProfile - { counterparty_type, counterparty_info, counterparty_vasp_internal_id, counterparty_external_user_id }
    */
   async submitTravelRuleAutomated(applicant, txnInfo, counterpartyProfile, envName) {
+    // 内部 txnInfo 里的 currencyCode/cryptoChain 是 Fireblocks assetId（如 USDT_ERC20），发给 Sumsub
+    // 前转换成通用币种代码 + 链（USDT + ETH）；未注入转换器时原样返回
+    // currencyCode/cryptoChain in the internal txnInfo are Fireblocks assetIds (e.g. USDT_ERC20);
+    // converted to the generic currency code + chain (USDT + ETH) before going to Sumsub; returned unchanged when no converter is injected
+    const asset = resolveAsset(txnInfo.currencyCode, txnInfo.cryptoChain);
+    // cryptoChain 为必填项（部分 Sumsub 账号对原生代币也要求非空），转换后仍为空时沿用既有约定回退为币种本身
+    // cryptoChain is required (some Sumsub accounts demand non-empty even for native tokens); when still empty after conversion, falls back to the currency itself per the existing convention
+    const cryptoChain = asset.cryptoChain || asset.currencyCode;
     const body = {
       txnId: txnInfo.txnId,
       type: 'travelRule',
@@ -77,9 +86,9 @@ class TravelRuleService {
       info: {
         direction: 'out',
         amount: txnInfo.amount,
-        currencyCode: txnInfo.currencyCode,
+        currencyCode: asset.currencyCode,
         currencyType: 'crypto',
-        cryptoParams: { cryptoChain: txnInfo.cryptoChain || txnInfo.currencyCode },
+        cryptoParams: { cryptoChain },
         // 真实链上哈希（info.paymentTxnId，官方字段——不是顶层 txnId，那是我方内部交易 ID）。
         // 提交这一刻出金交易通常还没广播/确认，多数情况下这里为空；一旦已知（比如极快链），
         // 直接带上；未知的话由 tr-hash-sync-service.js 在链上确认完成后通过
@@ -106,6 +115,14 @@ class TravelRuleService {
    * Branch 2: generates a TR WebSDK Token for the user to complete Travel Rule confirmation on the frontend.
    */
   async initWebSDKToken(externalUserId, txnInfo, envName) {
+    // 内部 txnInfo 里的 currencyCode/cryptoChain 是 Fireblocks assetId（如 USDT_ERC20），发给 Sumsub
+    // 前转换成通用币种代码 + 链（USDT + ETH）；未注入转换器时原样返回
+    // currencyCode/cryptoChain in the internal txnInfo are Fireblocks assetIds (e.g. USDT_ERC20);
+    // converted to the generic currency code + chain (USDT + ETH) before going to Sumsub; returned unchanged when no converter is injected
+    const asset = resolveAsset(txnInfo.currencyCode, txnInfo.cryptoChain);
+    // cryptoChain 为必填项（部分 Sumsub 账号对原生代币也要求非空），转换后仍为空时沿用既有约定回退为币种本身
+    // cryptoChain is required (some Sumsub accounts demand non-empty even for native tokens); when still empty after conversion, falls back to the currency itself per the existing convention
+    const cryptoChain = asset.cryptoChain || asset.currencyCode;
     const body = {
       userId: externalUserId,
       ttlInSecs: txnInfo.ttlInSecs || this.sdkTtlSecs,
@@ -114,12 +131,12 @@ class TravelRuleService {
         applicantWalletAddress: txnInfo.fromWallet,
         counterpartyWalletAddress: txnInfo.toWallet,
         amount: txnInfo.amount,
-        currencyCode: txnInfo.currencyCode,
+        currencyCode: asset.currencyCode,
         direction: txnInfo.direction,
         txnId: txnInfo.txnId,
         // cryptoChain 为必填项（部分 Sumsub 账号对原生代币也要求非空），回退为 currencyCode 本身
         // cryptoChain is required (some Sumsub accounts demand non-empty even for native tokens); falls back to currencyCode itself
-        cryptoChain: txnInfo.cryptoChain || txnInfo.currencyCode,
+        cryptoChain,
         // 真实链上哈希（同上，出金分支2场景下提交时通常还未知，已知才带上）
         // Real on-chain hash (same as above; usually unknown at submission time for outbound Branch 2, included only when already known)
         ...(txnInfo.txHash ? { paymentTxnId: txnInfo.txHash } : {}),
@@ -198,8 +215,11 @@ class TravelRuleService {
     } else {
       if (beneficiaryWallet)  parts.push(`data.applicant.paymentMethod.accountId=${encodeURIComponent(beneficiaryWallet)}`);
       if (counterpartyWallet) parts.push(`data.counterparty.paymentMethod.accountId=${encodeURIComponent(counterpartyWallet)}`);
-      if (currencyCode)       parts.push(`data.info.currencyCode=${encodeURIComponent(currencyCode)}`);
-      if (cryptoChain)        parts.push(`data.info.cryptoParams.cryptoChain=${encodeURIComponent(cryptoChain)}`);
+      // 过滤条件同样转换成通用代码（Sumsub 里存的就是转换后的值）
+      // Filters are converted to the generic codes too (that's what Sumsub stores)
+      const assetFilter = (currencyCode || cryptoChain) ? resolveAsset(currencyCode, cryptoChain) : {};
+      if (currencyCode)       parts.push(`data.info.currencyCode=${encodeURIComponent(assetFilter.currencyCode)}`);
+      if (cryptoChain)        parts.push(`data.info.cryptoParams.cryptoChain=${encodeURIComponent(assetFilter.cryptoChain)}`);
       if (amountMin != null)  parts.push(`data.info.amount__gte=${amountMin}`);
       if (amountMax != null)  parts.push(`data.info.amount__lte=${amountMax}`);
       if (txnDateFrom)        parts.push(`data.txnDate__gte=${encodeURIComponent(txnDateFrom)}`);
@@ -265,6 +285,14 @@ class TravelRuleService {
    *   match, behavior is unchanged (counterparty carries only paymentMethod).
    */
   async createInboundTravelRule(applicant, txnInfo, envName) {
+    // 内部 txnInfo 里的 currencyCode/cryptoChain 是 Fireblocks assetId（如 USDT_ERC20），发给 Sumsub
+    // 前转换成通用币种代码 + 链（USDT + ETH）；未注入转换器时原样返回
+    // currencyCode/cryptoChain in the internal txnInfo are Fireblocks assetIds (e.g. USDT_ERC20);
+    // converted to the generic currency code + chain (USDT + ETH) before going to Sumsub; returned unchanged when no converter is injected
+    const asset = resolveAsset(txnInfo.currencyCode, txnInfo.cryptoChain);
+    // cryptoChain 为必填项（部分 Sumsub 账号对原生代币也要求非空），转换后仍为空时沿用既有约定回退为币种本身
+    // cryptoChain is required (some Sumsub accounts demand non-empty even for native tokens); when still empty after conversion, falls back to the currency itself per the existing convention
+    const cryptoChain = asset.cryptoChain || asset.currencyCode;
     if (!txnInfo.txHash) {
       throw new Error('txnInfo.txHash (on-chain tx hash -> info.paymentTxnId) is required for the After Deposit direct API — Sumsub cannot correlate the on-chain record without it');
     }
@@ -342,7 +370,7 @@ class TravelRuleService {
       info: {
         direction: 'in',
         amount: txnInfo.amount,
-        currencyCode: txnInfo.currencyCode,
+        currencyCode: asset.currencyCode,
         // 官方文档明确 Travel Rule 必填字段，此前的实现遗漏了这个字段
         // Explicitly required by the official docs for Travel Rule; the previous implementation omitted it
         currencyType: 'crypto',
@@ -361,7 +389,7 @@ class TravelRuleService {
         // already does it) — this was one of the reasons the previous body didn't match the
         // official format.
         cryptoParams: {
-          cryptoChain: txnInfo.cryptoChain || txnInfo.currencyCode,
+          cryptoChain,
           ...(txnInfo.contractAddress ? { contractAddress: txnInfo.contractAddress } : {}),
         },
       },
@@ -439,6 +467,14 @@ class TravelRuleService {
    * Inbound WebSDK Token (the "After Deposit" WebSDK fallback approach).
    */
   async initInboundWebSDK(txnInfo, envName) {
+    // 内部 txnInfo 里的 currencyCode/cryptoChain 是 Fireblocks assetId（如 USDT_ERC20），发给 Sumsub
+    // 前转换成通用币种代码 + 链（USDT + ETH）；未注入转换器时原样返回
+    // currencyCode/cryptoChain in the internal txnInfo are Fireblocks assetIds (e.g. USDT_ERC20);
+    // converted to the generic currency code + chain (USDT + ETH) before going to Sumsub; returned unchanged when no converter is injected
+    const asset = resolveAsset(txnInfo.currencyCode, txnInfo.cryptoChain);
+    // cryptoChain 为必填项（部分 Sumsub 账号对原生代币也要求非空），转换后仍为空时沿用既有约定回退为币种本身
+    // cryptoChain is required (some Sumsub accounts demand non-empty even for native tokens); when still empty after conversion, falls back to the currency itself per the existing convention
+    const cryptoChain = asset.cryptoChain || asset.currencyCode;
     const body = {
       userId: txnInfo.userId,
       ttlInSecs: txnInfo.ttlInSecs || this.sdkTtlSecs,
@@ -466,8 +502,8 @@ class TravelRuleService {
         applicantWalletAddress: txnInfo.toWallet,
         counterpartyWalletAddress: txnInfo.fromWallet,
         amount: txnInfo.amount,
-        currencyCode: txnInfo.currencyCode,
-        cryptoChain: txnInfo.cryptoChain || txnInfo.currencyCode,
+        currencyCode: asset.currencyCode,
+        cryptoChain,
       },
     };
     const result = await resolveSumsub(this.sumsub, envName).post('/resources/tr/sdk/init', body);
@@ -614,9 +650,16 @@ class TravelRuleService {
    * to any applicant, and accepts up to 10,000 entries per call.
    */
   async importWalletAddresses(entries, envName) {
+    // asset/chain 可能是 Fireblocks assetId，导入前转成通用币种代码 + 链（未注入转换器时原样）
+    // asset/chain may be a Fireblocks assetId; converted to the generic currency code + chain before import (unchanged when no converter is injected)
+    const converted = (Array.isArray(entries) ? entries : []).map((e) => {
+      if (!e || (!e.asset && !e.chain)) return e;
+      const r = resolveAsset(e.asset, e.chain);
+      return { ...e, asset: r.currencyCode, chain: r.cryptoChain ?? e.chain };
+    });
     const result = await resolveSumsub(this.sumsub, envName).post(
       '/resources/kyt/walletAddress/import',
-      entries
+      converted
     );
     console.log(`[TravelRuleModule] Wallet Address Book 已导入 ${entries.length} 条`);
     return result;

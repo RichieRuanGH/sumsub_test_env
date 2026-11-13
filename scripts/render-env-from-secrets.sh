@@ -68,6 +68,12 @@ EMAIL_FROM_NAME="$(json_get "$SETTINGS_JSON" EMAIL_FROM_NAME)"
 EMAIL_FROM_ADDRESS="$(json_get "$SETTINGS_JSON" EMAIL_FROM_ADDRESS)"
 TR_LEVEL_NAME="$(json_get "$SETTINGS_JSON" TR_LEVEL_NAME)"
 APP_BASE_URL_SETTING="$(json_get "$SETTINGS_JSON" APP_BASE_URL)"
+# 默认/单 Workspace 凭证是 mainnet 还是 testnet（决定它读写哪套 Fireblocks 资产对照表，见 docs/ASSET_CODE_MAPPING.md）。
+# 在 APP_SETTINGS 密钥 JSON 里加 "FIREBLOCKS_NETWORK_TYPE": "mainnet" 即可；缺省 testnet。
+# Whether the default/single-workspace credentials are mainnet or testnet (decides which Fireblocks asset lookup set they
+# read/write, see docs/ASSET_CODE_MAPPING_EN.md). Add "FIREBLOCKS_NETWORK_TYPE": "mainnet" to the APP_SETTINGS secret JSON;
+# defaults to testnet.
+FIREBLOCKS_NETWORK_TYPE="$(json_get "$SETTINGS_JSON" FIREBLOCKS_NETWORK_TYPE)"
 
 # Optional real-mail fields: dedicated secret first, then app-settings fallback
 pick_setting() {
@@ -150,6 +156,7 @@ EMAIL_FROM_ADDRESS=${EMAIL_FROM_ADDRESS}
 DEFAULT_NOTIFY_EMAIL=${DEFAULT_NOTIFY_EMAIL}
 
 FIREBLOCKS_API_KEY=${FIREBLOCKS_API_KEY}
+FIREBLOCKS_NETWORK_TYPE=${FIREBLOCKS_NETWORK_TYPE:-testnet}
 
 CREDENTIAL_ENCRYPTION_KEY=${CREDENTIAL_ENCRYPTION_KEY}
 

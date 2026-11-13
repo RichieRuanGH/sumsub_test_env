@@ -26,6 +26,7 @@ const inboundWhitelist     = require('./inbound-whitelist-service');
 const inboundFreezePersist       = require('./inbound-freeze-persistence-service');
 const levelSettings              = require('./level-settings-service');
 const trApplicationNotify        = require('./tr-application-notify-service');
+const assetCodeService = require('./asset-code-service');
 
 /**
  * 解析 source/destination 其中一端(entity)的原始链上地址,当 webhook payload 未直接带
@@ -158,6 +159,25 @@ async function resolveAddress(entity, assetId, workspaceId, label) {
 // ════════════════════════════════════════════════════════
 async function extractTxnInfo(data, resourceId = null, workspaceId = null) {
   const txnId    = resourceId || data.id;
+  // Fireblocks 交易 webhook 必带 assetId（如 USDT_ERC20）。缺失说明 payload 异常，必须显式报错，
+  // 不能再默认成某个特定币种（此前回落成 'ETH'，会把任意缺字段的交易静默当成 ETH 提交给 Sumsub）。
+  // 抛出的错误由 fireblocks-routes.js 的 dispatch catch 记入 webhook 事件表（markError）并打日志。
+  // A Fireblocks transaction webhook always carries assetId (e.g. USDT_ERC20). A missing one means a
+  // malformed payload and must fail loudly instead of defaulting to any specific currency (it used
+  // to fall back to 'ETH', silently submitting any field-less transaction to Sumsub as ETH). The
+  // error is caught by the dispatch catch in fireblocks-routes.js, recorded via markError and logged.
+  if (!data.assetId) {
+    throw new Error(`Fireblocks 交易 webhook 缺少 assetId，无法确定币种 (txnId=${txnId || '?'})`);
+  }
+  // 公共对照表（按该 workspace 的网络类型 mainnet/testnet 选表）里没有这个 assetId 时，才单独查一次 Fireblocks
+  // （资产 1 次 + 所在链 1 次，查到写入表）；表里已有则不发任何请求。失败不抛，不影响后续主流程——此时向 Sumsub
+  // 提交 / 发邮件的转换会退回内置兜底，认不出的 assetId 原样通过。内部匹配仍然用原始 assetId。
+  // If the public lookup table (chosen by this workspace's network type, mainnet/testnet) lacks this assetId, Fireblocks
+  // is queried once (the asset once + its chain once, the result written to the table); with the table already holding
+  // it, no request is sent. Never throws and doesn't affect the main flow after it — the conversion used when
+  // submitting to Sumsub / sending emails then falls back to the built-in table, and an unrecognised assetId passes
+  // through unchanged. Internal matching still uses the raw assetId. See docs/ASSET_CODE_MAPPING.md.
+  await assetCodeService.ensureAsset(data.assetId, workspaceId);
   const srcType  = data.source?.type || '';
   const dstType  = data.destination?.type || '';
   const isVaultSrc  = ['VAULT_ACCOUNT', 'INTERNAL_WALLET'].includes(srcType);
@@ -189,8 +209,8 @@ async function extractTxnInfo(data, resourceId = null, workspaceId = null) {
     fromWallet  : fromWallet  || null,
     toWallet    : toWallet    || null,
     amount      : parseFloat(data.amount) || 0,
-    currencyCode: data.assetId            || 'ETH',
-    cryptoChain : data.cryptoChain        || data.assetId || 'ETH',
+    currencyCode: data.assetId,
+    cryptoChain : data.cryptoChain        || data.assetId,
     direction,
     userId      : refId || data.source?.id || `fb_${txnId}`,
     userEmail,

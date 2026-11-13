@@ -16,6 +16,20 @@
  */
 const nodemailer = require('nodemailer');
 const { GraphMailTransport } = require('./graph-mail-transport');
+const { resolveAsset } = require('../_shared/asset-resolver');
+
+/**
+ * 邮件里展示的币种/链一律用通用代码（USDT + ETH），而不是 Fireblocks assetId（USDT_ERC20）。
+ * 返回浅拷贝，把对象里的 currencyCode/cryptoChain 转换掉；未注入转换器或没有这两个字段时原样返回。
+ * Emails always show the generic code (USDT + ETH), not the Fireblocks assetId (USDT_ERC20).
+ * Returns a shallow copy with the object's currencyCode/cryptoChain converted; returned as-is when no
+ * converter is injected or neither field is present.
+ */
+function genericAsset(o) {
+  if (!o || typeof o !== 'object' || (!o.currencyCode && !o.cryptoChain)) return o;
+  const r = resolveAsset(o.currencyCode, o.cryptoChain);
+  return { ...o, currencyCode: r.currencyCode, cryptoChain: r.cryptoChain ?? o.cryptoChain };
+}
 
 class NotificationService {
   /**
@@ -106,6 +120,7 @@ class NotificationService {
   }
 
   buildSDKEmailHtml({ toName, sdkUrl, amount, currencyCode, direction, fromWallet, toWallet, txnId }) {
+    currencyCode = resolveAsset(currencyCode).currencyCode;
     const isOut = direction !== 'in';
     const dirLabel = isOut ? 'Outbound' : 'Inbound';
     const dirColor = isOut ? '#f59e0b' : '#10b981';
@@ -195,6 +210,7 @@ class NotificationService {
    * travel-rule-service.js's resolveSdkUrl() and passed in, not assembled inside this method.
    */
   async sendOutboundManualEmail({ toEmail, toName, sdkUrl, amount, currencyCode, direction = 'out', fromWallet, toWallet, txnId }) {
+    currencyCode = resolveAsset(currencyCode).currencyCode;
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -239,6 +255,7 @@ class NotificationService {
    * the latter.
    */
   buildTransactionEmailHtml({ dirLabel, isOut, sdkUrl, amount, currencyCode, fromWallet, toWallet, txnId, toName, headerTitle, headerSubtitle, introText, buttonText, noticeText }) {
+    currencyCode = resolveAsset(currencyCode).currencyCode;
     const color = isOut ? '#f59e0b' : '#10b981';
     // 纯色兜底,见 buildSDKEmailHtml() 里 headerBgColor 的同一条注释
     // Solid-color fallback, same rationale as headerBgColor in buildSDKEmailHtml()
@@ -340,6 +357,7 @@ class NotificationService {
    * with no action button is sent instead.
    */
   async sendTransactionEmail({ toEmail, toName, sdkUrl, txnInfo }) {
+    txnInfo = genericAsset(txnInfo);
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -401,6 +419,7 @@ class NotificationService {
    * sendTransactionEmail.
    */
   async sendWalletVerificationEmail({ toEmail, toName, sdkUrl, txnInfo = {}, recipientRole = 'client', noticeText }) {
+    txnInfo = genericAsset(txnInfo);
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -489,6 +508,7 @@ class NotificationService {
    * noticeText (optional): a banner at the top, used by the ops copy to explain who it reached.
    */
   async sendCounterpartyConfirmEmail({ toEmail, toName, link, entryInfo = {}, noticeText }) {
+    entryInfo = genericAsset(entryInfo);
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -600,6 +620,7 @@ class NotificationService {
    * used by the internal copy to explain who it reached.
    */
   async sendWhitelistAutoFilledEmail({ toEmail, toName, entryInfo = {}, pageUrl, noticeText }) {
+    entryInfo = genericAsset(entryInfo);
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -699,6 +720,7 @@ class NotificationService {
    * (Fireblocks). The system never deletes anything in Fireblocks on the client's behalf. No confirmation link.
    */
   async sendConflictResolvedEmail({ toEmail, toName, entryInfo = {}, noticeText }) {
+    entryInfo = genericAsset(entryInfo);
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -830,6 +852,12 @@ class NotificationService {
    * by the internal copy to explain who it reached.
    */
   async sendUnwhitelistedSenderEmail({ toEmail, toName, info = {}, reminder = false, noticeText }) {
+    // info.asset / info.network 是币种 / 链，同样转换成通用代码
+    // info.asset / info.network are the currency / chain; converted to the generic codes too
+    if (info.asset || info.network) {
+      const r = resolveAsset(info.asset, info.network);
+      info = { ...info, asset: r.currencyCode, network: r.cryptoChain ?? info.network };
+    }
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -929,6 +957,7 @@ class NotificationService {
    * confirmation link. Shares the same mailer instance as sendTransactionEmail/sendOutboundManualEmail.
    */
   async sendAutomationOutcomeEmail({ toEmail, clientName, trTxnId, outcome, txnInfo = {} }) {
+    txnInfo = genericAsset(txnInfo);
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -1024,6 +1053,13 @@ class NotificationService {
    * formatRecipients()'s toName greeting logic — it's a plain internal alert.
    */
   async sendVaultUnboundAlertEmail({ toEmail, workspaceId, vaultAccountId, address, assetId, network, reason, candidateClientIds = [] }) {
+    // 资产/网络展示用通用代码（USDT (ETH)），不展示 assetId（USDT_ERC20）
+    // Show the generic code (USDT (ETH)) for the asset/network, not the assetId (USDT_ERC20)
+    if (assetId) {
+      const r = resolveAsset(assetId, network);
+      assetId = r.currencyCode;
+      network = r.cryptoChain ?? network;
+    }
     if (!this.isConfigured()) {
       console.warn('[NotificationModule] 邮件未配置,跳过发送');
       return null;
@@ -1196,10 +1232,13 @@ class NotificationService {
     const counterparty = data.counterparty || {};
     const applicantName = applicant.fullName || [applicant.firstName, applicant.lastName].filter(Boolean).join(' ') || '-';
     const counterpartyName = counterparty.fullName || [counterparty.firstName, counterparty.lastName].filter(Boolean).join(' ') || '-';
-    const chain = info.cryptoParams?.cryptoChain || info.currencyCode || '-';
+    // Sumsub 记录里是通用代码；个别历史记录可能还是 assetId，统一过一遍转换
+    // Sumsub records hold the generic codes; a few historical ones may still carry an assetId, so everything goes through the converter
+    const asset = resolveAsset(info.currencyCode, info.cryptoParams?.cryptoChain);
+    const chain = asset.cryptoChain || asset.currencyCode || '-';
     return [
       ['Direction', (info.direction || '-').toUpperCase()],
-      ['Amount', `${info.amount ?? '-'} ${info.currencyCode || ''}`],
+      ['Amount', `${info.amount ?? '-'} ${asset.currencyCode || ''}`],
       ['Chain', chain],
       ['Our Client (Applicant)', `${applicantName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${applicant.paymentMethod?.accountId || '-'}</span>`],
       ['Counterparty', `${counterpartyName}<br/><span style="font-family:monospace;font-size:11px;word-break:break-all">${counterparty.paymentMethod?.accountId || '-'}</span>`],
@@ -1440,6 +1479,7 @@ class NotificationService {
     applicantLabel, applicantWallet, counterpartyLabel, counterpartyWallet,
     amount, currencyCode, cryptoChain,
   }) {
+    ({ currencyCode, cryptoChain } = genericAsset({ currencyCode, cryptoChain }));
     if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
     const attemptedAt = new Date().toISOString().replace('T', ' ').replace('Z', ' UTC');
     const rows = [
@@ -1523,7 +1563,7 @@ class NotificationService {
    */
   async sendTrInboundPrecheckReleasedEmail({ toEmail, record, result }) {
     if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
-    const ti = result?.txnInfo || {};
+    const ti = genericAsset(result?.txnInfo || {});
     const rows = record ? this.buildTrCommonRows(record) : [
       ['Direction', 'IN'],
       ['Amount', `${ti.amount ?? '-'} ${ti.currencyCode || ''}`],
@@ -1567,7 +1607,7 @@ class NotificationService {
    */
   async sendTrInboundPrecheckComplianceReviewEmail({ toEmail, record, result }) {
     if (!this.isConfigured()) { console.warn('[NotificationModule] 邮件未配置,跳过发送'); return null; }
-    const ti = result?.txnInfo || {};
+    const ti = genericAsset(result?.txnInfo || {});
     const rows = record ? this.buildTrCommonRows(record) : [
       ['Direction', 'IN'],
       ['Amount', `${ti.amount ?? '-'} ${ti.currencyCode || ''}`],

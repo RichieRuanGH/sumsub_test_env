@@ -136,6 +136,7 @@ curl http://localhost:3000/api/ngrok-url
 | `KYC_LEVEL_COMPANY` | 否 | `basic-kyb-level OTC` | 企业客户 Applicant 创建时使用的 KYB Level |
 | `FIREBLOCKS_API_KEY` | 否 | — | Fireblocks REST API Key（钱包地址查询 + 冻结/解冻均需要） |
 | `FIREBLOCKS_PUBLIC_KEY` | 否 | 内置沙盒公钥 | 生产环境 Webhook RSA 公钥（PEM 格式） |
+| `FIREBLOCKS_NETWORK_TYPE` | 否 | `testnet` | 默认/单 Workspace 凭证是 `mainnet` 还是 `testnet`，决定它读写哪套「资产 → 通用币种/链」对照表（见 [ASSET_CODE_MAPPING.md](ASSET_CODE_MAPPING.md)）；默认凭证连主网时必须设为 `mainnet` |
 | `MAILTRAP_HOST` | 否 | `sandbox.smtp.mailtrap.io` | SMTP 服务器 |
 | `MAILTRAP_PORT` | 否 | `2525` | SMTP 端口 |
 | `MAILTRAP_USER` | 否 | — | SMTP 用户名 |

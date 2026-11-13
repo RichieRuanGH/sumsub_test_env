@@ -67,6 +67,8 @@ DEFAULT_NOTIFY_EMAIL=your_email@example.com
 
 # Fireblocks (required for wallet address lookup + freeze/unfreeze)
 FIREBLOCKS_API_KEY=your_fireblocks_api_key
+# Only when the default credentials connect to mainnet (default testnet), see docs/ASSET_CODE_MAPPING_EN.md
+# FIREBLOCKS_NETWORK_TYPE=mainnet
 ```
 
 For the full variable reference (optional vars, production-only vars, KYC Level configuration, etc.) see [INTEGRATION_GUIDE_EN.md §2](docs/INTEGRATION_GUIDE_EN.md).

@@ -12,6 +12,7 @@
  */
 const crypto = require('crypto');
 const { resolveSumsub } = require('../_shared/resolve-sumsub');
+const { resolveAsset } = require('../_shared/asset-resolver');
 
 const MAX_IMPORT_BATCH = 10000;
 
@@ -37,7 +38,14 @@ class WalletAddressService {
     if (entries.length > MAX_IMPORT_BATCH) {
       throw new Error(`单次最多提交 ${MAX_IMPORT_BATCH} 个钱包地址,请分批调用`);
     }
-    const result = await resolveSumsub(this.sumsub, envName).post('/resources/kyt/walletAddress/import', entries);
+    // asset/chain 可能是 Fireblocks assetId，导入前转成通用币种代码 + 链（未注入转换器时原样）
+    // asset/chain may be a Fireblocks assetId; converted to the generic currency code + chain before import (unchanged when no converter is injected)
+    const converted = (Array.isArray(entries) ? entries : []).map((e) => {
+      if (!e || (!e.asset && !e.chain)) return e;
+      const r = resolveAsset(e.asset, e.chain);
+      return { ...e, asset: r.currencyCode, chain: r.cryptoChain ?? e.chain };
+    });
+    const result = await resolveSumsub(this.sumsub, envName).post('/resources/kyt/walletAddress/import', converted);
     console.log(`[WalletAddressModule] 导入 ${entries.length} 条钱包地址完成`);
     return result;
   }
@@ -51,6 +59,12 @@ class WalletAddressService {
     if (!paymentData?.data) throw new Error('paymentData.data is required');
 
     const body = { ...paymentData, data: { type: 'cryptoWallet', ...paymentData.data } };
+    // cryptoWallet 的 currencyCode/cryptoChain 可能是 Fireblocks assetId，转成通用币种代码 + 链
+    // For a cryptoWallet, currencyCode/cryptoChain may be a Fireblocks assetId; converted to the generic currency code + chain
+    if (body.data.type === 'cryptoWallet' && (body.data.currencyCode || body.data.cryptoChain)) {
+      const r = resolveAsset(body.data.currencyCode, body.data.cryptoChain);
+      body.data = { ...body.data, currencyCode: r.currencyCode, cryptoChain: r.cryptoChain ?? body.data.cryptoChain };
+    }
     const result = await resolveSumsub(this.sumsub, envName).post(
       `/resources/applicants/${encodeURIComponent(applicantId)}/payments`,
       body

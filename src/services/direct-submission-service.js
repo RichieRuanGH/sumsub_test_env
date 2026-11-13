@@ -30,6 +30,7 @@ const dbClient = require('./db-client');
 const companyClientPersist = require('./company-client-persistence-service');
 const levelSettings = require('./level-settings-service');
 const trApplicationNotify = require('./tr-application-notify-service');
+const { resolveAsset } = require('../../modules/src/_shared/asset-resolver');
 
 /** 按 individual/company 类型组装身份字段（firstName/lastName 或 fullName，及其 En 变体） */
 /** Assembles identity fields by individual/company type (firstName/lastName or fullName, plus their En variants) */
@@ -58,7 +59,12 @@ function buildIdentity(side) {
 
 /** 组装 POST /resources/applicants/-/kyt/txns/-/data 的完整请求体 */
 /** Assembles the full request body for POST /resources/applicants/-/kyt/txns/-/data */
-function buildRequestBody({ txnId, direction, applicant, counterparty, amount, currencyCode, cryptoChain, contractAddress, sourceKey }) {
+function buildRequestBody({ txnId, direction, applicant, counterparty, amount, currencyCode: rawCurrencyCode, cryptoChain: rawCryptoChain, contractAddress, sourceKey }) {
+  // 表单里的币种/链可能是 Fireblocks assetId（预填/地址簿带出），请求体里统一用通用币种代码 + 链；
+  // persistAttempt 仍记录用户提交的原始值，便于对照
+  // The form's currency/chain may be a Fireblocks assetId (prefilled / from the directory); the request body always carries the generic code + chain;
+  // persistAttempt still records the raw values the user submitted, for comparison
+  const { currencyCode, cryptoChain } = resolveAsset(rawCurrencyCode, rawCryptoChain);
   const applicantBody = {
     ...buildIdentity(applicant),
     externalUserId: applicant.externalUserId,
@@ -292,4 +298,4 @@ async function resolveKytTxnId(txnId, env) {
   }
 }
 
-module.exports = { submitDirect, listSubmissions, countSubmissions, resolveKytTxnId };
+module.exports = { submitDirect, listSubmissions, countSubmissions, resolveKytTxnId, buildRequestBody };

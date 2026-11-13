@@ -21,6 +21,7 @@ const vaultAddressService   = require('./fireblocks-vault-address-service');
 const notify                 = require('./notification-service');
 const config                 = require('../config');
 const trService              = require('./travel-rule-service');
+const { resolveAsset } = require('../../modules/src/_shared/asset-resolver');
 
 /**
  * 校验各支付方式类型的必填字段（依 https://docs.sumsub.com/reference/add-payment-method 的
@@ -480,7 +481,10 @@ async function deleteClient(clientId) {
  * proceeds anyway — the import endpoint itself is an idempotent upsert (the docs note resubmitting
  * the same address doesn't error), so a lookup failure shouldn't block the actual write.
  */
-async function ensureWalletAddressBookEntry({ address, asset, chain }, env) {
+async function ensureWalletAddressBookEntry({ address, asset: rawAsset, chain: rawChain }, env) {
+  // Sumsub 的 Wallet Address Book 里存通用币种代码 + 链，所以判重比较和导入都用转换后的值
+  // Sumsub's Wallet Address Book stores the generic currency code + chain, so both the dedup comparison and the import use the converted values
+  const { currencyCode: asset, cryptoChain: chain } = resolveAsset(rawAsset, rawChain);
   try {
     const existing = await trService.getWalletAddressRecord(address, env);
     if (existing?.walletAddress && existing.asset === asset && existing.chain === (chain || asset)) {

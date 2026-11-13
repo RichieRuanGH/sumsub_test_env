@@ -67,6 +67,8 @@ DEFAULT_NOTIFY_EMAIL=your_email@example.com
 
 # Fireblocks（钱包地址查询 + 冻结/解冻交易必需）
 FIREBLOCKS_API_KEY=your_fireblocks_api_key
+# 默认凭证连的是主网时才需要（缺省 testnet），见 docs/ASSET_CODE_MAPPING.md
+# FIREBLOCKS_NETWORK_TYPE=mainnet
 ```
 
 完整变量表（含可选项、生产环境变量、KYC Level 配置等）见 [INTEGRATION_GUIDE.md §2](docs/INTEGRATION_GUIDE.md#2-环境变量配置)。

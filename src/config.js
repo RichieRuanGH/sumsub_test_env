@@ -50,6 +50,9 @@ function loadFireblocksWorkspaces() {
                        ? ws.secretKeyPath
                        : path.join(__dirname, '..', ws.secretKeyPath || ''),
         apiUrl: ws.apiUrl || 'https://api.fireblocks.io',
+        // 旧文件式配置可选的 networkType（mainnet / testnet）；缺省按默认凭证的 FIREBLOCKS_NETWORK_TYPE
+        // Optional networkType (mainnet / testnet) in the old file-based config; falls back to the default credentials' FIREBLOCKS_NETWORK_TYPE when absent
+        networkType: ws.networkType === 'mainnet' || ws.networkType === 'testnet' ? ws.networkType : undefined,
       };
     }
     return map;
@@ -108,6 +111,17 @@ module.exports = {
     secretKeyPath: process.env.FIREBLOCKS_SECRET_KEY_PATH
                    || path.join(__dirname, '..', 'auth', 'fireblocks_secret.key'),
     apiUrl       : 'https://api.fireblocks.io',
+    // 默认 / 单 workspace 凭证（id='(default)'）是主网还是测试网，决定它读写哪一张 Fireblocks 资产公共表
+    // （fireblocks_asset_catalog，见 docs/ASSET_CODE_MAPPING.md）。只认 'mainnet' / 'testnet'，缺省或写错一律按
+    // 'testnet'（与默认凭证历来对应沙盒一致）。生产环境若默认凭证连的是主网，必须设 FIREBLOCKS_NETWORK_TYPE=mainnet。
+    // 动态添加的 Workspace 不看这个值，用各自在 Workspace 管理里选的网络类型。
+    // Whether the default / single-workspace credentials (id='(default)') are mainnet or testnet — decides which
+    // Fireblocks asset public table they read/write (fireblocks_asset_catalog, see docs/ASSET_CODE_MAPPING_EN.md).
+    // Only 'mainnet' / 'testnet' are accepted; missing or misspelled values become 'testnet' (consistent with the
+    // default credentials having always pointed at the sandbox). If the default credentials connect to mainnet in
+    // production, FIREBLOCKS_NETWORK_TYPE=mainnet must be set. Dynamically added Workspaces ignore this value and
+    // use the network type picked for each in Workspace management.
+    networkType  : process.env.FIREBLOCKS_NETWORK_TYPE === 'mainnet' ? 'mainnet' : 'testnet',
     // 多 workspace 凭证表：{ [workspaceId]: { label, apiKey, secretKeyPath, apiUrl } }
     // Multi-workspace credential table: { [workspaceId]: { label, apiKey, secretKeyPath, apiUrl } }
     workspaces   : loadFireblocksWorkspaces(),

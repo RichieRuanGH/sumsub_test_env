@@ -305,6 +305,14 @@ Promise.all([
   // before the restart
   retryOnStartup(() => fireblocksWorkspaceService.reloadCache(), 'Fireblocks Workspace 缓存加载')
     .catch((e) => console.warn('[Startup] 加载 Fireblocks Workspace 缓存失败，继续启动:', e.message)),
+  // Fireblocks 资产/链公共对照表（主网 + 测试网两套，存数据库）载入内存。同样在 app.listen 之前完成：转换函数是同步的、
+  // 只读这份内存镜像，必须在第一批 webhook 到达前就绪。载入失败不阻止启动（转换退回内置原生资产表，认不出的原样通过）。
+  // Loads the Fireblocks asset/chain public lookup tables (mainnet + testnet, stored in the database) into memory.
+  // Also done before app.listen: the conversion function is synchronous and only reads this in-memory mirror, so it
+  // must be ready before the first webhooks arrive. A load failure doesn't block startup (conversion falls back to
+  // the built-in native-asset table, unrecognised ids pass through unchanged).
+  retryOnStartup(() => require('./services/asset-code-service').loadFromDb(), 'Fireblocks 资产对照表加载')
+    .catch((e) => console.warn('[Startup] 加载 Fireblocks 资产对照表失败，继续启动:', e.message)),
 ])
   .finally(() => {
     app.listen(PORT, () => {
@@ -313,5 +321,12 @@ Promise.all([
       // 入金陌生发送方「超过 N 天仍未白名单」的提醒（INBOUND_REMINDER_DAYS，默认 3，0 关闭）
       // Reminder for inbound unknown senders still "not whitelisted after N days" (INBOUND_REMINDER_DAYS, default 3, 0 disables)
       require('./services/inbound-whitelist-service').startReminderScheduler();
+      // assetId → 通用币种代码 + 链 的转换器：公共对照表已在上面 app.listen 之前载入内存；这里启动"每周刷新"的检查
+      // （首次启动表是空的、或已超过一周，才会向 Fireblocks 分页批量拉取一次，约 3 到 4 次请求；平时只读数据库不发请求）
+      // assetId -> generic currency code + chain converter: the public lookup tables were already loaded into memory
+      // before app.listen above; this starts the "weekly refresh" check (only on a first start with empty tables, or
+      // once past a week, does it bulk-fetch from Fireblocks — about 3 to 4 requests; otherwise it only reads the
+      // database and sends nothing)
+      require('./services/asset-code-service').startRefreshScheduler();
     });
   });

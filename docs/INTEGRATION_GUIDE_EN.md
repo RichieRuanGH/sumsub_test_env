@@ -136,6 +136,7 @@ Take the returned `https://xxxx.ngrok-free.dev` and set it in:
 | `KYC_LEVEL_COMPANY` | No | `basic-kyb-level OTC` | KYB Level used when creating a company customer's Applicant |
 | `FIREBLOCKS_API_KEY` | No | — | Fireblocks REST API Key (needed for both wallet lookup and freeze/unfreeze) |
 | `FIREBLOCKS_PUBLIC_KEY` | No | Built-in sandbox key | Production Webhook RSA public key (PEM format) |
+| `FIREBLOCKS_NETWORK_TYPE` | No | `testnet` | Whether the default / single-workspace credentials are `mainnet` or `testnet`, deciding which "asset → generic currency/chain" lookup set they read/write (see [ASSET_CODE_MAPPING_EN.md](ASSET_CODE_MAPPING_EN.md)); must be `mainnet` when the default credentials connect to mainnet |
 | `MAILTRAP_HOST` | No | `sandbox.smtp.mailtrap.io` | SMTP server |
 | `MAILTRAP_PORT` | No | `2525` | SMTP port |
 | `MAILTRAP_USER` | No | — | SMTP username |

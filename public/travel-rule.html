@@ -938,6 +938,15 @@ hr.div{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
       <div class="col"><label>私钥文件（.key / .pem）</label><input id="fb-ws-secretfile" type="file" accept=".key,.pem,.txt"/></div>
     </div>
     <div class="row">
+      <div class="col"><label>网络类型（必选：决定资产→通用币种/链对照用主网表还是测试网表）</label>
+        <select id="fb-ws-network">
+          <option value="">— 请选择 —</option>
+          <option value="mainnet">Mainnet 主网</option>
+          <option value="testnet">Testnet 测试网</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
       <div class="col"><label>Webhook ID（用于校验入站 webhook，可留空稍后补）</label><input id="fb-ws-webhookid" placeholder="如 11c5d775-3f26-4d34-88b3-78e5346826f0（webhook payload.webhookId）"/></div>
     </div>
     <div class="row">

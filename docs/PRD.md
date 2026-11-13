@@ -497,6 +497,8 @@ Unhosted Wallet 全流程（`docs/INTEGRATION_GUIDE.md` 3.22 节记录了完整�
 - **同步缓存**：`fireblocks-client.js` 的凭证解析全程是同步调用链，故缓存为同步 `Map`，
   在 `src/index.js` 启动时 `await reloadCache()` 后才开始接收请求
 - **向后兼容**：查找时先查数据库缓存，未命中回退旧文件配置；新增/改名/删除只作用于数据库
+- **网络类型（2026-11-13 新增）**：`fireblocks_workspaces.network_type`（`mainnet` / `testnet`），新增 Workspace 必选、列表里可改，
+  决定该 Workspace 读写哪套资产对照表，见 F-28 与 `docs/ASSET_CODE_MAPPING.md`；默认凭证的网络类型来自环境变量 `FIREBLOCKS_NETWORK_TYPE`
 
 #### F-23：登录网关与操作审计日志（v2.5 补记，详见 `docs/AUTH_AND_AUDIT_LOG.md`）
 
@@ -563,6 +565,22 @@ Fireblocks 可能因超时或人工重发而重投同一事件（顺序重投）
 - `eventKey` 按事件语义类别构造：`create:{id}` / `completed:{id}` / `vault_asset:{acct}:{asset}` / `wallet_asset:{wallet}:{asset}`
 - **仅对真实 webhook 生效**（原先被豁免的 `/test/outbound`、`/test/inbound` 两个模拟端点已于 2026-08-19 删除，见 F-09）
 - 失败标记为 `error` 而非删除（此时已向 Fireblocks 返回 200，不会因失败重投），保留供运营排查，不自动重试
+
+#### F-28：Fireblocks 资产代码 → 通用币种代码 + 链（2026-11-13 补记，详见 `docs/ASSET_CODE_MAPPING.md`）
+
+Fireblocks webhook 只带内部 `assetId`（`USDT_ERC20`、`TRX_USDT_S2UZ`），而 Sumsub 要的是通用币种代码和链名（`USDT` + `ETH`、`USDT` + `TRX`）。
+此前 `assetId` 被原样同时填进 `currencyCode` / `cryptoChain` 提交给 Sumsub，邮件里也展示 `USDT_ERC20`。
+
+- **只在两个出口转换**：发给 Sumsub 的请求体（自动/手动出入金、WebSDK、Wallet Address Book、绑定钱包、入金查询过滤）与邮件；
+  地址簿匹配、白名单冲突、自动绑定去重、数据库存储仍全部用原始 `assetId`
+- **两套公共对照表（主网 / 测试网），存数据库，不按 Workspace 分**：`fireblocks_asset_catalog`（资产：币种代码、资产名称、链代码、链名称）、
+  `fireblocks_blockchain_catalog`（链）、`fireblocks_asset_catalog_sync`（刷新记录）；数据来自 Fireblocks `GET /v1/assets`（`displaySymbol`）与
+  `GET /v1/blockchains`（`legacyId`）。重启不用重拉
+- **按 Workspace 的网络类型选表**：Workspace 管理里手动选 Mainnet / Testnet（不做 API 探测）；选错时拒绝写表并打日志，不污染公共表
+- **查询顺序**：公共表 → 表里没有才查 Fireblocks 单个资产（资产 1 次 + 链 1 次，查到入表）→ 内置原生资产兜底 → 原样返回；
+  取消原先的 6 小时整份重载，改为每周一次自动刷新（首次建表同路径），平时 0 次请求
+- **端点**：`GET /api/fireblocks/asset-catalog/status`（现状 + 累计请求次数）、`POST /api/fireblocks/asset-catalog/refresh`（手动刷新）
+- **迁移**：`048_fireblocks_asset_catalog.sql`；已有 Workspace 升级后默认 `mainnet`，测试网的需手动改为 Testnet
 
 ---
 
@@ -1064,6 +1082,7 @@ value: { externalUserId, type, info, levelName, env, createdConfirmed: bool, app
 | 变量名 | 说明 |
 |--------|------|
 | `FIREBLOCKS_API_KEY` | Fireblocks REST API Key（同时用于钱包地址查询及冻结/解冻交易） |
+| `FIREBLOCKS_NETWORK_TYPE` | 默认/单 Workspace 凭证是 `mainnet` 还是 `testnet`（缺省 `testnet`），决定它读写哪套资产对照表；动态添加的 Workspace 在 Workspace 管理里各自选择，见 F-28 |
 | `auth/fireblocks_secret.key` | Fireblocks RSA 私钥文件（PEM 格式） |
 
 ### 8.5 数据库配置（v2.3 起非纯预留，建议配置）

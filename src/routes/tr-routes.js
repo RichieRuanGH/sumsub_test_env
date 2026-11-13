@@ -14,6 +14,7 @@ const {
   sumsubGet, sumsubPost, sumsubDelete, sumsubPatch,
 } = require('../services/sumsub-client');
 const { SumsubAuthService } = require('../../modules');
+const { resolveAsset } = require('../../modules/src/_shared/asset-resolver');
 const applicantService  = require('../services/applicant-service');
 const trService          = require('../services/travel-rule-service');
 const notify              = require('../services/notification-service');
@@ -272,18 +273,21 @@ router.post('/init/out', wrap(async req => {
   return withResolvedCredential(req, env, async (resolvedEnv) => {
     const applicant = applicantId ? await applicantService.getApplicant(applicantId, resolvedEnv) : null;
 
+    // 手动表单里的币种/链可能是 Fireblocks assetId（来自预填/地址簿），发给 Sumsub 前转成通用代码 + 链
+    // The currency/chain on the manual form may be a Fireblocks assetId (from prefill/the directory); converted to the generic code + chain before going to Sumsub
+    const asset = resolveAsset(currencyCode, cryptoChain);
     const txnInfo = {
       applicantWalletAddress,
       counterpartyWalletAddress,
       amount: parseFloat(amount),
-      currencyCode,
+      currencyCode: asset.currencyCode,
       direction: 'out',
       // cryptoChain 对该 Sumsub 沙盒账号是必填项（即便是原生代币），留空/省略会返回 400 "must not be null"，
       // 因此原生代币回退为 currencyCode 本身（与 submitTravelRuleAutomated 的既有约定一致）
       // cryptoChain is required by this Sumsub sandbox account (even for native tokens); leaving it empty/omitted
       // returns a 400 "must not be null", so it falls back to currencyCode itself for native tokens
       // (consistent with the existing convention in submitTravelRuleAutomated)
-      cryptoChain: cryptoChain || currencyCode,
+      cryptoChain: asset.cryptoChain || asset.currencyCode,
       ...(txnId       ? { txnId }       : {}),
       ...(vasp        ? vasp            : {}),
     };

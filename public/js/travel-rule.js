@@ -1161,6 +1161,7 @@ function renderFbWorkspaceList(list) {
     <table style="width:100%;border-collapse:collapse;font-size:12px">
       <thead><tr style="text-align:left;color:#6b7280;border-bottom:1px solid #e5e7eb">
         <th style="padding:6px 4px">Workspace ID</th><th style="padding:6px 4px">备注</th>
+        <th style="padding:6px 4px">网络类型</th>
         <th style="padding:6px 4px">API Key</th><th style="padding:6px 4px">私钥文件（auth/）</th>
         <th style="padding:6px 4px">Webhook ID（入站校验）</th>
         <th style="padding:6px 4px">绑定的 Sumsub 凭证（自动化出/入金用）</th>
@@ -1171,6 +1172,14 @@ function renderFbWorkspaceList(list) {
           <tr style="border-bottom:1px solid #f3f4f6">
             <td style="padding:6px 4px"><code style="font-size:11px">${w.id}</code>${w.isDefault ? ' <span style="background:#e0e7ff;color:#3730a3;padding:1px 6px;border-radius:8px;font-size:10px">默认</span>' : ''}</td>
             <td style="padding:6px 4px">${w.label || '-'}</td>
+            <td style="padding:6px 4px">
+              ${w.isDefault
+                ? `<span title="默认凭证的网络类型来自环境变量 FIREBLOCKS_NETWORK_TYPE，不能在这里改">${w.networkType === 'mainnet' ? 'Mainnet' : 'Testnet'} <span style="color:#9ca3af">(环境变量)</span></span>`
+                : `<select style="font-size:11px;padding:3px 6px" title="决定该 Workspace 的资产→通用币种/链对照读写主网表还是测试网表" onchange="setFbWorkspaceNetwork('${w.id}', this.value)">
+                     <option value="mainnet" ${w.networkType === 'mainnet' ? 'selected' : ''}>Mainnet 主网</option>
+                     <option value="testnet" ${w.networkType === 'testnet' ? 'selected' : ''}>Testnet 测试网</option>
+                   </select>`}
+            </td>
             <td style="padding:6px 4px"><code style="font-size:11px">${w.apiKeyMasked || '-'}</code></td>
             <td style="padding:6px 4px">
               ${w.secretConfigured
@@ -1293,6 +1302,20 @@ async function testFbWorkspaceConnectivity(workspaceId, btn) {
 // The default/single-workspace credentials (w.isDefault) aren't part of this dynamic
 // multi-workspace mechanism — no rename/delete entry point is offered for them (the backend's
 // remove()/updateLabel() in fireblocks-workspace-service.js explicitly reject id='(default)' too)
+// 切换一个 Workspace 的网络类型（Mainnet / Testnet）。只影响之后它读写哪张"资产→通用币种/链"公共表，已经写进表里的
+// 行不会被迁移或删除；改错了换回来即可。选错的后果见后端 asset-code-service.js 头部注释（链类型与网络类型不一致时拒绝写表并打日志）。
+// Switches a Workspace's network type (Mainnet / Testnet). It only affects which "asset -> generic currency/chain"
+// public table it reads/writes from now on; rows already written are neither migrated nor deleted — switch it back
+// if it was a mistake. For what a wrong pick causes see the header comment in the backend asset-code-service.js (a
+// chain type that disagrees with the network type is refused with a log line).
+async function setFbWorkspaceNetwork(id, networkType) {
+  try {
+    const d = await api(`/api/fireblocks/workspaces/${encodeURIComponent(id)}`, 'PATCH', { networkType });
+    if (!d.success) throw new Error(JSON.stringify(d.error));
+    await loadFbWorkspaceList();
+  } catch (e) { alert(`修改网络类型失败: ${e.message}`); await loadFbWorkspaceList(); }
+}
+
 async function renameFbWorkspace(id, currentLabel) {
   const label = prompt('新的备注：', currentLabel || '');
   if (label === null || !label) return;
@@ -1395,8 +1418,10 @@ async function addFbWorkspace() {
   const label     = v('fb-ws-label');
   const apiKey    = v('fb-ws-apikey');
   const webhookId = v('fb-ws-webhookid');
+  const networkType = v('fb-ws-network');
   const file      = g('fb-ws-secretfile').files[0];
   if (!id || !apiKey || !file) { alert('请填写 Workspace ID、API Key，并选择私钥文件'); return; }
+  if (!networkType) { alert('请选择网络类型（Mainnet 主网 / Testnet 测试网）'); return; }
 
   show('fb-ws-res', { status: '读取私钥文件中...' }, 'info');
   let secretKeyPem;
@@ -1408,7 +1433,7 @@ async function addFbWorkspace() {
   }
 
   try {
-    const d = await api('/api/fireblocks/workspaces', 'POST', { id, label: label || undefined, apiKey, secretKeyPem, webhookId: webhookId || undefined });
+    const d = await api('/api/fireblocks/workspaces', 'POST', { id, label: label || undefined, apiKey, secretKeyPem, webhookId: webhookId || undefined, networkType });
     // vaultSync 是后端在添加 workspace 凭证成功后自动触发的一次 Vault 地址缓存同步（best-effort），
     // 与 workspace 添加结果一起展示，让操作者不必再手动去下方「Vault 地址缓存」卡片点一次同步
     // vaultSync is the Vault-address-cache sync the backend automatically triggers after
@@ -1417,7 +1442,7 @@ async function addFbWorkspace() {
     // card below
     show('fb-ws-res', d, d.success ? 'ok' : 'er');
     if (d.success) {
-      g('fb-ws-id').value = ''; g('fb-ws-label').value = ''; g('fb-ws-apikey').value = ''; g('fb-ws-webhookid').value = ''; g('fb-ws-secretfile').value = '';
+      g('fb-ws-id').value = ''; g('fb-ws-label').value = ''; g('fb-ws-apikey').value = ''; g('fb-ws-webhookid').value = ''; g('fb-ws-network').value = ''; g('fb-ws-secretfile').value = '';
       await refreshFbWorkspaces();
       await loadFbVaultAddresses();
       // whitelistSync 同理是后端自动触发的白名单地址缓存同步（best-effort，见后端 POST

@@ -24,6 +24,8 @@ services:
       - EMAIL_FROM_ADDRESS=${EMAIL_FROM_ADDRESS}
       - TR_LEVEL_NAME=${TR_LEVEL_NAME}
       - FIREBLOCKS_API_KEY=${FIREBLOCKS_API_KEY}
+      # 默认/单 Workspace 凭证是 mainnet 还是 testnet（缺省 testnet）；动态添加的 Workspace 不看它，见 docs/ASSET_CODE_MAPPING.md
+      - FIREBLOCKS_NETWORK_TYPE=${FIREBLOCKS_NETWORK_TYPE:-testnet}
       - CREDENTIAL_ENCRYPTION_KEY=${CREDENTIAL_ENCRYPTION_KEY}
       - DATABASE_URL=${DATABASE_URL}
       - REAL_SMTP_HOST=${REAL_SMTP_HOST}

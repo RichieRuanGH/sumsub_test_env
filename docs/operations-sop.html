@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Travel Rule Platform Operations SOP</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#fbfbf9;
+  --panel:#f2f3f0;
+  --ink:#17202a;
+  --ink-soft:#4a5560;
+  --ink-faint:#7b8794;
+  --rule:#d9dee4;
+  --rule-soft:#e8ebee;
+  --blue:#1f4e79;
+  --blue-wash:#eef3f8;
+  --danger:#a32020;
+  --danger-wash:#fbf0ef;
+  --caution:#8a5a00;
+  --caution-wash:#fcf6e8;
+  --measure:1080px;
+  --sidebar:286px;
+  --sans:"IBM Plex Sans","Segoe UI",Roboto,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --paper:#12171c;
+    --panel:#1a2127;
+    --ink:#e6eaee;
+    --ink-soft:#aeb8c2;
+    --ink-faint:#7e8a96;
+    --rule:#2c363f;
+    --rule-soft:#232b32;
+    --blue:#8fb8dd;
+    --blue-wash:#1a252f;
+    --danger:#e98b84;
+    --danger-wash:#2a1c1c;
+    --caution:#d9b169;
+    --caution-wash:#282013;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#12171c;
+  --panel:#1a2127;
+  --ink:#e6eaee;
+  --ink-soft:#aeb8c2;
+  --ink-faint:#7e8a96;
+  --rule:#2c363f;
+  --rule-soft:#232b32;
+  --blue:#8fb8dd;
+  --blue-wash:#1a252f;
+  --danger:#e98b84;
+  --danger-wash:#2a1c1c;
+  --caution:#d9b169;
+  --caution-wash:#282013;
+}
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+body{
+  margin:0;
+  background:var(--paper);
+  color:var(--ink);
+  font-family:var(--sans);
+  font-size:16.5px;
+  line-height:1.7;
+  -webkit-font-smoothing:antialiased;
+}
+
+/* ───────── layout ───────── */
+.shell{display:flex;align-items:flex-start}
+.main{flex:1;min-width:0;padding:0 40px 160px}
+.col{max-width:var(--measure);margin:0 auto}
+
+/* ───────── sidebar ───────── */
+.side{
+  width:var(--sidebar);
+  flex:0 0 var(--sidebar);
+  position:sticky;
+  top:0;
+  height:100vh;
+  overflow-y:auto;
+  border-right:1px solid var(--rule);
+  background:var(--panel);
+  padding:30px 0 60px;
+}
+.side-head{padding:0 24px 20px;border-bottom:1px solid var(--rule);margin-bottom:18px}
+.side-head b{display:block;font-size:15px;font-weight:600;line-height:1.35;letter-spacing:-.01em}
+.side-head span{display:block;margin-top:6px;font-size:12.5px;color:var(--ink-faint)}
+.side nav{padding:0 12px}
+.side-group{margin-bottom:20px}
+.side-group > p{
+  margin:0 0 6px;padding:0 12px;
+  font-size:12.5px;font-weight:600;color:var(--ink-faint);
+}
+.side a{
+  display:flex;gap:9px;
+  padding:5px 12px;border-radius:5px;
+  color:var(--ink-soft);text-decoration:none;
+  font-size:13.5px;line-height:1.45;
+}
+.side a i{
+  font-style:normal;
+  color:var(--ink-faint);
+  font-variant-numeric:tabular-nums;
+  min-width:20px;
+}
+.side a:hover{background:var(--blue-wash);color:var(--ink)}
+.side a.on{background:var(--blue-wash);color:var(--blue);font-weight:600}
+.side a.on i{color:var(--blue)}
+.side a:focus-visible,.toc a:focus-visible,.fig-note a:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+
+/* ───────── masthead ───────── */
+.mast{padding:58px 0 30px;border-bottom:2px solid var(--ink)}
+h1{
+  margin:0;
+  font-size:40px;line-height:1.1;font-weight:700;letter-spacing:-.022em;
+  max-width:24ch;
+}
+.meta{margin:22px 0 0;display:grid;gap:3px;font-size:14px;color:var(--ink-soft)}
+.meta b{font-weight:600;color:var(--ink)}
+
+/* ───────── sections ───────── */
+section{padding-top:52px}
+h2{
+  margin:0 0 20px;
+  font-size:27px;line-height:1.25;font-weight:600;letter-spacing:-.016em;
+  display:flex;gap:14px;align-items:baseline;
+}
+h2 em{
+  font-style:normal;font-weight:600;
+  color:var(--blue);
+  font-variant-numeric:tabular-nums;
+  flex:0 0 auto;
+}
+h3{
+  margin:34px 0 12px;
+  font-size:18px;font-weight:600;letter-spacing:-.008em;
+}
+h4{margin:24px 0 8px;font-size:16px;font-weight:600}
+p{margin:0 0 15px}
+.lede{color:var(--ink-soft)}
+ul,ol{margin:0 0 15px;padding-left:24px}
+li{margin-bottom:8px}
+li > ul,li > ol{margin:8px 0 0}
+code{
+  font-family:var(--mono);
+  font-size:.885em;
+  background:var(--rule-soft);
+  padding:1px 5px;border-radius:3px;
+  overflow-wrap:break-word;
+}
+strong{font-weight:600}
+hr{border:none;border-top:1px solid var(--rule);margin:40px 0}
+
+/* ───────── tables: one uniform width, matching the text column ───────── */
+.tw{width:100%;margin:0 0 22px;overflow-x:auto}
+table{
+  width:100%;
+  min-width:600px;
+  border-collapse:collapse;
+  font-size:14.5px;
+  line-height:1.55;
+}
+caption{
+  caption-side:top;text-align:left;
+  font-size:13px;font-weight:600;color:var(--ink-faint);
+  padding-bottom:8px;
+}
+th,td{
+  text-align:left;vertical-align:top;
+  padding:10px 14px;
+  border-bottom:1px solid var(--rule-soft);
+}
+thead th{
+  background:var(--blue-wash);
+  color:var(--ink);
+  font-weight:600;
+  border-bottom:1px solid var(--rule);
+  white-space:nowrap;
+}
+tbody tr:last-child td{border-bottom:1px solid var(--rule)}
+td code{background:transparent;padding:0}
+
+/* required / optional pills */
+.req,.opt{
+  display:inline-block;white-space:nowrap;
+  font-size:12px;font-weight:600;line-height:1.5;
+  padding:1px 8px;border-radius:11px;
+}
+.req{color:var(--danger);background:var(--danger-wash);border:1px solid color-mix(in srgb,var(--danger) 30%,transparent)}
+.opt{color:var(--ink-faint);background:var(--rule-soft);border:1px solid var(--rule)}
+
+/* ───────── callouts ───────── */
+.stop,.care{
+  margin:0 0 22px;padding:14px 18px;
+  border-left:3px solid var(--danger);
+  background:var(--danger-wash);
+  font-size:15.5px;
+}
+.care{border-left-color:var(--caution);background:var(--caution-wash)}
+.stop > :last-child,.care > :last-child{margin-bottom:0}
+.stop b{color:var(--danger)}
+.care b{color:var(--caution)}
+
+/* ───────── contents ───────── */
+.toc{margin:0 0 10px;border-top:1px solid var(--rule)}
+.toc-row{display:flex;gap:22px;padding:14px 0;border-bottom:1px solid var(--rule-soft)}
+.toc-row > b{flex:0 0 150px;font-weight:600;font-size:14.5px}
+.toc-row > div{flex:1;font-size:14.5px;color:var(--ink-soft)}
+.toc a{color:var(--blue);text-decoration:none;border-bottom:1px solid transparent}
+.toc a:hover{border-bottom-color:var(--blue)}
+
+/* ───────── figures ───────── */
+figure{margin:0 0 26px}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--rule);border-radius:3px;background:var(--panel)}
+figcaption{
+  margin-top:9px;font-size:13.5px;color:var(--ink-faint);
+  display:flex;gap:9px;
+}
+figcaption b{flex:0 0 auto;font-weight:600;color:var(--ink-soft)}
+.slot{
+  border:1.5px dashed var(--rule);
+  border-radius:3px;
+  background:var(--rule-soft);
+  padding:30px 22px;
+  text-align:center;
+  color:var(--ink-faint);
+  font-size:13.5px;
+}
+.slot span{display:block;font-family:var(--mono);font-size:12.5px;margin-top:7px;color:var(--ink-soft)}
+.fig-note{
+  margin:34px 0 0;padding:16px 18px;
+  border:1px solid var(--rule);border-radius:4px;
+  background:var(--panel);
+  font-size:14px;color:var(--ink-soft);
+}
+.fig-note b{color:var(--ink)}
+.fig-note code{background:var(--rule-soft)}
+
+/* ───────── responsive ───────── */
+.side-toggle{
+  display:none;
+  position:sticky;top:0;z-index:20;
+  width:100%;padding:12px 20px;
+  border:none;border-bottom:1px solid var(--rule);
+  background:var(--panel);color:var(--ink);
+  font-family:inherit;font-size:14.5px;font-weight:600;text-align:left;
+  cursor:pointer;
+}
+@media (max-width:1000px){
+  .shell{display:block}
+  .side-toggle{display:block}
+  .side{
+    width:auto;position:static;height:auto;
+    border-right:none;border-bottom:1px solid var(--rule);
+    padding:20px 0 26px;
+  }
+  .side[hidden]{display:none!important}
+  .main{padding:0 22px 120px}
+  h1{font-size:31px}
+  h2{font-size:23px}
+  body{font-size:16px}
+}
+
+/* ───────── print ───────── */
+@media print{
+  :root{--paper:#fff;--ink:#000;--ink-soft:#333;--ink-faint:#555;--rule:#bbb;--rule-soft:#ddd;--blue:#14466e;--blue-wash:#f0f0f0;--panel:#fff}
+  .side,.side-toggle{display:none}
+  .main{padding:0}
+  section{page-break-inside:auto}
+  h2,h3{page-break-after:avoid}
+  .tw,figure,.stop,.care{page-break-inside:avoid}
+  table{min-width:0;font-size:10.5pt}
+  body{font-size:11pt}
+}
+</style>
+</head>
+<body>
+
+<button class="side-toggle" type="button" aria-expanded="false" aria-controls="side">Contents</button>
+
+<div class="shell">
+
+<aside class="side" id="side">
+  <div class="side-head">
+    <b>Travel Rule Platform Operations SOP</b>
+    <span>Display version &middot; edit in the Docs copy</span>
+  </div>
+  <nav aria-label="Sections">
+    <div class="side-group">
+      <p>Overview</p>
+      <a href="#s1"><i>1</i>Scope and how to use this</a>
+      <a href="#s2"><i>2</i>Sign in and confirm the top bar</a>
+      <a href="#s3"><i>3</i>Navigation map</a>
+    </div>
+    <div class="side-group">
+      <p>Setup</p>
+      <a href="#s4"><i>4</i>Fireblocks Workspace management</a>
+      <a href="#s4b"><i>4b</i>Fields and buttons</a>
+      <a href="#s5"><i>5</i>Own-company client management</a>
+      <a href="#s5b"><i>5b</i>Fields and buttons</a>
+      <a href="#s6"><i>6</i>Counterparty and whitelist</a>
+      <a href="#s6b"><i>6b</i>Fields and buttons</a>
+      <a href="#s7"><i>7</i>Levels and credentials</a>
+      <a href="#s7b"><i>7b</i>Fields and buttons</a>
+    </div>
+    <div class="side-group">
+      <p>Manual entry</p>
+      <a href="#s8"><i>8</i>Manual outbound submission</a>
+      <a href="#s9"><i>9</i>Handling a held transaction</a>
+      <a href="#s10"><i>10</i>Inbound deposit check</a>
+    </div>
+    <div class="side-group">
+      <p>Lookup &amp; handling</p>
+      <a href="#s11"><i>11</i>Lookup, cancel, hash backfill</a>
+      <a href="#s12"><i>12</i>TR records, freeze, unfreeze</a>
+      <a href="#s13"><i>13</i>Monitor and audit log</a>
+    </div>
+    <div class="side-group">
+      <p>Reference</p>
+      <a href="#s14"><i>14</i>Troubleshooting</a>
+      <a href="#s15"><i>15</i>Glossary and field rules</a>
+    </div>
+  </nav>
+</aside>
+
+<main class="main">
+<div class="col">
+
+<header class="mast">
+  <h1>Travel Rule Platform Operations SOP</h1>
+  <div class="meta">
+    <div>Date: <b>2026-09-22</b></div>
+    <div>System: Travel Rule middleware console (<code>/travel-rule.html</code>)</div>
+    <div>This is the display version. The editable copy lives in Claude Docs.</div>
+  </div>
+</header>
+
+<section id="contents">
+  <h2>Contents</h2>
+  <p class="lede">Sections are numbered continuously, so a reference like &ldquo;Setup&nbsp;&sect;&nbsp;5&rdquo; points to exactly one place.</p>
+  <div class="toc">
+    <div class="toc-row">
+      <b>Overview</b>
+      <div><a href="#s1">1. Scope and how to use this document</a> &middot; <a href="#s2">2. Sign in and confirm the top bar</a> &middot; <a href="#s3">3. Navigation map</a></div>
+    </div>
+    <div class="toc-row">
+      <b>Setup</b>
+      <div><a href="#s4">4. Fireblocks Workspace management</a> &middot; <a href="#s5">5. Own-company client management</a> &middot; <a href="#s6">6. Counterparty and whitelist management</a> &middot; <a href="#s7">7. Levels and credentials</a> &middot; and a fields-and-buttons reference for each (<a href="#s4b">4b</a>&ndash;<a href="#s7b">7b</a>)</div>
+    </div>
+    <div class="toc-row">
+      <b>Manual entry</b>
+      <div><a href="#s8">8. Manual outbound submission</a> &middot; <a href="#s9">9. Handling a held transaction</a> &middot; <a href="#s10">10. Inbound deposit check</a></div>
+    </div>
+    <div class="toc-row">
+      <b>Lookup &amp; handling</b>
+      <div><a href="#s11">11. Lookup, cancel, and hash backfill</a> &middot; <a href="#s12">12. TR records, freeze and unfreeze</a> &middot; <a href="#s13">13. Monitor and audit log</a></div>
+    </div>
+    <div class="toc-row">
+      <b>Reference</b>
+      <div><a href="#s14">14. Troubleshooting</a> &middot; <a href="#s15">15. Glossary and field rules</a></div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════ 1 ══════════ -->
+<section id="s1">
+  <h2><em>1</em>Scope and how to use this document</h2>
+  <p>This SOP covers every action an operator performs in the Travel Rule middleware console at <code>/travel-rule.html</code>. It does not cover deployment, environment variables, or code changes &mdash; those live in the repository&rsquo;s <code>README.md</code> and <code>docs/INTEGRATION_GUIDE.md</code>.</p>
+  <p>Audience: compliance and operations staff who submit Travel Rule records, handle held transactions, and maintain client and counterparty data. No engineering knowledge is assumed, but you do need your own console login and to know which Sumsub tenant you are acting for.</p>
+  <h3>Three things to know before you start</h3>
+  <ul>
+    <li>The console is a manual back-up to an automated pipeline. Most Fireblocks transactions are submitted to Sumsub automatically. You only act when automation could not identify a party, when Sumsub puts a record on hold, or when a deposit arrived with no Travel Rule data.</li>
+    <li>Every write action is recorded in the audit log with your account, the time, and the endpoint. Assume anything you click is attributable to you.</li>
+    <li><code>production</code> and <code>sandbox</code> are both reachable from the same page. Choosing the wrong one creates real compliance records against a live tenant. Section 2 is the guard against that, and it is not optional.</li>
+  </ul>
+</section>
+
+<!-- ══════════ 2 ══════════ -->
+<section id="s2">
+  <h2><em>2</em>Sign in and confirm the top bar</h2>
+  <p>Confirm three settings in the top bar before every session and again before any submission. They decide which Sumsub tenant receives your data and whether emails reach real customers.</p>
+  <ol>
+    <li>Open the console URL. If a login screen appears, sign in with your own account; if the page loads directly, authentication is disabled on this deployment and you are unidentified in the audit log &mdash; raise that with engineering.</li>
+    <li>Check the health dot at the top right. Green with a status line means the backend answered. <code>无法连接</code> or red means the app or its database is down; stop and escalate rather than retrying submissions.</li>
+    <li>Check the environment badge next to the title (<code>SANDBOX</code> or <code>PRODUCTION</code>) and the three selectors in the bar below it.</li>
+  </ol>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Top-bar control</th><th>What it decides</th><th>Safe default</th></tr></thead>
+      <tbody>
+        <tr><td>Sumsub credential</td><td>Which tenant (clientId + environment) every call on the page is signed with</td><td>The tenant named on the ticket you are working; never leave it on someone else&rsquo;s</td></tr>
+        <tr><td>Runtime environment</td><td><code>sandbox</code> or <code>production</code></td><td><code>sandbox</code> for practice and testing; <code>production</code> only for real customer transactions</td></tr>
+        <tr><td>Mail mode</td><td>Whether notification emails go to a Mailtrap sandbox or to real inboxes</td><td><code>Mailtrap</code> unless you intend customers to receive mail</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The credential you pick here overrides the per-form defaults on the compliance-handling, deposit-check, transaction-query, own-company-client and counterparty-directory pages. A manual action always uses the credential shown at the top, not whatever was used when the transaction first arrived.</p>
+  <div class="stop">
+    <p><b>Production is one selector away.</b> When the runtime environment is <code>production</code>, a red warning strip appears in the bar. If you see it and you are only testing, switch back before touching any button.</p>
+  </div>
+  <div class="care">
+    <p><b>Real mail, unconfigured transport.</b> When mail mode is set to real delivery and the transport is not configured, a warning tells you mail will be skipped &mdash; the customer gets nothing. Fix it before relying on a notification.</p>
+  </div>
+  <figure>
+    <img src="sop-images/fig-01-top-bar.png" alt="The console top bar showing the credential selector, environment options and mail mode">
+    <figcaption><b>Figure 1</b><span>Top bar with the credential selector, environment options and mail mode, taken in sandbox.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 3 ══════════ -->
+<section id="s3">
+  <h2><em>3</em>Navigation map</h2>
+  <p>The console has ten pages in four menu groups. Setup pages are configured once and rarely revisited; manual-entry and lookup pages are daily work.</p>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Menu group</th><th>Page</th><th>Use it to</th><th>How often</th></tr></thead>
+      <tbody>
+        <tr><td>TR setup</td><td>FB Workspace management</td><td>Register a Fireblocks workspace, copy the webhook URL, sync vault and whitelist addresses</td><td>On onboarding, then when a workspace changes</td></tr>
+        <tr><td>TR setup</td><td>Own-company client management</td><td>Register your own corporate clients, create or import their Sumsub applicant, bind their wallets</td><td>Per new client</td></tr>
+        <tr><td>TR setup</td><td>Counterparty and whitelist management</td><td>Maintain beneficiary records used for automatic submission</td><td>Weekly, and whenever a submission fails to match</td></tr>
+        <tr><td>TR setup</td><td>Level configuration</td><td>Set the default KYC/KYB and Travel Rule levels and the completion-notification address</td><td>Rarely</td></tr>
+        <tr><td>Manual entry</td><td>Outbound</td><td>Submit a Travel Rule record for an outbound transfer by hand</td><td>Daily, on automation misses</td></tr>
+        <tr><td>Manual entry</td><td>Inbound</td><td>Check whether a deposit already has a record, then create one</td><td>Daily, on deposits without Travel Rule data</td></tr>
+        <tr><td>Transaction lookup</td><td>Query transactions</td><td>Find a record, cancel it, or attach the on-chain hash</td><td>Daily</td></tr>
+        <tr><td>Transaction lookup</td><td>TR records</td><td>Review everything the platform has submitted or processed, and freeze or unfreeze funds</td><td>Daily</td></tr>
+        <tr><td>Transaction lookup</td><td>Real-time TR monitor</td><td>Watch incoming Sumsub webhooks as they arrive while troubleshooting</td><td>During incidents</td></tr>
+        <tr><td>Audit log</td><td>Audit log</td><td>See who called which endpoint and when</td><td>On review or dispute</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="care">
+    <p><b>Two header links are engineering tools.</b> <code>🧪 Test cases</code> and <code>🔧 API Tester</code> both issue real API calls against the selected credential. Do not use them for customer work.</p>
+  </div>
+  <p>The header also links a newer console at <code>/travel-rule-console.html</code>. It is the same functionality with a different shell; unless your team has standardised on it, follow this document against <code>/travel-rule.html</code>.</p>
+  <figure>
+    <img src="sop-images/fig-02-menu-groups.png" alt="The four console menu groups expanded side by side">
+    <figcaption><b>Figure 2</b><span>The four expanded menu groups side by side.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 4 ══════════ -->
+<section id="s4">
+  <h2><em>4</em>Fireblocks Workspace management</h2>
+  <p>A workspace must be registered here before any Fireblocks transaction in it can be processed. Nothing about that workspace works until this is done &mdash; no automatic submission, no freeze, no vault binding.</p>
+  <h3>Register a workspace</h3>
+  <ol>
+    <li>Open TR setup &rsaquo; FB Workspace management.</li>
+    <li>Copy the webhook URL shown in the first card and have it configured in the Fireblocks Console for that workspace. Fireblocks must post to this exact address or the platform never learns about transactions.</li>
+    <li>In the add-workspace form, enter the Workspace ID, an optional label, and the API key.</li>
+    <li>Upload the RSA private key file (<code>.key</code> or <code>.pem</code>). It is uploaded once and not displayed again.</li>
+    <li>Enter the Webhook ID from Fireblocks. It is used to verify that inbound webhooks are genuine. You may leave it blank and add it later, but do so before going live.</li>
+    <li>Click add, then refresh the list and confirm the workspace appears.</li>
+  </ol>
+  <div class="stop">
+    <p><b>These are fund-moving credentials.</b> Private keys and API keys let the holder move customer funds. Do not paste them into chat, tickets, or this document.</p>
+  </div>
+  <h3>Sync vault addresses</h3>
+  <p>Pick the workspace and run the address sync. This pulls the deposit addresses of its vault accounts so the platform can recognise which of your own clients a transaction belongs to. Run it after registering a workspace and again whenever new vault accounts or assets are added &mdash; a new asset on an existing vault account creates a new address that is not known until synced.</p>
+  <h3>Sync whitelisted addresses</h3>
+  <p>Pick the workspace and run the whitelist sync. This imports whitelisted external addresses, which become counterparty records used for automatic outbound submission. Naming matters: a whitelisted wallet named in the <code>XXXXXX-IND-Name</code> or <code>XXXXXX-COM-Name</code> form is parsed into a counterparty type and name automatically. Anything else imports as an unclassified address that someone has to complete by hand on the counterparty page.</p>
+  <p>A counterparty record you edited manually is protected &mdash; a later sync will not overwrite your edits.</p>
+  <figure>
+    <img src="sop-images/fig-03-workspace-list.png" alt="The workspace list after a successful address sync">
+    <figcaption><b>Figure 3</b><span>The workspace list after a successful sync, showing address counts.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 4b ══════════ -->
+<section id="s4b">
+  <h2><em>4b</em>Fields and buttons &mdash; Workspace management</h2>
+  <h3>Add-workspace form</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Field</th><th>Required</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Workspace ID</td><td><span class="req">Required</span></td><td>Must match the Fireblocks workspace exactly</td></tr>
+        <tr><td>API Key</td><td><span class="req">Required</span></td><td></td></tr>
+        <tr><td>Private key file (<code>.key</code> / <code>.pem</code>)</td><td><span class="req">Required</span></td><td>Uploaded once and never displayed again</td></tr>
+        <tr><td>Label</td><td><span class="opt">Optional</span></td><td>Display name in the list only</td></tr>
+        <tr><td>Webhook ID</td><td><span class="opt">Optional at entry</span></td><td>Verifies inbound webhooks. Fill it in before going live &mdash; use 🔑 on the row to backfill later</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Saving is refused until the first three are present.</p>
+  <h3>Buttons on each workspace row</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Button</th><th>What it does</th><th>Caution</th></tr></thead>
+      <tbody>
+        <tr><td>🧪 Test connectivity</td><td>Calls Fireblocks with the stored credentials and reports whether the vault accounts are reachable. Read-only</td><td>Safe to run at any time</td></tr>
+        <tr><td>✏️ Rename</td><td>Prompts for a new label. Display only, changes no behaviour</td><td>None</td></tr>
+        <tr><td>🔑 Set / change Webhook ID</td><td>Prompts for the webhook subscription ID &mdash; find it as <code>payload.webhookId</code> on any webhook you have received. Backfills the field without re-uploading the private key</td><td>None</td></tr>
+        <tr><td>🗑️ Delete</td><td>Asks twice. Removes the credentials and private key, clears this workspace&rsquo;s cached vault and whitelist addresses, drops its Sumsub credential binding, and unbinds own-company clients &mdash; the clients themselves survive, but their vault and payment bindings under this workspace are deleted and must be re-created against the new workspace</td><td><b>Irreversible.</b> The result message reports how many addresses were cleared and which client IDs were unbound</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The default single-workspace credential row has no rename or delete buttons. The backend refuses both for it, so it can only be changed through configuration.</p>
+  <h3>Address cache cards</h3>
+  <p>The vault-address and whitelist-address lists are read-only, with previous/next paging and no per-row actions. &ldquo;Nothing cached yet&rdquo; means the sync has not been run for that workspace.</p>
+</section>
+
+<!-- ══════════ 5 ══════════ -->
+<section id="s5">
+  <h2><em>5</em>Own-company client management</h2>
+  <p>Register each of your own corporate clients here so that outbound transactions from their vaults are recognised and submitted automatically. A transaction from an unregistered client is not broken &mdash; it simply falls back to the older manual flow.</p>
+  <div class="tw">
+    <table>
+      <caption>Pick one of three registration routes</caption>
+      <thead><tr><th>Route</th><th>Use when</th><th>Effect on the customer</th></tr></thead>
+      <tbody>
+        <tr><td>Create client + Sumsub applicant</td><td>The client is new and will complete KYB through Sumsub</td><td>They receive a WebSDK link and must complete verification</td></tr>
+        <tr><td>Import an existing client</td><td>A Sumsub applicant already exists for them</td><td>None &mdash; no applicant is created, the existing one is linked</td></tr>
+        <tr><td>Import without KYB</td><td>Their corporate KYB was completed outside Sumsub</td><td>None &mdash; the applicant is recorded as already approved</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Route 1 &mdash; create client and applicant</h3>
+  <p>Enter the <code>externalUserId</code> (your own unique identifier for this client), pick the Fireblocks workspace, set the KYB <code>levelName</code>, and fill in the company name and ISO3 country of registration. Enter the compliance notification address in <code>notifyEmail</code> &mdash; this is per client, and it is where WebSDK links and compliance alerts for them are sent; separate multiple addresses with semicolons. Then create the client.</p>
+  <h3>Route 2 &mdash; import an existing client</h3>
+  <p>Enter the Sumsub <code>applicantId</code> and look it up to confirm it is the right entity. Then pick the workspace and, optionally, the notification address, and import. No applicant is created in Sumsub.</p>
+  <h3>Route 3 &mdash; import without KYB</h3>
+  <p>Use this only when the client&rsquo;s corporate verification was genuinely completed through another channel. The applicant is created already marked approved, so Sumsub starts no verification and the client is asked for nothing. Fill in the company details you hold &mdash; registration number, incorporation date, entity type, contact email, phone, website &mdash; since nothing will be collected later.</p>
+  <h3>Bind wallets and payment methods</h3>
+  <p>After the client exists, select them and add each payment method they use. For a crypto wallet, set the currency, chain and wallet address, and the Fireblocks vault account ID where relevant. Other types &mdash; bank card, bank account, e-wallet, other &mdash; need their own identifying fields; <code>subType</code> is required in practice for e-wallet and other, even though the official examples omit it. Bound wallets are what let the outbound and inbound forms auto-fill a client&rsquo;s addresses.</p>
+  <h3>Bulk vault binding</h3>
+  <p>The vault binding card lists synced addresses with filters for asset, vault account and binding status. Filter to unbound, select all in the current filter, and bind in one action rather than one address at a time.</p>
+  <h3>Check automation events</h3>
+  <p>The automation-events card shows what happened to each transaction for this client. Filter by client and match status to see whether a transaction was auto-submitted, matched through the directory, fell back to WebSDK, or failed to match at all. This is the first place to look when a client reports that a transfer stalled.</p>
+  <figure>
+    <img src="sop-images/fig-04-client-list.png" alt="The own-company client list with one client expanded">
+    <figcaption><b>Figure 4</b><span>Client list with one client expanded.</span></figcaption>
+  </figure>
+  <figure>
+    <img src="sop-images/fig-05-vault-binding.png" alt="The vault binding card filtered to unbound addresses">
+    <figcaption><b>Figure 5</b><span>Vault binding card filtered to unbound addresses.</span></figcaption>
+  </figure>
+  <figure>
+    <img src="sop-images/fig-06-vault-binding-detail.png" alt="Vault binding, continued">
+    <figcaption><b>Figure 6</b><span>Vault binding, continued.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 5b ══════════ -->
+<section id="s5b">
+  <h2><em>5b</em>Fields and buttons &mdash; Own-company clients</h2>
+  <h3>Required fields by registration route</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Route</th><th>Required</th><th>Optional</th></tr></thead>
+      <tbody>
+        <tr><td>1. Create client + applicant</td><td><code>externalUserId</code>, Fireblocks Workspace ID, <code>levelName</code>, company name, country (ISO3)</td><td><code>registrationNumber</code>, <code>notifyEmail</code></td></tr>
+        <tr><td>2. Import an existing client</td><td><code>applicantId</code> &mdash; and it must be looked up first; the import button does nothing until the lookup succeeds &mdash; plus Fireblocks Workspace</td><td><code>notifyEmail</code></td></tr>
+        <tr><td>3. Import without KYB</td><td>Same five as route 1</td><td><code>registrationNumber</code>, <code>incorporatedOn</code>, entity <code>type</code>, company email, phone, website, <code>notifyEmail</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Routes 1 and 3 refuse to submit until all five required fields are filled. Route 3 additionally asks you to confirm that KYB was completed elsewhere, and states that it will create a <code>reviewStatus=completed</code> / <code>reviewAnswer=GREEN</code> record with no verification flow.</p>
+  <h3>Payment binding &mdash; required fields by payment type</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Payment type</th><th>Required</th></tr></thead>
+      <tbody>
+        <tr><td><code>cryptoWallet</code></td><td>At least one of Vault Account ID or account identifier (the wallet address). If you fill in the address, currency <strong>and</strong> chain both become required</td></tr>
+        <tr><td><code>bankCard</code></td><td>Account identifier, holder name, valid-until date</td></tr>
+        <tr><td><code>bankAccount</code></td><td>Account identifier, holder name</td></tr>
+        <tr><td><code>eWallet</code></td><td>Account identifier, <code>subType</code></td></tr>
+        <tr><td><code>other</code></td><td>Account identifier, <code>subType</code> &mdash; required in practice, though the official examples omit it</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>A client must be selected before any of this; the form refuses otherwise.</p>
+  <h3>Buttons on each client row</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Button</th><th>What it does</th><th>Caution</th></tr></thead>
+      <tbody>
+        <tr><td>🔄 Refresh KYB</td><td>Queries Sumsub for the applicant&rsquo;s current status instead of waiting for the <code>applicantReviewed</code> webhook. Shown only when the client has an applicant. Use it when a webhook was missed</td><td>None</td></tr>
+        <tr><td>🔗 Generate WebSDK link</td><td>Issues a verification link at the client&rsquo;s stored <code>levelName</code>. Fails if the client was registered without one &mdash; older records have to be re-created</td><td>Produces a link a real customer can use; only pass it on deliberately</td></tr>
+        <tr><td>✏️ Edit notification email</td><td>Changes <code>notifyEmail</code> in place</td><td>Compliance alerts and WebSDK links follow this address</td></tr>
+        <tr><td>✅ Enable / 🚫 Disable</td><td>Toggles the client between active and disabled</td><td>A disabled client stops being matched, so its transactions fall back to the manual flow</td></tr>
+        <tr><td>🗑️ Delete</td><td>Asks twice. Hard delete &mdash; also removes the client&rsquo;s vault bindings and its automation-event history. Linked directory entries survive but are unlinked</td><td><b>Irreversible</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Rows inside a client</h3>
+  <p>Each payment or vault binding row has its own 🗑️ Delete. In the bulk vault-binding card, each cached address row has 🔓 Unbind, and binding requires a client selected plus at least one address ticked.</p>
+</section>
+
+<!-- ══════════ 6 ══════════ -->
+<section id="s6">
+  <h2><em>6</em>Counterparty and whitelist management</h2>
+  <p>This directory is what makes automatic outbound submission possible. When a transaction leaves one of your clients&rsquo; vaults, the platform looks the destination address up here; a match means the record goes to Sumsub without anyone being asked to fill in a form.</p>
+  <div class="tw">
+    <table>
+      <caption>Records come from three sources, shown as a source label on each row</caption>
+      <thead><tr><th>Source</th><th>Created by</th><th>Trust level</th></tr></thead>
+      <tbody>
+        <tr><td>Manual entry</td><td>An operator on this page</td><td>As good as the person who typed it</td></tr>
+        <tr><td>Sumsub verified</td><td>Captured automatically after Sumsub approved a beneficiary in the outbound WebSDK flow</td><td>Verified by Sumsub</td></tr>
+        <tr><td>Whitelist</td><td>Imported from Fireblocks whitelisted addresses by the sync on the workspace page</td><td>Parsed from the wallet name, not verified</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="care">
+    <p><b>Whitelist and manual records are not identity-verified.</b> The team has accepted that trade-off deliberately: broader automation coverage in exchange for relying on data your own staff entered. Keep entries accurate, because a wrong name here is submitted to a counterparty VASP as fact.</p>
+  </div>
+  <h3>Add a counterparty</h3>
+  <ol>
+    <li>Open TR setup &rsaquo; Counterparty and whitelist management.</li>
+    <li>Set the type &mdash; individual or company. This decides which name fields are required.</li>
+    <li>For an individual, enter first and last name, plus the English spellings if the local-script name is not Latin. For a company, enter the full legal name, and the CEO&rsquo;s name if you hold it.</li>
+    <li>Enter the wallet address. This is the matching key &mdash; an address typed wrong means the record never matches.</li>
+    <li>Enter the counterparty VASP&rsquo;s <code>internalId</code> if you know it. It is optional but it materially raises the success rate of the data exchange.</li>
+    <li>Enter <code>externalUserId</code> if the counterparty has an identifier in your own systems.</li>
+    <li>Optionally set currency, chain, the owning Fireblocks workspace, and the related own-company client. Linking a client narrows the beneficiary dropdown on the outbound form to that client&rsquo;s counterparties, which prevents picking the wrong party.</li>
+    <li>Add a note explaining where the data came from, then save.</li>
+  </ol>
+  <h3>Complete imported whitelist rows</h3>
+  <p>After a whitelist sync, filter the list for rows with no type or name and complete them. A row whose wallet name did not follow the <code>XXXXXX-IND-Name</code> / <code>XXXXXX-COM-Name</code> convention arrives unclassified. Once you edit a row by hand it is marked as manually edited and later syncs will not overwrite it.</p>
+  <figure>
+    <img src="sop-images/fig-07-counterparty-list.png" alt="The counterparty list showing all three source labels">
+    <figcaption><b>Figure 7</b><span>The counterparty list showing all three source labels.</span></figcaption>
+  </figure>
+  <figure>
+    <img src="sop-images/fig-08-counterparty-form.png" alt="The counterparty entry form filled in for a company">
+    <figcaption><b>Figure 8</b><span>The entry form filled in for a company counterparty.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 6b ══════════ -->
+<section id="s6b">
+  <h2><em>6b</em>Fields and buttons &mdash; Counterparty directory</h2>
+  <h3>Entry form</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Field</th><th>Required</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Type: individual or company</td><td><span class="req">Required</span></td><td>Decides which name fields apply below</td></tr>
+        <tr><td><code>firstName</code> + <code>lastName</code></td><td><span class="req">Required for an individual</span></td><td></td></tr>
+        <tr><td><code>fullName</code></td><td><span class="req">Required for a company</span></td><td>The full legal name</td></tr>
+        <tr><td><code>walletAddress</code></td><td><span class="req">Required</span></td><td>The matching key. A typo here means the record never matches</td></tr>
+        <tr><td><code>label</code></td><td><span class="opt">Optional</span></td><td>Shown in dropdowns; falls back to the name when blank</td></tr>
+        <tr><td>English name fields</td><td><span class="opt">Optional</span></td><td>Fill them whenever the primary name is not in Latin script</td></tr>
+        <tr><td>CEO first / last name</td><td><span class="opt">Optional</span></td><td>Company records only</td></tr>
+        <tr><td><code>internalId</code> (counterparty VASP)</td><td><span class="opt">Optional</span></td><td>The single biggest factor in whether the exchange succeeds &mdash; fill it when known</td></tr>
+        <tr><td><code>externalUserId</code></td><td><span class="opt">Optional</span></td><td>The counterparty&rsquo;s identifier in your own systems</td></tr>
+        <tr><td><code>currencyCode</code>, <code>cryptoChain</code></td><td><span class="opt">Optional</span></td><td></td></tr>
+        <tr><td>Owning Fireblocks workspace</td><td><span class="opt">Optional</span></td><td></td></tr>
+        <tr><td>Related own-company client</td><td><span class="opt">Optional</span></td><td>Linking it narrows the beneficiary dropdown on the outbound form to this client&rsquo;s counterparties</td></tr>
+        <tr><td><code>notes</code></td><td><span class="opt">Optional</span></td><td>Use it to record where the data came from</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Buttons on each row</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Button</th><th>What it does</th><th>Caution</th></tr></thead>
+      <tbody>
+        <tr><td>✏️ Edit</td><td>Loads the row into the form above and switches it into edit mode</td><td>Leave edit mode with ✖ Cancel edit. If you forget, the next save updates that record instead of creating a new one</td></tr>
+        <tr><td>🗑️ Delete</td><td>Asks twice, then removes the record</td><td><b>Unrecoverable.</b> Automatic submission for that address stops matching</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Saving an edit marks the record as manually edited, after which whitelist syncs leave it alone. That protection is what makes it safe to correct an imported row, and also why a genuinely changed address has to be corrected here rather than by re-syncing.</p>
+</section>
+
+<!-- ══════════ 7 ══════════ -->
+<section id="s7">
+  <h2><em>7</em>Levels and credentials</h2>
+  <h3>Level configuration</h3>
+  <p>These settings decide which Sumsub verification level is used whenever the platform creates an applicant or issues a Travel Rule WebSDK token. Saving takes effect immediately and survives a restart; no engineering change is needed.</p>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Field</th><th>What it controls</th></tr></thead>
+      <tbody>
+        <tr><td><code>kycLevelIndividual</code></td><td>Default KYC level when an individual applicant is created</td></tr>
+        <tr><td><code>kycLevelCompany</code></td><td>Default KYB level when a corporate applicant is created</td></tr>
+        <tr><td>TR level list</td><td>Comma-separated Travel Rule levels. <strong>The first entry is the live default</strong> used by every automatic outbound and inbound WebSDK fallback; the rest only populate the dropdowns on the manual forms</td></tr>
+        <tr><td><code>completionNotifyEmail</code></td><td>Optional address that receives a full transaction summary once an outbound record has its on-chain hash recorded</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="care">
+    <p><b>Reordering the TR level list changes production behaviour</b>, because the first entry becomes the default for all automatic flows. Treat a change here as a compliance change, not a preference.</p>
+  </div>
+  <p>Use the test-email button to confirm the completion address works before relying on it &mdash; an unset address is skipped silently, without an error. Completion notifications cover outbound only. Recording a hash against an inbound record sends nothing.</p>
+  <h3>Sumsub credential settings</h3>
+  <p>Open the credential panel from the button at the top right. A credential is one <code>appToken</code> / <code>secretKey</code> pair identified by a clientId plus an environment (<code>sandbox</code> or <code>production</code>). The entry marked as default is the system-wide fallback used when nothing more specific applies.</p>
+  <ol>
+    <li>Enter the Client ID &mdash; your local label for the tenant, such as <code>acme-co</code> &mdash; and choose the environment.</li>
+    <li>Add a display name and, if the tenant uses a non-standard host, an API URL.</li>
+    <li>Enter the App Token and Secret Key, and the webhook secret configured for that app in the Sumsub dashboard.</li>
+    <li>Use <strong>Test connection</strong> before saving. It tests exactly what is typed in the form, not what is stored.</li>
+    <li>Save. Secret values are never displayed again after saving.</li>
+  </ol>
+  <p>One trap when editing an existing credential: leaving the Secret Key blank does not mean &ldquo;keep the current key&rdquo; for the purposes of the test. Test connection sends the blank value and fails. Re-enter the key to test it.</p>
+  <figure>
+    <img src="sop-images/fig-09-level-config.png" alt="The level configuration card showing the TR level list">
+    <figcaption><b>Figure 9</b><span>Level configuration card with the TR level list.</span></figcaption>
+  </figure>
+  <figure>
+    <img src="sop-images/fig-10-credential-panel.png" alt="The credential panel listing tenants with the default marked">
+    <figcaption><b>Figure 10</b><span>Credential panel listing tenants, with the default marked.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 7b ══════════ -->
+<section id="s7b">
+  <h2><em>7b</em>Fields and buttons &mdash; Levels and credentials</h2>
+  <h3>Level configuration</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Field</th><th>Required</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code>kycLevelIndividual</code></td><td><span class="req">Required</span></td><td>Save is refused if empty</td></tr>
+        <tr><td><code>kycLevelCompany</code></td><td><span class="req">Required</span></td><td>Save is refused if empty</td></tr>
+        <tr><td>TR level list</td><td><span class="req">Required</span></td><td>Comma-separated. On save it is echoed back trimmed and de-duplicated, so the field re-formats itself</td></tr>
+        <tr><td><code>completionNotifyEmail</code></td><td><span class="opt">Optional</span></td><td>Blank means no completion mail is sent, and that is not treated as an error</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>📧 Send test email needs the address filled in first &mdash; it refuses on a blank field rather than silently doing nothing.</p>
+  <h3>Credential form</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Field</th><th>Required for a new credential</th><th>On edit</th></tr></thead>
+      <tbody>
+        <tr><td>Client ID</td><td><span class="req">Required</span></td><td>Locked &mdash; part of the uniqueness constraint, cannot be changed after creation</td></tr>
+        <tr><td>Environment</td><td><span class="req">Required</span></td><td>Locked, same reason</td></tr>
+        <tr><td>App Token</td><td><span class="req">Required</span></td><td>Blank leaves the stored token unchanged</td></tr>
+        <tr><td>Secret Key</td><td><span class="req">Required</span></td><td>Blank leaves the stored key unchanged</td></tr>
+        <tr><td>Label</td><td><span class="opt">Optional</span></td><td></td></tr>
+        <tr><td>API URL</td><td><span class="opt">Optional</span></td><td>Defaults to <code>api.sumsub.com</code></td></tr>
+        <tr><td>Webhook Secret</td><td><span class="opt">Optional</span></td><td>Blank leaves the stored value unchanged</td></tr>
+        <tr><td>Set as system default</td><td><span class="opt">Optional</span></td><td>The final fallback credential for the whole system</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>To create a new credential you need all four required fields. When editing, blank fields are simply not sent, so stored secrets survive &mdash; but <strong>Test connection reads the form, not the store</strong>, so a blank Secret Key fails the test even though saving would have kept the old key. Re-enter it to test.</p>
+  <h3>Buttons on each credential row</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Button</th><th>What it does</th><th>Caution</th></tr></thead>
+      <tbody>
+        <tr><td>Edit</td><td>Loads it into the form. Client ID and environment are disabled; the three secret fields come back blank with a masked hint of the current value</td><td>None</td></tr>
+        <tr><td>Disable / Enable</td><td>Takes the credential out of use, or back into use, without deleting it</td><td>Work that resolved to it falls back to the default credential</td></tr>
+        <tr><td>🗑️ Delete</td><td>Asks twice, then removes it permanently. Deletion <strong>fails</strong> while a Fireblocks workspace is still bound to it &mdash; unbind there first</td><td><b>Irreversible</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ══════════ 8 ══════════ -->
+<section id="s8">
+  <h2><em>8</em>Manual outbound submission</h2>
+  <p>Use this when an outbound transfer needs a Travel Rule record and automation did not produce one: the sender was not a registered client, the destination address was not in the directory, or you are recording a transfer arranged outside the normal flow.</p>
+  <p>The submission is self-contained. Both parties&rsquo; identity details are sent inline, so no applicant has to exist beforehand &mdash; Sumsub creates one implicitly at the level you specify. You do not need to run any applicant check first.</p>
+  <p><strong>Before you start:</strong> confirm the top-bar credential and environment (&sect;&nbsp;2), and have the sender&rsquo;s identity details, the beneficiary&rsquo;s identity details, the destination address, and the amount and asset to hand.</p>
+  <ol>
+    <li>Open Manual entry &rsaquo; Outbound.</li>
+    <li>Optionally pick a previous submission from the history dropdown to pre-fill every field, then change what differs. Every submission, successful or not, is saved to this history.</li>
+    <li>Set the <strong>scenario</strong> &mdash; individual to individual, individual to company, company to individual, or company to company. This decides which name fields each side requires.</li>
+    <li>Set <code>levelName</code>, the Travel Rule level. Leave the default unless compliance told you otherwise.</li>
+    <li>Fill in the <strong>sender</strong>. If the sender is a registered client, select them and their bound wallet from the dropdowns and the fields populate themselves, including the asset and chain. Otherwise enter <code>externalUserId</code>, the sending wallet address, and the names: first and last name for an individual, full legal name for a company. Add English spellings when the primary name is not in Latin script.</li>
+    <li>Fill in the <strong>beneficiary</strong>. If a directory record exists, choose it from the dropdown &mdash; the list is limited to counterparties linked to the selected sender&rsquo;s client, which is the safeguard against picking the wrong party. Otherwise enter the destination address and names by hand. Enter the counterparty VASP <code>internalId</code> whenever you know it; omitting it is the most common cause of a failed exchange. For XRP, Stellar, EOS and other memo-based networks, the memo field is mandatory.</li>
+    <li>Fill in the <strong>transaction</strong>: amount, currency code, and &mdash; for any non-native token such as USDT or USDC &mdash; both the chain and the contract address. Leave <code>txnId</code> blank to have one generated.</li>
+    <li>Review every field against your source document.</li>
+    <li>Click submit. Read the result: the response shows the Sumsub transaction ID (<code>kytTxnId</code>) and the resulting status. Record that ID on your ticket.</li>
+  </ol>
+  <div class="stop">
+    <p><b>Submission is not a draft.</b> Once submitted, the record exists at the counterparty VASP. Check every field before you click.</p>
+  </div>
+  <h3>Interpreting the outcome</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Result</th><th>What it means</th><th>What you do</th></tr></thead>
+      <tbody>
+        <tr><td><code>completed</code></td><td>Data exchange finished</td><td>Nothing now. Attach the on-chain hash later (&sect;&nbsp;11)</td></tr>
+        <tr><td><code>awaitingCounterparty</code></td><td>Sent, waiting for the other VASP</td><td>Wait. Re-check in the monitor or lookup page</td></tr>
+        <tr><td>On hold</td><td>A rule triggered manual review</td><td>Go to &sect;&nbsp;9</td></tr>
+        <tr><td><code>counterpartyVaspNotFound</code> / <code>NotReachable</code></td><td>The other VASP could not be identified or contacted</td><td>Confirm the <code>internalId</code>; if it is genuinely unreachable, escalate to compliance</td></tr>
+        <tr><td><code>unconfirmedOwnership</code></td><td>The other VASP says the address is not theirs</td><td><b>Stop.</b> Do not proceed with the transfer without compliance sign-off</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>If the submission cannot be completed this way, the WebSDK button opens the interactive flow as a fallback for human completion. Use it only when the direct submission has failed &mdash; it asks a person to self-declare the data.</p>
+  <div class="care">
+    <p><b>The sandbox test-scenario dropdown forces a specific outcome</b> for training and testing. It only exists for sandbox work; never touch it against production.</p>
+  </div>
+  <figure>
+    <img src="sop-images/fig-11-outbound-form.png" alt="The outbound form with scenario and sender and beneficiary sections filled in">
+    <figcaption><b>Figure 11</b><span>Outbound form with scenario and sender/beneficiary sections filled.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 9 ══════════ -->
+<section id="s9">
+  <h2><em>9</em>Handling a held transaction</h2>
+  <p>When Sumsub puts a Travel Rule record on hold, it is waiting for a human decision. The compliance-handling card on the outbound page is where that decision is entered.</p>
+  <div class="stop">
+    <p><b>This is a recorded compliance decision.</b> Approving or rejecting here is attributed to your account. Do not click either button on someone else&rsquo;s behalf or to clear a backlog.</p>
+  </div>
+  <ol>
+    <li>Open Manual entry &rsaquo; Outbound and scroll to the compliance-handling card.</li>
+    <li>Enter the Sumsub transaction ID (<code>kytTxnId</code>), or the <code>txnId</code> you used when submitting, and query the status.</li>
+    <li>Read the current status and the status history below it. The history shows how the record reached its present state, which usually explains what is being asked.</li>
+    <li>Decide, using your team&rsquo;s compliance criteria &mdash; not this document:
+      <ul>
+        <li><strong>Approve</strong> when the identity and ownership information is adequate and the transfer may proceed.</li>
+        <li><strong>Reject</strong> when it is not. Rejection is a terminal outcome for the record.</li>
+        <li><strong>Generate WebSDK</strong> when the missing piece is something the customer must supply themselves. This produces a link for the customer to complete their own declaration.</li>
+      </ul>
+    </li>
+    <li>Confirm the resulting status by querying again, and note the decision and your reasoning on the ticket.</li>
+  </ol>
+  <div class="care">
+    <p><b>A held record does not resolve itself.</b> If nobody acts, the counterparty eventually times out and the record expires, which the platform does not currently flag anywhere &mdash; an untouched hold is invisible until someone asks why a transfer never completed. Review holds daily.</p>
+  </div>
+  <p>Holds also arrive for reasons that look like failures rather than questions. <code>counterpartyVaspNotFound</code> in particular reaches the platform as a hold. In that case there is nothing for the customer to supply; confirm the VASP identifier and escalate instead of approving.</p>
+  <figure>
+    <img src="sop-images/fig-12-compliance-card.png" alt="The compliance-handling card after a status query, showing the status history">
+    <figcaption><b>Figure 12</b><span>Compliance-handling card after a status query, showing the history.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 10 ══════════ -->
+<section id="s10">
+  <h2><em>10</em>Inbound deposit check</h2>
+  <p>Use this when a deposit has arrived and you need to establish whether it has a Travel Rule record, then create one if it does not. This is the after-deposit procedure, used when no beneficiary transaction ID was provided by the sending VASP.</p>
+  <div class="stop">
+    <p><b>Step A is mandatory.</b> Creating a duplicate record for a deposit the sender already covered produces conflicting compliance data for the same transfer, and there is no way to withdraw it cleanly.</p>
+  </div>
+  <h3>Step A &mdash; check whether a record already exists</h3>
+  <ol>
+    <li>Open Manual entry &rsaquo; Inbound.</li>
+    <li>Enter the on-chain transaction hash (<code>paymentTxnId</code>) in the first card. This is the most reliable identifier; prefer it over everything else.</li>
+    <li>If you do not have the hash, search on what you do have: your receiving wallet, the sending wallet, currency, chain, an amount range, and a UTC time window.</li>
+    <li>Leave uncertain fields blank. Over-tight filters return nothing and make a record look absent when it exists. The more fields you know precisely, the better &mdash; the more you guess, the worse.</li>
+    <li>Run the search and read the result. If a record exists, stop here: the sender has already reported it. Note its ID on your ticket and take no further action.</li>
+  </ol>
+  <h3>Step B &mdash; create the record</h3>
+  <p>Only after Step A returned nothing.</p>
+  <ol>
+    <li>Select the beneficiary &mdash; your own client &mdash; from the dropdown. Their <code>userId</code> and name fill in, and the receiving-wallet dropdown narrows to their bound addresses. Choosing the wallet also fills the currency and chain.</li>
+    <li>Optionally pick the sender from the directory to fill <code>fromWallet</code>, or enter the sending address by hand.</li>
+    <li>Confirm <code>toWallet</code>, <code>fromWallet</code>, amount, currency and chain against the on-chain record, not against the customer&rsquo;s description of it.</li>
+    <li>Enter <code>paymentTxnId</code>. It is <strong>required</strong> here &mdash; Sumsub mandates the on-chain hash for after-deposit submissions. Without it the call fails.</li>
+    <li>Submit. The record is created with <code>direction=in</code>.</li>
+    <li>Verify it in the TR records page (&sect;&nbsp;12) and record the resulting ID.</li>
+  </ol>
+  <p>Inbound transfers that hit a Travel Rule rule are frozen automatically and unfrozen automatically once Sumsub approves. You do not need to unfreeze by hand in the normal case &mdash; see &sect;&nbsp;12 for when manual intervention is warranted.</p>
+  <figure>
+    <img src="sop-images/fig-13-inbound-step-a.png" alt="Step A search with only the hash filled in, returning no result">
+    <figcaption><b>Figure 13</b><span>Step A search with only the hash filled in, returning no result.</span></figcaption>
+  </figure>
+  <figure>
+    <img src="sop-images/fig-14-inbound-step-b.png" alt="The completed Step B form before submitting">
+    <figcaption><b>Figure 14</b><span>Step B completed form before submitting.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 11 ══════════ -->
+<section id="s11">
+  <h2><em>11</em>Lookup, cancel, and hash backfill</h2>
+  <p>Three procedures on the transaction-lookup page. All three act on a Sumsub transaction ID (<code>kytTxnId</code>), or on the <code>txnId</code> you supplied at submission.</p>
+  <h3>Find a record</h3>
+  <p>Search the list by wallet address and direction, paging with the limit and offset fields. For a single record, enter the ID and query the detail, or query its Travel Rule status specifically. Use this whenever someone asks what happened to a transfer.</p>
+  <h3>Cancel a record</h3>
+  <p>Cancel only when the data exchange completed but the transfer will not happen &mdash; the sender changed their mind, or the transaction was never broadcast.</p>
+  <div class="stop">
+    <p><b>Never cancel a transfer that is already on chain.</b> If the funds moved, the record must be closed by attaching the hash instead. Cancelling a settled transfer leaves your compliance record contradicting the blockchain.</p>
+  </div>
+  <ol>
+    <li>Enter the <code>kytTxnId</code>, or use the button that copies the ID from the query above.</li>
+    <li>Confirm on a block explorer that the transaction was never broadcast.</li>
+    <li>Cancel. No notification is sent to anyone, so tell whoever needs to know.</li>
+  </ol>
+  <h3>Attach the on-chain hash</h3>
+  <p>This is the step that closes an outbound record. Until the hash is recorded, the record stays open in Sumsub even though the transfer settled.</p>
+  <ol>
+    <li>Enter the <code>kytTxnId</code> and the on-chain transaction hash (<code>paymentTxnId</code>).</li>
+    <li>Submit.</li>
+    <li>Do not expect the response to show the closed status. The transition to <code>finished</code> is processed asynchronously and will not appear in the immediate response. Re-query a few minutes later to confirm.</li>
+  </ol>
+  <p>For automated outbound transactions the hash is attached for you once the chain confirms. You only do this by hand for records you submitted manually, or when automation did not complete. A successful manual backfill is what triggers the completion notification email configured in &sect;&nbsp;7.</p>
+  <figure>
+    <img src="sop-images/fig-15-single-record-query.png" alt="A single-record query result showing status and both IDs">
+    <figcaption><b>Figure 15</b><span>Single-record query result showing status and both IDs.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 12 ══════════ -->
+<section id="s12">
+  <h2><em>12</em>TR records, freeze and unfreeze</h2>
+  <p>This page holds every Travel Rule record the platform submitted or processed, split across four tables by origin. They are deliberately not merged: a record&rsquo;s origin tells you which procedure applies to it.</p>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Table</th><th>Holds</th><th>Filters worth using</th></tr></thead>
+      <tbody>
+        <tr><td>Main records</td><td>All submitted records</td><td>Direction, freeze state, workspace, environment, and a search across userId, email, applicantId, wallet and txnId</td></tr>
+        <tr><td>Outbound submissions</td><td>Records from manual and automatic outbound flows</td><td>Scenario, direction, environment, success or failure, sender <code>externalUserId</code></td></tr>
+        <tr><td>Inbound submissions</td><td>Records created by the deposit flow</td><td>Environment, success or failure, beneficiary <code>externalUserId</code></td></tr>
+        <tr><td>Automation matching</td><td>How each transaction was matched</td><td>Match status, TR result, client, workspace</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Match statuses in the last table tell you why automation did or did not act: auto-submitted, matched through the directory, fell back to WebSDK, matched but no applicant existed, no client matched at all, or errored. <code>no_client_match</code> usually means the sending vault was never registered (&sect;&nbsp;5); a directory fallback means the address was known but the client was not.</p>
+  <p>The ownership-status filter separates records awaiting manual review from those where address ownership was confirmed or denied. Awaiting-review rows are your work queue.</p>
+  <h3>Freeze and unfreeze</h3>
+  <p>Inbound transfers that hit a Travel Rule rule are frozen automatically, and unfrozen automatically when Sumsub approves the record. In normal operation you do not touch these buttons.</p>
+  <p>Use the manual control when automation did not complete &mdash; an approval arrived but the funds are still held, or compliance has instructed you to hold a specific deposit.</p>
+  <ol>
+    <li>Select the Fireblocks transaction ID from the dropdown. It lists inbound transactions currently frozen.</li>
+    <li>Choose the workspace, or leave it on automatic so it resolves from the event record.</li>
+    <li>Query the status first and confirm the transaction and its current state.</li>
+    <li>Freeze or unfreeze.</li>
+    <li>Query again to confirm the state changed, and record why you did it.</li>
+  </ol>
+  <div class="stop">
+    <p><b>Unfreezing releases customer funds.</b> Only do it on an approved record or an explicit instruction from compliance, and write down which.</p>
+  </div>
+  <figure>
+    <img src="sop-images/fig-16-tr-records-freeze.png" alt="The main records table filtered to frozen inbound transactions, and the freeze card after a status query">
+    <figcaption><b>Figure 16</b><span>Main records table filtered to frozen inbound transactions, and the freeze card after a status query.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 13 ══════════ -->
+<section id="s13">
+  <h2><em>13</em>Monitor and audit log</h2>
+  <h3>Real-time TR monitor</h3>
+  <p>This page shows Sumsub webhooks as they arrive. Use it when a transfer is stuck and you need to know whether Sumsub has said anything about it at all.</p>
+  <p>Filter by direction, environment, webhook type, or a specific <code>kytTxnId</code>, <code>applicantId</code>, <code>fbTxnId</code> or <code>txnId</code>. Searching by one transaction&rsquo;s ID gives you its full event history in order, which is the fastest way to establish where a flow stopped.</p>
+  <div class="tw">
+    <table>
+      <caption>The webhook types you will see most</caption>
+      <thead><tr><th>Type</th><th>Means</th></tr></thead>
+      <tbody>
+        <tr><td><code>applicantKytTxnCreated</code></td><td>Sumsub accepted the record</td></tr>
+        <tr><td><code>applicantKytTxnApproved</code></td><td>Approved; an inbound freeze is released at this point</td></tr>
+        <tr><td><code>applicantKytTxnRejected</code></td><td>Rejected</td></tr>
+        <tr><td><code>applicantKytOnHold</code></td><td>Manual review needed &mdash; your action (&sect;&nbsp;9)</td></tr>
+        <tr><td><code>applicantKytTxnAwaitingUser</code></td><td>Waiting on a person, usually the customer</td></tr>
+        <tr><td><code>applicantKytTxnDataChanged</code></td><td>Sumsub enriched or decrypted the record</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>No events at all for a transaction means Sumsub never received it, or the webhook never reached the platform. That is an engineering problem, not an operational one &mdash; escalate with the transaction ID and the time.</p>
+  <figure>
+    <img src="sop-images/fig-17-monitor.png" alt="The monitor filtered to a single kytTxnId, showing its event sequence">
+    <figcaption><b>Figure 17</b><span>Monitor filtered to a single <code>kytTxnId</code>, showing its event sequence.</span></figcaption>
+  </figure>
+  <h3>Audit log</h3>
+  <p>The audit log records manual actions: who called which endpoint, and when. Filter by endpoint path and choose how many recent entries to show.</p>
+  <p>Use it to answer who approved a held record, who unfroze a deposit, or who changed a level setting. It records the endpoint and the actor, not the full request body, so pair it with the ticket notes your team keeps. This is why &sect;&nbsp;9 and &sect;&nbsp;12 ask you to write down your reasoning: the log proves you acted, not why.</p>
+  <figure>
+    <img src="sop-images/fig-18-audit-log.png" alt="Audit log entries for a compliance decision">
+    <figcaption><b>Figure 18</b><span>Audit log entries for a compliance decision.</span></figcaption>
+  </figure>
+</section>
+
+<!-- ══════════ 14 ══════════ -->
+<section id="s14">
+  <h2><em>14</em>Troubleshooting</h2>
+  <h3>What a Travel Rule status means for you</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Status</th><th>Meaning</th><th>Your action</th></tr></thead>
+      <tbody>
+        <tr><td><code>awaitingCounterparty</code></td><td>Sent; the other VASP has not responded</td><td>Wait, then chase through compliance if it does not move</td></tr>
+        <tr><td><code>onHold</code></td><td>Ownership confirmed, manual review pending</td><td>Decide in the compliance card (&sect;&nbsp;9)</td></tr>
+        <tr><td><code>completed</code></td><td>Data exchange finished</td><td>Attach the on-chain hash to close it (&sect;&nbsp;11)</td></tr>
+        <tr><td><code>finished</code></td><td>Hash recorded, record closed</td><td>None</td></tr>
+        <tr><td><code>cancelled</code></td><td>Closed without a transfer</td><td>None. Tell anyone waiting &mdash; no notification is sent</td></tr>
+        <tr><td><code>expired</code></td><td>The counterparty never responded in time</td><td>The platform does not flag this. Re-submit or escalate; found only by reviewing open records</td></tr>
+        <tr><td><code>unconfirmedOwnership</code></td><td>The other VASP denies owning the address</td><td>Stop. Compliance decision before any transfer</td></tr>
+        <tr><td><code>counterpartyMismatchedData</code></td><td>The other VASP reports the data does not match</td><td>Re-check your directory record against your source, then escalate</td></tr>
+        <tr><td><code>counterpartyVaspNotFound</code></td><td>The VASP could not be identified, or it is an unhosted wallet</td><td>Verify the <code>internalId</code>; escalate if genuinely unidentifiable</td></tr>
+        <tr><td><code>counterpartyVaspNotReachable</code></td><td>Identified but not contactable</td><td>Escalate. Nothing you enter will fix it</td></tr>
+        <tr><td><code>counterpartyVaspGeneralDecline</code></td><td>The other VASP declined the transaction</td><td>Compliance decision</td></tr>
+        <tr><td><code>notEnoughCounterpartyData</code></td><td>Not enough information about the other party</td><td>Complete the directory record and re-submit</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Only <code>finished</code> and <code>cancelled</code> have manual controls in the console. The others are read-only signals: you act by re-submitting, completing data, or escalating, not by setting a status.</p>
+  <h3>Common situations</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Symptom</th><th>Likely cause</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td>A transfer produced no Travel Rule record</td><td>The sending vault&rsquo;s client is not registered</td><td>Check automation matching for <code>no_client_match</code>, register the client (&sect;&nbsp;5), submit manually for this transfer (&sect;&nbsp;8)</td></tr>
+        <tr><td>Automation found the address but not the client</td><td>Directory record exists but is not linked to a client</td><td>Link it on the counterparty page (&sect;&nbsp;6)</td></tr>
+        <tr><td>Submission fails on a token transfer</td><td>Missing chain or contract address</td><td>Both are required for non-native tokens such as USDT and USDC</td></tr>
+        <tr><td>Submission fails on XRP or Stellar</td><td>Missing memo</td><td>The memo is mandatory on memo-based networks</td></tr>
+        <tr><td>Funds still frozen after approval</td><td>Automatic unfreeze did not complete</td><td>Query, then unfreeze manually (&sect;&nbsp;12)</td></tr>
+        <tr><td>Customer never received the WebSDK link</td><td>Mail mode is Mailtrap, or the client has no <code>notifyEmail</code></td><td>Check the top bar, then the client&rsquo;s notification address (&sect;&nbsp;5)</td></tr>
+        <tr><td>Health dot red, or pages load without data</td><td>Backend or database down</td><td>Stop submitting and escalate. Do not retry &mdash; a partial submission is worse than none</td></tr>
+        <tr><td>A record shows in Sumsub but not in the console</td><td>Webhook not received, or the wrong credential selected</td><td>Check the credential in the top bar, then the monitor (&sect;&nbsp;13)</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Escalate to engineering, with the transaction ID and the time, when: no webhook events arrived for a transaction, the health check fails, or a submission returns an error that is not about a missing field.</p>
+</section>
+
+<!-- ══════════ 15 ══════════ -->
+<section id="s15">
+  <h2><em>15</em>Glossary and field rules</h2>
+  <h3>Glossary</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Travel Rule</td><td>The requirement to exchange originator and beneficiary identity data with the other institution on a transfer</td></tr>
+        <tr><td>VASP</td><td>Virtual Asset Service Provider &mdash; an exchange or custodian. You are one; so is the counterparty</td></tr>
+        <tr><td>Originator</td><td>The sending party. Outbound transfers are originator-side</td></tr>
+        <tr><td>Beneficiary</td><td>The receiving party. Inbound transfers are beneficiary-side</td></tr>
+        <tr><td>Applicant</td><td>A Sumsub identity record for a person or company</td></tr>
+        <tr><td>KYC / KYB</td><td>Identity verification for an individual / for a company</td></tr>
+        <tr><td>Level</td><td>The Sumsub verification configuration applied to an applicant</td></tr>
+        <tr><td>Workspace</td><td>A Fireblocks tenant. Each has its own keys and vault accounts</td></tr>
+        <tr><td>Vault account</td><td>A Fireblocks account holding addresses, belonging to one of your clients</td></tr>
+        <tr><td>Whitelisted address</td><td>An external address approved for withdrawal in Fireblocks</td></tr>
+        <tr><td>WebSDK</td><td>The hosted flow where a customer supplies their own data</td></tr>
+        <tr><td>On hold</td><td>Sumsub is waiting for a human compliance decision</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Field rules</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Field</th><th>Rule</th></tr></thead>
+      <tbody>
+        <tr><td><code>externalUserId</code></td><td>Your own unique identifier for a party. Must be stable &mdash; reusing or changing one breaks the link to its applicant</td></tr>
+        <tr><td><code>levelName</code></td><td>The Sumsub level. Leave the default unless compliance specified one</td></tr>
+        <tr><td><code>currencyCode</code></td><td>The asset symbol, e.g. <code>BTC</code>, <code>USDT</code></td></tr>
+        <tr><td><code>cryptoChain</code></td><td>The network. <strong>Required</strong> for any non-native token; a token without its chain is ambiguous</td></tr>
+        <tr><td><code>contractAddress</code></td><td><strong>Required</strong> for non-native tokens alongside the chain</td></tr>
+        <tr><td><code>memo</code></td><td><strong>Required</strong> on XRP, Stellar, EOS and other memo-based networks. Omitting it means the funds do not reach the right account</td></tr>
+        <tr><td><code>txnId</code></td><td>Your reference. Leave blank on outbound to have one generated</td></tr>
+        <tr><td><code>kytTxnId</code></td><td>The Sumsub transaction ID. This is the ID to quote on tickets and in escalations</td></tr>
+        <tr><td><code>paymentTxnId</code></td><td>The on-chain transaction hash. <strong>Required</strong> for inbound after-deposit submissions; used on outbound to close a record</td></tr>
+        <tr><td><code>institutionInfo.internalId</code></td><td>The counterparty VASP&rsquo;s identifier. Optional, but the single biggest factor in whether an exchange succeeds</td></tr>
+        <tr><td><code>notifyEmail</code></td><td>Per-client compliance address. Semicolon-separated for several</td></tr>
+        <tr><td><code>address.country</code></td><td>ISO3 country code, e.g. <code>SGP</code>, <code>USA</code> &mdash; three letters, not two</td></tr>
+        <tr><td>English name fields</td><td>Fill these whenever the primary name is not in Latin script. Counterparty VASPs frequently cannot process non-Latin names</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Related documents</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Document</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>README.md</code></td><td>Running and configuring the platform</td></tr>
+        <tr><td><code>docs/INTEGRATION_GUIDE.md</code></td><td>Full technical manual: files, APIs, webhooks</td></tr>
+        <tr><td><code>docs/PRD.md</code></td><td>Business background and functional requirements</td></tr>
+        <tr><td><code>docs/TR_STATUS_HANDLING.md</code></td><td>Which statuses the code currently handles, and the known gaps</td></tr>
+        <tr><td><code>docs/AUTH_AND_AUDIT_LOG.md</code></td><td>Login and audit-log design</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="fig-note">
+    <p><b>Screenshots.</b> Figures load from <code>public/sop-images/</code>. Any figure whose file is missing shows a dashed slot naming the exact filename to drop in &mdash; add the file and reload, no markup changes needed.</p>
+    <p style="margin-bottom:0">This page is the display version. Text changes belong in the Claude Docs copy, which stays the editable source.</p>
+  </div>
+</section>
+
+</div>
+</main>
+</div>
+
+<script>
+// Missing screenshot -> labelled slot naming the file to drop in.
+// Images that already failed before this script ran will not fire 'error' again,
+// so check the load state directly as well as listening for later failures.
+(function () {
+  function slotFor(img) {
+    if (!img.parentNode) return;
+    var slot = document.createElement('div');
+    slot.className = 'slot';
+    slot.textContent = 'Screenshot not added yet';
+    var name = document.createElement('span');
+    name.textContent = img.getAttribute('src');
+    slot.appendChild(name);
+    img.replaceWith(slot);
+  }
+  document.querySelectorAll('figure img').forEach(function (img) {
+    img.addEventListener('error', function () { slotFor(img); });
+    if (img.complete && img.naturalWidth === 0) slotFor(img);
+  });
+})();
+
+// Sidebar: highlight the section being read.
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('.side nav a'));
+  var byId = {};
+  links.forEach(function (a) { byId[a.getAttribute('href').slice(1)] = a; });
+  var targets = Object.keys(byId).map(function (id) { return document.getElementById(id); }).filter(Boolean);
+  if (!('IntersectionObserver' in window) || !targets.length) return;
+
+  var visible = new Set();
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) visible.add(e.target.id); else visible.delete(e.target.id);
+    });
+    var current = targets.filter(function (t) { return visible.has(t.id); })[0];
+    if (!current) return;
+    links.forEach(function (a) { a.classList.remove('on'); });
+    byId[current.id].classList.add('on');
+  }, { rootMargin: '-72px 0px -70% 0px' });
+  targets.forEach(function (t) { obs.observe(t); });
+})();
+
+// Narrow screens: contents collapses behind a button.
+(function () {
+  var btn = document.querySelector('.side-toggle');
+  var side = document.getElementById('side');
+  var narrow = window.matchMedia('(max-width:1000px)');
+  function apply() { side.hidden = narrow.matches; btn.setAttribute('aria-expanded', String(!narrow.matches)); }
+  apply();
+  narrow.addEventListener('change', apply);
+  btn.addEventListener('click', function () {
+    var open = side.hidden;
+    side.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  });
+  side.addEventListener('click', function (e) {
+    if (e.target.tagName === 'A' && narrow.matches) { side.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+  });
+})();
+</script>
+
+</body>
+</html>

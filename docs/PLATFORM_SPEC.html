@@ -1,0 +1,1524 @@
+<title>Travel Rule 平台规格书</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
+
+<style>
+:root{
+  --ground:#f3f6f7;
+  --surface:#ffffff;
+  --surface-2:#e9eff1;
+  --ink:#0f1f28;
+  --ink-2:#3c5663;
+  --ink-3:#6b838f;
+  --rule:#d3dde1;
+  --rule-strong:#b3c3ca;
+  --accent:#14607a;
+  --accent-soft:#e0edf1;
+  --sienna:#a5501f;
+  --sienna-soft:#f6ece4;
+  --ok:#2b6a4d;
+  --ok-soft:#e3efe8;
+  --warn:#856110;
+  --warn-soft:#f5eedb;
+  --stop:#9a2f2a;
+  --stop-soft:#f6e5e3;
+  --plate:#f8fafb;
+  --plate-rule:#c9d6db;
+  --shadow:0 1px 2px rgba(15,31,40,.05), 0 8px 24px -16px rgba(15,31,40,.28);
+
+  --sans:"IBM Plex Sans","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+  --serif:"Newsreader","Songti SC","Source Han Serif SC","Noto Serif SC",Georgia,serif;
+  --mono:"IBM Plex Mono","SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --ground:#0c1317;
+    --surface:#121d23;
+    --surface-2:#18262d;
+    --ink:#e3eaee;
+    --ink-2:#a8bbc4;
+    --ink-3:#7c929c;
+    --rule:#24343c;
+    --rule-strong:#37505a;
+    --accent:#6bb4cd;
+    --accent-soft:#142d38;
+    --sienna:#d78a5c;
+    --sienna-soft:#2b1e17;
+    --ok:#71b490;
+    --ok-soft:#16281f;
+    --warn:#cba64d;
+    --warn-soft:#2a2413;
+    --stop:#da817b;
+    --stop-soft:#2c1917;
+    --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px -16px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --ground:#0c1317;
+  --surface:#121d23;
+  --surface-2:#18262d;
+  --ink:#e3eaee;
+  --ink-2:#a8bbc4;
+  --ink-3:#7c929c;
+  --rule:#24343c;
+  --rule-strong:#37505a;
+  --accent:#6bb4cd;
+  --accent-soft:#142d38;
+  --sienna:#d78a5c;
+  --sienna-soft:#2b1e17;
+  --ok:#71b490;
+  --ok-soft:#16281f;
+  --warn:#cba64d;
+  --warn-soft:#2a2413;
+  --stop:#da817b;
+  --stop-soft:#2c1917;
+  --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px -16px rgba(0,0,0,.7);
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0;
+  background:var(--ground);
+  color:var(--ink);
+  font-family:var(--sans);
+  font-size:15px;
+  line-height:1.7;
+  -webkit-font-smoothing:antialiased;
+}
+
+/* ── shell ─────────────────────────────────────────── */
+.shell{max-width:1280px;margin:0 auto;padding:0 28px;display:grid;grid-template-columns:252px minmax(0,1fr);gap:52px;align-items:start}
+@media (max-width:1000px){.shell{grid-template-columns:1fr;gap:0;padding:0 20px}}
+
+/* ── masthead ──────────────────────────────────────── */
+.masthead{border-bottom:1px solid var(--rule);background:var(--surface)}
+.masthead-in{max-width:1280px;margin:0 auto;padding:44px 28px 34px}
+@media (max-width:1000px){.masthead-in{padding:32px 20px 26px}}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);font-weight:500}
+h1.doc{font-family:var(--serif);font-weight:500;font-size:clamp(34px,5vw,50px);line-height:1.1;margin:14px 0 10px;letter-spacing:-.015em;text-wrap:balance}
+.doc-sub{color:var(--ink-2);max-width:64ch;margin:0 0 22px;font-size:16px}
+.meta{display:flex;flex-wrap:wrap;gap:0 30px;font-family:var(--mono);font-size:12px;color:var(--ink-3);border-top:1px solid var(--rule);padding-top:16px}
+.meta b{color:var(--ink-2);font-weight:500}
+
+/* ── sidebar ───────────────────────────────────────── */
+nav.toc{position:sticky;top:0;max-height:100vh;overflow-y:auto;padding:34px 0 60px;font-size:13.5px}
+@media (max-width:1000px){nav.toc{position:static;max-height:none;border-bottom:1px solid var(--rule);margin-bottom:8px}}
+nav.toc .part{font-family:var(--mono);font-size:10.5px;letter-spacing:.15em;text-transform:uppercase;color:var(--ink-3);margin:26px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--rule)}
+nav.toc .part:first-child{margin-top:0}
+nav.toc a{display:block;color:var(--ink-2);text-decoration:none;padding:3px 0 3px 0;line-height:1.45}
+nav.toc a:hover{color:var(--accent)}
+nav.toc a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+nav.toc a .n{font-family:var(--mono);font-size:11.5px;color:var(--ink-3);margin-right:7px}
+
+/* ── main ──────────────────────────────────────────── */
+main{padding:34px 0 120px;min-width:0}
+.part-open{margin:0 0 34px;padding:26px 0 22px;border-top:2px solid var(--ink);border-bottom:1px solid var(--rule)}
+.part-open:first-child{margin-top:0}
+.part-open .pn{font-family:var(--mono);font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent)}
+.part-open h2{font-family:var(--serif);font-weight:500;font-size:32px;margin:8px 0 8px;letter-spacing:-.01em}
+.part-open p{margin:0;color:var(--ink-2);max-width:66ch}
+
+section{scroll-margin-top:20px;margin:0 0 46px}
+h3{font-family:var(--serif);font-weight:600;font-size:23px;margin:0 0 14px;letter-spacing:-.005em;text-wrap:balance;display:flex;gap:12px;align-items:baseline}
+h3 .n{font-family:var(--mono);font-size:13px;font-weight:500;color:var(--accent);flex:none}
+h4{font-family:var(--sans);font-weight:600;font-size:15.5px;margin:28px 0 10px;color:var(--ink)}
+h4 .n{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);font-weight:500;margin-right:8px}
+p{margin:0 0 13px;max-width:72ch}
+ul,ol{margin:0 0 14px;padding-left:22px;max-width:72ch}
+li{margin:0 0 6px}
+li::marker{color:var(--ink-3)}
+a{color:var(--accent)}
+strong{font-weight:600}
+code{font-family:var(--mono);font-size:.875em;background:var(--surface-2);padding:1px 5px;border-radius:3px;color:var(--ink);word-break:break-word}
+hr{border:0;border-top:1px solid var(--rule);margin:34px 0}
+
+/* ── figure plates ─────────────────────────────────── */
+figure{margin:22px 0 26px;border:1px solid var(--plate-rule);border-radius:3px;background:var(--plate);overflow:hidden}
+figure .plate{overflow-x:auto;padding:22px 20px}
+figure pre.mermaid{margin:0;min-width:min-content;background:transparent}
+figcaption{font-family:var(--mono);font-size:11.5px;color:#4d626c;letter-spacing:.04em;padding:9px 16px;border-top:1px solid var(--plate-rule);background:#eef3f5}
+figcaption b{color:#14607a;font-weight:500}
+/* Mermaid 按拉丁字宽估算标签宽度（约 9px/字符），中文实际渲染更宽，导致 foreignObject 把
+   节点/连线文字裁掉（如"托管 · 交易执行"被截成"托管 · 交易执"）。这里取消裁切，并让标签用
+   自身内容宽度、相对节点中心居中。只作用于流程图（Mermaid 不给流程图 SVG 加
+   aria-roledescription，据此排除时序图/状态图/ER 图——状态图布局较紧，放开裁切会让长转移标签
+   压到节点上，反而更糟）。
+   Mermaid sizes labels from a Latin-width estimate (~9px/char); CJK renders wider, so the
+   foreignObject clips node/edge text. This removes the clipping and lets each label take its own
+   content width, centred on the node. Scoped to flowcharts and state diagrams only. */
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .node foreignObject,
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .edgeLabel foreignObject,
+figure pre.mermaid svg[aria-roledescription="stateDiagram"] .node foreignObject{overflow:visible}
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .node foreignObject>div,
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .edgeLabel foreignObject>div,
+figure pre.mermaid svg[aria-roledescription="stateDiagram"] .node foreignObject>div{
+  width:max-content!important;max-width:none!important;
+  position:relative;left:50%;transform:translateX(-50%);
+}
+
+/* ── tables ────────────────────────────────────────── */
+.tw{overflow-x:auto;margin:18px 0 24px;border:1px solid var(--rule);border-radius:3px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-family:var(--mono);font-size:10.5px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-3);font-weight:500;padding:11px 14px;border-bottom:1px solid var(--rule-strong);white-space:nowrap;background:var(--surface-2)}
+td{padding:10px 14px;border-bottom:1px solid var(--rule);vertical-align:top;line-height:1.55}
+tr:last-child td{border-bottom:0}
+td code{background:transparent;padding:0}
+.nw{white-space:nowrap}
+td.id{font-family:var(--mono);font-size:12px;color:var(--accent);white-space:nowrap;font-weight:500}
+
+/* ── endpoint rows ─────────────────────────────────── */
+.ep{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-family:var(--mono);font-size:13px;margin:0}
+.verb{flex:none;font-size:10.5px;font-weight:600;letter-spacing:.06em;padding:2px 7px;border-radius:2px;border:1px solid;line-height:1.5}
+.verb.get{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.verb.post{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}
+.verb.patch,.verb.put{color:var(--warn);border-color:var(--warn);background:var(--warn-soft)}
+.verb.del{color:var(--stop);border-color:var(--stop);background:var(--stop-soft)}
+.path{color:var(--ink);word-break:break-all}
+
+/* ── callouts ──────────────────────────────────────── */
+.note{border-left:3px solid var(--accent);background:var(--accent-soft);padding:13px 16px;margin:18px 0;border-radius:0 3px 3px 0;font-size:14px}
+.note.warn{border-color:var(--warn);background:var(--warn-soft)}
+.note.stop{border-color:var(--stop);background:var(--stop-soft)}
+.note p:last-child{margin-bottom:0}
+.note .lbl{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;display:block;margin-bottom:5px;color:var(--ink-2)}
+
+/* ── code blocks ───────────────────────────────────── */
+pre.code{font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--surface);color:var(--ink);border:1px solid var(--rule);border-radius:3px;padding:14px 16px;overflow-x:auto;margin:14px 0 20px}
+pre.code .c{color:var(--ink-3)}
+
+/* ── misc ──────────────────────────────────────────── */
+.tag{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;padding:1px 7px;border-radius:2px;border:1px solid var(--rule-strong);color:var(--ink-2);background:var(--surface-2);white-space:nowrap}
+.tag.auto{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}
+.tag.manual{color:var(--sienna);border-color:var(--sienna);background:var(--sienna-soft)}
+.tag.hook{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+footer{border-top:1px solid var(--rule);margin-top:60px;padding-top:20px;font-family:var(--mono);font-size:11.5px;color:var(--ink-3)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<header class="masthead">
+  <div class="masthead-in">
+    <div class="eyebrow">产品需求 · 接口参考 · 代码结构</div>
+    <h1 class="doc">Travel Rule 平台规格书</h1>
+    <p class="doc-sub">Fireblocks（数字资产托管与交易执行）与 Sumsub（KYC/KYB 与 Travel Rule 合规）之间的自动化合规中间层。本文按当前代码库实现整理，只描述现存逻辑与接口。</p>
+    <div class="meta">
+      <span><b>版本</b> 基于 <code>main</code> @ cfc6563</span>
+      <span><b>日期</b> 2026-08-31</span>
+      <span><b>技术栈</b> Node.js 20 / Express 4 / PostgreSQL</span>
+      <span><b>English</b> PLATFORM_SPEC_EN.html</span>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+<nav class="toc" aria-label="目录">
+  <div class="part">导言</div>
+  <a href="#scope"><span class="n">0</span>范围与约定</a>
+
+  <div class="part">第一部分 · 产品需求</div>
+  <a href="#background"><span class="n">1</span>背景与目标</a>
+  <a href="#glossary"><span class="n">2</span>角色与术语</a>
+  <a href="#context"><span class="n">3</span>系统上下文</a>
+  <a href="#ws"><span class="n">4</span>Workspace 与凭证管理</a>
+  <a href="#client"><span class="n">5</span>本公司客户管理</a>
+  <a href="#outbound"><span class="n">6</span>出金 Travel Rule</a>
+  <a href="#inbound"><span class="n">7</span>入金 Travel Rule</a>
+  <a href="#notify"><span class="n">8</span>通知邮件矩阵</a>
+  <a href="#nfr"><span class="n">9</span>非功能需求与约束</a>
+
+  <div class="part">第二部分 · 接口参考</div>
+  <a href="#api-conv"><span class="n">10</span>通用约定</a>
+  <a href="#api-cred"><span class="n">11</span>Sumsub 凭证</a>
+  <a href="#api-ws"><span class="n">12</span>Fireblocks Workspace</a>
+  <a href="#api-addr"><span class="n">13</span>地址缓存</a>
+  <a href="#api-client"><span class="n">14</span>本公司客户</a>
+  <a href="#api-cp"><span class="n">15</span>交易对手地址簿</a>
+  <a href="#api-tr"><span class="n">16</span>Travel Rule 提交与查询</a>
+  <a href="#api-freeze"><span class="n">17</span>冻结与交易记录</a>
+  <a href="#api-hook"><span class="n">18</span>Webhook 入口</a>
+  <a href="#api-upstream"><span class="n">19</span>上游端点索引</a>
+
+  <div class="part">第三部分 · 代码结构</div>
+  <a href="#arch"><span class="n">20</span>分层架构</a>
+  <a href="#tree"><span class="n">21</span>目录结构</a>
+  <a href="#files"><span class="n">22</span>文件职责</a>
+  <a href="#chains"><span class="n">23</span>关键调用链</a>
+  <a href="#data"><span class="n">24</span>数据模型</a>
+  <a href="#ext"><span class="n">25</span>扩展点与编码约定</a>
+</nav>
+
+<main>
+
+<!-- ══════════════════ 0 ══════════════════ -->
+<section id="scope">
+  <h3><span class="n">§0</span>范围与约定</h3>
+  <p>本文覆盖三个功能域，及其相互之间的全部依赖关系：</p>
+  <ol>
+    <li><strong>出入金 Travel Rule 提交</strong>——自动（Fireblocks Webhook 驱动）与手动（控制台操作）两条路径。</li>
+    <li><strong>Workspace 管理</strong>——Fireblocks Workspace 凭证、Sumsub 凭证绑定、Vault 地址缓存与白名单地址缓存的配置与同步。</li>
+    <li><strong>本公司客户管理</strong>——客户创建、KYB 状态维护，以及与 Workspace 中 Vault 钱包地址的绑定。</li>
+  </ol>
+  <p class="nw"><span class="tag">不在本文范围</span></p>
+  <p>独立 KYC/KYB 验证面板、邮件与 Level 配置页、审计日志、登录鉴权模块、VASP 目录缓存、<code>react-app/</code> 子项目。历史上已删除的接口（<code>POST /api/fireblocks/test/outbound</code>、<code>/test/inbound</code>、<code>npm run test:mock</code>）不再提及。</p>
+  <div class="note">
+    <span class="lbl">阅读约定</span>
+    <p>需求编号形如 <code>F-W-01</code>（W=Workspace，C=Client，O=Outbound，I=Inbound）。所有图形使用 Mermaid 描述，随文档渲染。代码位置以仓库相对路径给出。</p>
+  </div>
+</section>
+
+<!-- ══════════════════ PART I ══════════════════ -->
+<div class="part-open">
+  <div class="pn">第一部分</div>
+  <h2>产品需求</h2>
+  <p>业务背景、角色、功能需求与验收口径。以「谁在什么条件下得到什么结果」的方式描述，实现细节留给第二、三部分。</p>
+</div>
+
+<section id="background">
+  <h3><span class="n">§1</span>背景与目标</h3>
+  <p>FATF Travel Rule 要求 VASP 在发起或接收虚拟资产转账时，与对手方 VASP 交换发送方与受益人身份信息。本平台把这一合规义务嵌入既有的资金流转链路，目标是：</p>
+  <ul>
+    <li><strong>出金不阻塞。</strong>已知对手方身份时全自动提交 Travel Rule，不打断交易；未知时自动生成 WebSDK 链接并邮件送达客户补录。</li>
+    <li><strong>入金不误放。</strong>缺少 Travel Rule 数据的入金先冻结资金，待 Sumsub 给出批准结果后自动解冻；未通过则保持冻结并标记合规违规。</li>
+    <li><strong>身份可复用。</strong>一次通过 WebSDK 收集到的受益人身份被持久化为档案，下次同一「客户 → 对手方钱包」组合直接走全自动路径。</li>
+    <li><strong>多租户可运营。</strong>一套部署可同时服务多组 Sumsub 账号与多个 Fireblocks Workspace，凭证按事件来源精确解析。</li>
+  </ul>
+</section>
+
+<section id="glossary">
+  <h3><span class="n">§2</span>角色与术语</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>术语</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><strong>合规运营</strong></td><td>本平台 Web 控制台的唯一人类操作者。负责配置 Workspace／凭证、登记本公司客户、处理无法自动判定的交易。</td></tr>
+      <tr><td class="nw"><strong>本公司客户</strong></td><td>在本 VASP 开户、资金托管在我方 Fireblocks Vault 中的机构客户。对应表 <code>travel_rule_company_clients</code>，在 Sumsub 侧有一个 <code>type=company</code> 的 Applicant。</td></tr>
+      <tr><td class="nw"><strong>交易对手</strong></td><td>转账的另一端。可能是另一家 VASP 的客户，也可能是非托管钱包（Unhosted Wallet）。</td></tr>
+      <tr><td class="nw"><strong>Workspace</strong></td><td>Fireblocks 的租户单元。一组 API Key + RSA 私钥 + Webhook 订阅 ID。所有 Fireblocks 调用与 Webhook 事件都归属于某一个 Workspace。</td></tr>
+      <tr><td class="nw"><strong>Vault 账户</strong></td><td>Fireblocks 内我方托管的钱包账户，按资产（assetId）派生具体链上地址。</td></tr>
+      <tr><td class="nw"><strong>白名单钱包</strong></td><td>Fireblocks 的 External／Internal Wallet，即预先登记的外部收款地址。</td></tr>
+      <tr><td class="nw"><strong>Applicant</strong></td><td>Sumsub 的身份主体。本平台中一律以 <code>externalUserId</code> 去重。</td></tr>
+      <tr><td class="nw"><strong>kytTxnId</strong></td><td>Sumsub 为一笔 Travel Rule 交易签发的内部 ID，是所有状态回调的关联键。</td></tr>
+      <tr><td class="nw"><strong>交易对手地址簿</strong></td><td>本地登记的「钱包地址 → 对手方身份 + VASP」映射表 <code>travel_rule_counterparty_directory</code>，按可信度分三档来源：<code>sumsub_verified</code>（自动捕获）、<code>manual</code>（人工录入）、<code>whitelist</code>（白名单同步）。</td></tr>
+      <tr><td class="nw"><strong>凭证</strong></td><td>一组 Sumsub API 凭据，唯一键为 <code>(clientId, env)</code>。<code>clientId</code> 是本地租户标签，<code>env</code> 为 <code>sandbox</code> 或 <code>production</code>。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="context">
+  <h3><span class="n">§3</span>系统上下文</h3>
+  <p>平台是一个无状态的 Express 服务，加一份 PostgreSQL 状态库。与外部系统的交互全部是 REST 调用与 Webhook 回调两种形态。</p>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart LR
+  OPS["合规运营&lt;br/&gt;Web 控制台"]
+  APP["Travel Rule 合规平台&lt;br/&gt;Node.js / Express"]
+  FB["Fireblocks&lt;br/&gt;托管 · 交易执行"]
+  SS["Sumsub&lt;br/&gt;KYC/KYB · Travel Rule"]
+  PG[("PostgreSQL&lt;br/&gt;状态与审计")]
+  MAIL["SMTP / Microsoft Graph&lt;br/&gt;通知邮件"]
+  CUST["客户 / 对手方&lt;br/&gt;WebSDK 页面"]
+
+  OPS --&gt;|"手动操作 REST"| APP
+  FB --&gt;|"webhook: transaction.created&lt;br/&gt;status.updated · asset.added"| APP
+  APP --&gt;|"REST: 查地址 · 冻结 · 解冻"| FB
+  SS --&gt;|"webhook: applicantKytTxn* · applicantReviewed"| APP
+  APP --&gt;|"REST: TR 提交 · SDK Token · Applicant"| SS
+  APP --&gt; PG
+  APP --&gt;|"WebSDK 链接"| MAIL
+  MAIL --&gt; CUST
+  CUST --&gt;|"补录身份信息"| SS
+</pre>
+    </div>
+    <figcaption><b>图 1</b> — 系统上下文。平台不持有资金，只做合规判定与冻结／解冻编排。</figcaption>
+  </figure>
+</section>
+
+<!-- ══════════════════ 4 Workspace ══════════════════ -->
+<section id="ws">
+  <h3><span class="n">§4</span>Workspace 与凭证管理</h3>
+  <p>这是所有自动化流程的前置配置。一个 Fireblocks Workspace 配置完整后，平台才能：解析该 Workspace 的钱包地址、验证其 Webhook、以及知道该用哪组 Sumsub 凭证提交合规数据。</p>
+
+  <h4><span class="n">4.1</span>Sumsub 凭证（多租户）</h4>
+  <p>凭证存于 <code>sumsub_credentials</code> 表，唯一键 <code>(clientId, env)</code>。<code>secretKey</code> 与 <code>webhookSecret</code> 使用 AES-256-GCM 加密落库，读取接口一律掩码返回，明文永不回显。任意时刻至多一条凭证可标记为 <code>isDefault</code>（由部分唯一索引强制）。</p>
+  <p>新增凭证前可用「测试连接」按需校验：以一个几乎不可能命中的 <code>externalUserId</code> 探测 Sumsub 只读接口——返回 404 代表签名通过（视为连通成功），401/403 代表凭证无效。</p>
+
+  <h4><span class="n">4.2</span>Fireblocks Workspace</h4>
+  <p>Workspace 存于 <code>fireblocks_workspaces</code> 表：<code>id</code>（运营手填，必须与 Fireblocks Webhook payload 顶层 <code>workspaceId</code> 完全一致）、<code>label</code>、<code>apiKey</code>、AES-256-GCM 加密的 RSA 私钥 PEM、<code>apiUrl</code>、<code>webhookId</code>。</p>
+  <div class="note">
+    <span class="lbl">设计约定</span>
+    <p>私钥与配置早期存放于 <code>auth/</code> 与 <code>config/</code> 目录的本地文件。因容器化部署中这两个目录可能被只读挂载或根本未挂载，导致新增 Workspace 静默丢失，已整体迁移至数据库。旧文件配置仅保留只读兜底：查找时先查数据库缓存，未命中才回退旧文件；新增／改名／删除只作用于数据库。</p>
+  </div>
+  <p>凭证在进程内以<strong>同步 Map</strong> 常驻缓存（启动时全量加载，之后每次增删改增量更新）。之所以不做成按需异步加载，是因为 Fireblocks 客户端的凭证解析是一条完整的同步调用链；Workspace 数量天然很小，全量常驻的成本可忽略。</p>
+
+  <h4><span class="n">4.3</span>凭证解析规则</h4>
+  <p>「这次操作该用哪组 Sumsub 凭证」有两条互不重叠的解析路径，取决于事件是自动触发还是人工触发。</p>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  subgraph AUTO["自动路径 · Fireblocks Webhook 驱动"]
+    A1["webhook payload.workspaceId"] --&gt; A2{"查 fireblocks_workspace&lt;br/&gt;_sumsub_bindings"}
+    A2 --&gt;|"命中"| A3["使用该凭证的 clientId + env"]
+    A2 --&gt;|"未绑定"| A4["回退 config.sumsub.defaultEnv"]
+  end
+  subgraph MAN["手动路径 · 控制台操作"]
+    M1["请求携带 topBarCredentialId"] --&gt; M2{"页面顶部是否选了凭证"}
+    M2 --&gt;|"是"| M3["使用该条凭证"]
+    M2 --&gt;|"否"| M4{"是否存在系统默认凭证&lt;br/&gt;isDefault = true"}
+    M4 --&gt;|"是"| M5["使用默认凭证"]
+    M4 --&gt;|"否"| M6["直接报错&lt;br/&gt;提示先登记凭证"]
+  end
+  A3 --&gt; R["ensureDynamicCredential&lt;br/&gt;+ runWithClientId 绑定租户上下文"]
+  M3 --&gt; R
+  M5 --&gt; R
+</pre>
+    </div>
+    <figcaption><b>图 2</b> — 凭证解析。手动路径只认「页面顶部选择」与「系统默认」两档；表单内单独覆盖已被移除。</figcaption>
+  </figure>
+  <div class="note warn">
+    <span class="lbl">重要行为</span>
+    <p>手动路径解析失败时<strong>直接报错，不再静默回退到 <code>.env</code> 静态凭证</strong>。静态凭证是多租户体系上线前的开发期兜底，正式环境应引导操作者去登记凭证。</p>
+  </div>
+
+  <h4><span class="n">4.4</span>Vault 地址缓存</h4>
+  <p>表 <code>fireblocks_vault_addresses</code>，唯一键 <code>(address, asset_id, workspace_id)</code>。作用有二：Webhook 到达时解析钱包地址的<strong>首选来源</strong>（本地读，不发外部请求，不受 Fireblocks 限流影响），以及「从缓存批量绑定客户 Payment」功能的候选池。</p>
+  <ul>
+    <li><strong>全量同步</strong>：枚举该 Workspace 全部 Vault 账户及其资产，逐个查询链上地址后 upsert。新增 Workspace 成功后自动触发一次。</li>
+    <li><strong>增量更新</strong>：<code>vault_account.asset.added</code> Webhook 到达时单条 upsert，无需等待下次手动同步。</li>
+    <li><strong>归属标记</strong>：<code>bound_external_user_id</code> 记录该地址已绑定给哪个本公司客户，供缓存列表展示绑定状态。</li>
+  </ul>
+
+  <h4><span class="n">4.5</span>白名单地址缓存与地址簿联动</h4>
+  <p>表 <code>fireblocks_whitelisted_addresses</code>，覆盖 External 与 Internal Wallet 两类。同步时除写入缓存外，<strong>同时写入交易对手地址簿</strong>（<code>source='whitelist'</code>）——这使得已在 Fireblocks 白名单登记的对手方钱包，在出金自动化中可直接命中身份，无需降级到 WebSDK 人工补全。</p>
+  <p>同步会清理该 Workspace 下已不存在于 Fireblocks 的过期条目。</p>
+
+  <h4><span class="n">4.6</span>资产新增事件的自动处理</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  E{"Fireblocks 事件类型"}
+  E --&gt;|"vault_account.asset.added"| V1["查询链上地址 + 资产详情&lt;br/&gt;upsert 进 Vault 地址缓存"]
+  E --&gt;|"internal / external&lt;br/&gt;wallet.asset.added"| W1["payload 自带地址&lt;br/&gt;upsert 进白名单缓存&lt;br/&gt;+ 写入交易对手地址簿"]
+
+  V1 --&gt; V2{"该 vault + 地址 + 资产&lt;br/&gt;是否已有绑定"}
+  V2 --&gt;|"是"| VE["already_bound · 结束"]
+  V2 --&gt;|"否"| V3{"该 Workspace 下&lt;br/&gt;本公司客户数量"}
+  V3 --&gt;|"恰好 1 个"| V4["自动绑定 Payment Method&lt;br/&gt;+ 提交 Wallet Address Book&lt;br/&gt;+ 回写归属标记"]
+  V3 --&gt;|"0 个或多个"| V5["skipped · 发运维告警邮件&lt;br/&gt;待人工在绑定面板处理"]
+
+  W1 --&gt; W2{"地址簿条目&lt;br/&gt;是否已关联客户"}
+  W2 --&gt;|"是"| WE["already_bound · 结束"]
+  W2 --&gt;|"否"| W3{"该 Workspace 下&lt;br/&gt;本公司客户数量"}
+  W3 --&gt;|"恰好 1 个"| W4["自动关联该客户"]
+  W3 --&gt;|"0 个或多个"| W5["skipped · 待人工在&lt;br/&gt;对手方列表关联"]
+</pre>
+    </div>
+    <figcaption><b>图 3</b> — 资产新增事件的自动处理。「恰好一个客户」是唯一能无歧义推断归属的条件。</figcaption>
+  </figure>
+
+  <h4><span class="n">4.7</span>删除 Workspace 的级联语义</h4>
+  <p>删除凭证成功后，以下四步均为 best-effort，任一失败只记入响应体的 <code>warnings</code>，不回滚已完成的删除：</p>
+  <ol>
+    <li>清空该 Workspace 的 Vault 地址缓存与白名单地址缓存（凭证已删，缓存再也无法刷新）。</li>
+    <li>本公司客户的 <code>fireblocks_workspace_id</code> 置空——<strong>客户本身不删除</strong>，仅失去 Workspace 归属。</li>
+    <li>同事务内删除这些客户名下的 Vault/Payment 绑定（vault account id 是 Workspace 专属的，脱离凭证无法解析）。</li>
+    <li>解除该 Workspace 的 Sumsub 凭证绑定。</li>
+  </ol>
+
+  <h4>功能需求</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>编号</th><th>需求</th><th>验收口径</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-W-01</td><td>登记、修改、删除 Sumsub 凭证，密钥加密存储、掩码返回</td><td>列表接口任何情况下不返回 <code>secretKey</code> 明文；<code>PATCH</code> 时留空字段代表不修改</td></tr>
+      <tr><td class="id">F-W-02</td><td>凭证保存前可测试与 Sumsub 的连通性</td><td>鉴权成功或失败均返回 HTTP 200 + <code>{ ok: true|false }</code>，不视为服务端错误</td></tr>
+      <tr><td class="id">F-W-03</td><td>凭证仍被 Workspace 绑定时不允许删除</td><td>删除请求返回错误并指明被哪个 Workspace 引用</td></tr>
+      <tr><td class="id">F-W-04</td><td>添加 Workspace 时先验证 Fireblocks 凭证有效性</td><td>鉴权失败返回 400，不写库、不触发地址同步、不进入内存缓存</td></tr>
+      <tr><td class="id">F-W-05</td><td>Workspace 添加成功后自动同步 Vault 与白名单地址</td><td>同步失败只在响应中附 <code>vaultSync.error</code> / <code>whitelistSync.error</code>，不影响凭证已保存这一结果</td></tr>
+      <tr><td class="id">F-W-06</td><td>Workspace 可绑定一组 Sumsub 凭证</td><td><code>credentialId</code> 必须指向存在且启用中的凭证，否则 400</td></tr>
+      <tr><td class="id">F-W-07</td><td>登记 <code>webhookId</code> 用于验证 Fireblocks Webhook 来源</td><td>未登记或不匹配的 Webhook 一律拒绝处理，无沙盒宽松分支</td></tr>
+      <tr><td class="id">F-W-08</td><td>收到未登记 Workspace 的事件时产生告警</td><td>告警可在 Workspace 面板查询到，含事件类型与交易 ID</td></tr>
+      <tr><td class="id">F-W-09</td><td>地址缓存支持手动全量同步与 Webhook 增量更新</td><td>同一 <code>(address, assetId, workspaceId)</code> 重复同步表现为 upsert，不产生重复行</td></tr>
+      <tr><td class="id">F-W-10</td><td>白名单同步联动写入交易对手地址簿</td><td>同步后该地址可被出金自动化按 <code>source='whitelist'</code> 命中</td></tr>
+      <tr><td class="id">F-W-11</td><td>删除 Workspace 按 §4.7 级联清理</td><td>客户记录保留、绑定关系清除、响应体列出所有失败项</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ 5 Client ══════════════════ -->
+<section id="client">
+  <h3><span class="n">§5</span>本公司客户管理</h3>
+  <p>本公司客户是出入金自动化的<strong>身份锚点</strong>：一笔交易只有反查到已登记客户，才能复用其已在 Sumsub 建立的 Applicant 身份，否则只能退化为匿名流程。</p>
+
+  <h4><span class="n">5.1</span>三条创建路径</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  Q{"该企业在 Sumsub 侧的状态"}
+  Q --&gt;|"尚无 Applicant&lt;br/&gt;需走 KYB 审核"| C1["标准创建&lt;br/&gt;POST /api/company-clients"]
+  Q --&gt;|"尚无 Applicant&lt;br/&gt;已在其它渠道完成验证"| C2["免 KYB 添加&lt;br/&gt;POST /api/company-clients/ingest"]
+  Q --&gt;|"已存在 Applicant"| C3["导入已有客户&lt;br/&gt;GET /lookup/:applicantId 预览&lt;br/&gt;→ POST /import"]
+
+  C1 --&gt; S1["Sumsub: POST /resources/applicants&lt;br/&gt;?levelName=（企业 KYB level）&lt;br/&gt;type=company + fixedInfo.companyInfo"]
+  C2 --&gt; S2["Sumsub: POST /resources/applicants/-&lt;br/&gt;/ingestCompleted?levelName=&lt;br/&gt;落地即 completed / GREEN"]
+  C3 --&gt; S3["Sumsub: 只读查询 applicant 详情&lt;br/&gt;反向抽取 companyInfo"]
+
+  S1 --&gt; DB["先 Sumsub 成功再落库&lt;br/&gt;createClient → markApplicantCreated"]
+  S2 --&gt; DB
+  S3 --&gt; DB
+  DB --&gt; K["best-effort refreshKybStatus&lt;br/&gt;以 Sumsub 实际返回为准"]
+  K --&gt; END["status = applicant_created&lt;br/&gt;kyb_status = pending / approved / rejected"]
+</pre>
+    </div>
+    <figcaption><b>图 4</b> — 三条创建路径共用同一套校验与落库逻辑，差异只在调用哪个 Sumsub 接口。</figcaption>
+  </figure>
+  <p>三条路径均<strong>先调 Sumsub 成功、再写本地库</strong>，避免出现「本地已建、Sumsub 未建」的孤儿记录。Sumsub 侧按 <code>externalUserId</code> 去重且幂等，本地写库失败可直接重试整个调用。</p>
+
+  <h4><span class="n">5.2</span>KYB 状态</h4>
+  <p><code>kyb_status</code> 有两条更新来源：Sumsub <code>applicantReviewed</code> Webhook 自动回填，以及管理面板「刷新 KYB」按钮主动查询（用于 Webhook 丢失时补齐）。<code>reviewStatus</code> 未到 <code>completed</code> 时不改动本地状态。</p>
+  <div class="note">
+    <span class="lbl">关键决策</span>
+    <p><strong>KYB 审核结果不再是自动化的前置阻塞条件。</strong>只要该客户在 Sumsub 侧已有 <code>sumsub_applicant_id</code>（客户创建成功那一刻即写入，与审核结果无关），出金／入金自动化就可复用其身份并绑定 Payment Method。<code>kyb_status</code> 仅在管理列表展示审核进度。</p>
+  </div>
+
+  <h4><span class="n">5.3</span>Vault／Payment 绑定</h4>
+  <p>绑定关系存于 <code>travel_rule_company_client_vaults</code>，是「一笔 Fireblocks 交易属于哪个客户」的判定依据。支持 Sumsub Add Payment Method 的全部五种类型（<code>cryptoWallet</code> / <code>bankCard</code> / <code>bankAccount</code> / <code>eWallet</code> / <code>other</code>），<code>address</code> 列统一承担 <code>accountIdentifier</code> 角色。</p>
+  <p>三条绑定路径共用同一段核心逻辑：</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th>路径</th><th>触发方式</th><th>参数来源</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><span class="tag manual">手动</span> 逐条添加</td><td><code>POST /:id/vaults</code></td><td>表单手填 vaultAccountId / 地址 / 币种 / 链</td></tr>
+      <tr><td class="nw"><span class="tag manual">手动</span> 从缓存批量</td><td><code>POST /:id/vaults/bind-from-cache</code></td><td>勾选该客户 Workspace 已同步的缓存地址，逐条复用手动路径逻辑；单条失败不中断整批</td></tr>
+      <tr><td class="nw"><span class="tag auto">自动</span> Webhook 绑定</td><td><code>vault_account.asset.added</code></td><td>Workspace 下恰好一个客户时自动推断（见图 3）</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+sequenceDiagram
+  autonumber
+  participant OPS as 合规运营
+  participant API as 平台
+  participant DB as PostgreSQL
+  participant SS as Sumsub
+
+  OPS-&gt;&gt;API: 绑定 Vault 地址给客户
+  API-&gt;&gt;DB: 校验客户存在 + 支付方式必填字段
+  API-&gt;&gt;DB: upsert travel_rule_company_client_vaults
+  Note over API,SS: 以下两步互相独立，一个失败不影响另一个
+  API-&gt;&gt;SS: GET /resources/api/tr/walletAddress 查重
+  alt 地址 + 资产 + 链 已登记
+    API--&gt;&gt;API: 跳过重复提交
+  else 未登记
+    API-&gt;&gt;SS: POST /resources/kyt/walletAddress/import
+  end
+  opt 客户已有 sumsub_applicant_id
+    API-&gt;&gt;SS: POST /resources/applicants/{id}/payments
+  end
+  API-&gt;&gt;DB: setOwner 回写缓存归属标记
+  API--&gt;&gt;OPS: { binding, sumsubPayment }
+</pre>
+    </div>
+    <figcaption><b>图 5</b> — 绑定时序。Wallet Address Book 导入是 VASP 账户级操作，让其它 VASP 能识别该地址归属本 VASP。</figcaption>
+  </figure>
+  <div class="note warn">
+    <span class="lbl">已知限制</span>
+    <p>Sumsub 公开文档只提供 Add Payment Method，未见对应的删除端点，且创建时返回的 payment id 未落库。因此解绑<strong>只删除本地登记表</strong>，误绑定需人工到 Sumsub 后台核实清理。</p>
+  </div>
+
+  <h4><span class="n">5.4</span>客户 ↔ 交易的匹配规则</h4>
+  <p>出金按发送方、入金按收款方，使用同一个查询函数 <code>findClientByVaultOrAddress(workspaceId, vaultAccountId, address)</code>，匹配优先级：</p>
+  <ol>
+    <li>先按 <code>workspaceId + fireblocks_vault_account_id</code> 精确匹配（Fireblocks Webhook 的 <code>data.source.id</code> / <code>destination.id</code> 可直接比对）。</li>
+    <li>未命中再按 <code>workspaceId + address</code> 匹配。</li>
+    <li>两者都要求客户 <code>status != 'disabled'</code>。</li>
+  </ol>
+  <p>另有一个更严格的判定 <code>findExistingVaultAssetBinding</code>，用于「这一个具体资产是否已绑过」——要求<strong>账户 + 地址 + currency_code 三维全等</strong>，不比较 <code>crypto_chain</code>（该列在手动与自动两条路径写入的字面值不同，不是稳定标识）。</p>
+
+  <h4><span class="n">5.5</span>删除客户的级联语义</h4>
+  <p>硬删除，同事务内级联清理 Vault/Payment 绑定与自动化事件历史；交易对手地址簿条目<strong>保留但解除关联</strong>（<code>company_client_id</code> 置空）。</p>
+
+  <h4>功能需求</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>编号</th><th>需求</th><th>验收口径</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-C-01</td><td>标准创建：录入 KYB 信息并在 Sumsub 创建企业 Applicant</td><td><code>companyName</code> / <code>country</code> / <code>levelName</code> 必填；Sumsub 调用失败则本地不留记录</td></tr>
+      <tr><td class="id">F-C-02</td><td>免 KYB 添加：一次性提交已通过的验证结果</td><td>Sumsub 侧落地即 <code>reviewStatus=completed</code> / <code>reviewAnswer=GREEN</code>，客户无需任何操作</td></tr>
+      <tr><td class="id">F-C-03</td><td>导入已有 Applicant，需先预览确认</td><td><code>lookup</code> 返回 <code>alreadyImported</code> 标记，重复导入在提交前即被提示</td></tr>
+      <tr><td class="id">F-C-04</td><td>通知邮箱支持多收件人</td><td>英文分号分隔；任一地址格式非法则整体拒绝，不做静默丢弃</td></tr>
+      <tr><td class="id">F-C-05</td><td>KYB 状态可由 Webhook 自动回填，也可手动刷新</td><td>两条路径写入同一字段；<code>reviewStatus</code> 未完成时不改动本地状态</td></tr>
+      <tr><td class="id">F-C-06</td><td>绑定支付方式并关联到 Sumsub Applicant</td><td>按支付类型校验必填字段；<code>cryptoWallet</code> 额外提交 Wallet Address Book（含查重）</td></tr>
+      <tr><td class="id">F-C-07</td><td>支持从 Vault 地址缓存批量绑定</td><td>逐条返回成功／失败，单条失败不中断整批</td></tr>
+      <tr><td class="id">F-C-08</td><td>Workspace 下唯一客户时，新增资产自动绑定</td><td>0 个或多个客户时跳过并发运维告警邮件</td></tr>
+      <tr><td class="id">F-C-09</td><td>自动化不以 KYB 通过为前置条件</td><td>只要存在 <code>sumsub_applicant_id</code> 即可复用身份提交 TR</td></tr>
+      <tr><td class="id">F-C-10</td><td>删除客户按 §5.5 级联</td><td>地址簿条目保留、关联清除</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ 6 Outbound ══════════════════ -->
+<section id="outbound">
+  <h3><span class="n">§6</span>出金 Travel Rule</h3>
+  <p>出金有两个入口：Fireblocks <code>transaction.created</code> Webhook 触发的<span class="tag auto">自动</span>路径，和控制台「直接提交」卡片触发的<span class="tag manual">手动</span>路径。两者互不依赖。</p>
+
+  <h4><span class="n">6.1</span>自动出金决策</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  T["transaction.created&lt;br/&gt;operation = TRANSFER"] --&gt; X["提取交易信息&lt;br/&gt;解析双方链上地址"]
+  X --&gt; I0{"双方是否同属&lt;br/&gt;同一本公司客户的 Vault"}
+  I0 --&gt;|"是"| SKIP["internal_transfer_no_tr&lt;br/&gt;跳过 TR · 不冻结 · 仅落审计记录"]
+  I0 --&gt;|"否"| D0{"方向"}
+  D0 --&gt;|"in"| INB["转入金流程 · 见 §7"]
+  D0 --&gt;|"out"| W{"双方地址是否完整"}
+  W --&gt;|"否"| SK2["skipped · missing_wallets"]
+  W --&gt;|"是"| S1{"发送方是否命中&lt;br/&gt;已登记本公司客户"}
+
+  S1 --&gt;|"命中 · 场景1"| P1{"受益人身份是否可查"}
+  P1 --&gt;|"命中 sumsub_verified 档案"| A1["全自动提交&lt;br/&gt;matched_auto_submitted"]
+  P1 --&gt;|"回退命中 manual / whitelist 地址簿"| A2["全自动提交&lt;br/&gt;matched_directory_fallback"]
+  P1 --&gt;|"均未命中"| A3["生成 WebSDK 链接&lt;br/&gt;邮件发客户 notify_email&lt;br/&gt;matched_websdk_fallback"]
+
+  S1 --&gt;|"未命中 · 通用分支"| G0["按 externalUserId&lt;br/&gt;创建/复用 company 类型 Applicant"]
+  G0 --&gt; G1{"该 Applicant 是否有&lt;br/&gt;sumsub_verified 受益人档案"}
+  G1 --&gt;|"有 · 分支1"| B1["全自动提交 · direct_submit"]
+  G1 --&gt;|"无 · 分支2"| B2["生成 WebSDK 链接 + 发信&lt;br/&gt;websdk_created&lt;br/&gt;登记待捕获档案"]
+
+  A1 --&gt; H["登记待回传哈希条目"]
+  A2 --&gt; H
+  B1 --&gt; H
+  A3 --&gt; H
+  B2 --&gt; H
+</pre>
+    </div>
+    <figcaption><b>图 6</b> — 自动出金决策。场景1 允许回退到人工／白名单地址簿；通用分支1 只认 Sumsub 验证过的档案。</figcaption>
+  </figure>
+  <div class="note">
+    <span class="lbl">风险边界</span>
+    <p>场景1（已登记本公司客户）接受地址簿中<strong>未经 Sumsub 验证</strong>的 <code>manual</code> / <code>whitelist</code> 条目作为受益人身份，以换取更高的自动化覆盖率——此为已确认接受的权衡。通用分支1 覆盖所有未登记客户，风险面大得多，因此<strong>只认 <code>sumsub_verified</code> 档案</strong>，不做同样的回退。</p>
+  </div>
+
+  <h4><span class="n">6.2</span>自动出金时序</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+sequenceDiagram
+  autonumber
+  participant FB as Fireblocks
+  participant APP as 平台
+  participant DB as PostgreSQL
+  participant SS as Sumsub
+  participant CU as 客户
+
+  FB-&gt;&gt;APP: transaction.created
+  APP--&gt;&gt;FB: 200 立即响应
+  APP-&gt;&gt;APP: 校验 webhookId · 事件去重认领
+  APP-&gt;&gt;DB: 解析 workspaceId → Sumsub 凭证
+  APP-&gt;&gt;DB: 解析双方地址（缓存优先，未命中查 Fireblocks API）
+  APP-&gt;&gt;DB: 反查发送方所属本公司客户
+  APP-&gt;&gt;DB: 查受益人档案 / 交易对手地址簿
+
+  alt 受益人身份已知
+    APP-&gt;&gt;SS: POST /resources/applicants/{id}/kyt/txns/-/data
+    SS--&gt;&gt;APP: kytTxnId
+    APP-&gt;&gt;DB: 记录自动化事件 + 待回传哈希条目
+  else 身份未知
+    APP-&gt;&gt;SS: POST /resources/tr/sdk/init
+    SS--&gt;&gt;APP: WebSDK token
+    APP-&gt;&gt;CU: 邮件送达 WebSDK 链接
+    APP-&gt;&gt;DB: 登记待捕获受益人档案
+    CU-&gt;&gt;SS: 完成 WebSDK 补录
+    SS-&gt;&gt;APP: applicantKytTxnCreated
+    APP-&gt;&gt;DB: 补全 kytTxnId
+  end
+
+  SS-&gt;&gt;APP: applicantKytTxnApproved / Rejected
+  APP-&gt;&gt;DB: 回填 tr_status · 捕获受益人档案
+  APP-&gt;&gt;CU: 结果通知邮件
+
+  FB-&gt;&gt;APP: transaction.status.updated = COMPLETED
+  APP-&gt;&gt;SS: PATCH /resources/kyt/txns/{id}/data/info { paymentTxnId }
+</pre>
+    </div>
+    <figcaption><b>图 7</b> — 自动出金完整时序，含 WebSDK 分支与链上哈希回传。</figcaption>
+  </figure>
+
+  <h4><span class="n">6.3</span>onHold 自动补救</h4>
+  <p>Sumsub 提交后若因未识别到对手方 VASP（Unhosted Wallet）或其它原因转入 <code>applicantKytOnHold</code>，平台按两级尝试自动补救——<strong>不要求交易被标记为 Unhosted Wallet</strong>，只要能反查到发起人是已登记本公司客户即触发：</p>
+  <ol>
+    <li>优先按官方 Unhosted Wallet 流程：读取交易详情的 <code>scoringResult.applicantActions[0]</code>，取其 <code>applicantActionId</code> 查 Action 详情得 <code>levelName</code>，再带 <code>externalActionId</code> 生成绑定该 action 的 WebSDK 链接。</li>
+    <li>找不到可用 action 时，退回调用 <code>POST /resources/tr/sdk/init</code> 生成通用确认链接。</li>
+  </ol>
+  <p>两条路径生成的链接都自动发往解析出的收件人；同一 <code>kytTxnId</code> 已发送过则跳过，避免 Webhook 重发导致重复邮件。控制台的手动「生成 WebSDK 链接」按钮不受影响，可随时补发。</p>
+
+  <h4><span class="n">6.4</span>链上哈希回传</h4>
+  <p>提交 Travel Rule 时若尚无真实链上哈希，会在 <code>travel_rule_hash_sync_pending</code> 登记一条待补全条目（按 <code>fbTxnId</code> 主键，不区分方向）。待 Fireblocks 推送 <code>transaction.status.updated = COMPLETED</code> 携带 <code>txHash</code> 后，自动 PATCH 回 Sumsub，使记录从 <code>completed</code> 推进为 <code>finished</code>。WebSDK 分支提交时 <code>kytTxnId</code> 尚未生成，先以 null 占位，待 <code>applicantKytTxnCreated</code> Webhook 补全。</p>
+
+  <h4><span class="n">6.5</span>手动出金（直接提交）</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  F["控制台『直接提交』卡片&lt;br/&gt;填写发送方 / 受益人 / 金额"] --&gt; V{"必填校验"}
+  V --&gt;|"company 缺 fullName&lt;br/&gt;individual 缺 first/lastName"| E1["400 报错"]
+  V --&gt;|"通过"| C{"发送方是否从&lt;br/&gt;『本公司客户』下拉框选择"}
+  C --&gt;|"是 · 带 applicantId"| P1["POST /resources/applicants&lt;br/&gt;/{applicantId}/kyt/txns/-/data&lt;br/&gt;不带 levelName"]
+  C --&gt;|"否 · 手动输入"| P2["POST /resources/applicants/-&lt;br/&gt;/kyt/txns/-/data?levelName=&lt;br/&gt;以 - 通配符代替 applicantId"]
+  P1 --&gt; R{"Sumsub 返回"}
+  P2 --&gt; R
+  R --&gt;|"2xx"| OK["落库 success=true&lt;br/&gt;记录 kytTxnId 供后续查询"]
+  R --&gt;|"异常"| NG["落库 success=false&lt;br/&gt;发内部失败通知邮件&lt;br/&gt;原始异常继续上抛"]
+</pre>
+    </div>
+    <figcaption><b>图 8</b> — 手动出金。两条 Sumsub 端点的请求体结构完全一致，差异只在路径与是否需要 <code>levelName</code>。</figcaption>
+  </figure>
+  <p>手动出金支持个人／公司四种发送方-受益人组合，不依赖预先创建的 Sumsub Applicant（身份信息内联在请求体中），与 WebSDK 流程完全独立。每次提交无论成败都写入 <code>travel_rule_direct_submissions</code>，供「历史记录」下拉框一键回填表单。</p>
+  <p>手动出金没有自动哈希回传机制，需事后通过 <code>PATCH /api/tr/txns/:txnId/hash</code> 手动补录链上哈希，该接口同时触发出金完成通知邮件。</p>
+
+  <h4>功能需求</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>编号</th><th>需求</th><th>验收口径</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-O-01</td><td>非 TRANSFER 操作跳过 TR 流程</td><td>返回 <code>action=skipped</code>，不写业务记录</td></tr>
+      <tr><td class="id">F-O-02</td><td>同一客户名下的内部 Vault 互转跳过 TR</td><td><code>action=internal_transfer_no_tr</code>，不冻结但保留审计记录</td></tr>
+      <tr><td class="id">F-O-03</td><td>已登记客户 + 已知受益人 → 全自动提交，不打断交易</td><td>不生成 WebSDK 链接、不发客户邮件；<code>match_status</code> 区分档案来源</td></tr>
+      <tr><td class="id">F-O-04</td><td>受益人未知 → 生成 WebSDK 链接并邮件送达</td><td>已登记客户用其 <code>notify_email</code>；未登记客户邮件称呼统一为 Customer，不使用未经验证的 Fireblocks 名称字段</td></tr>
+      <tr><td class="id">F-O-05</td><td>WebSDK 完成并审核通过后自动捕获受益人档案</td><td>下次同一「Applicant + 对手方钱包」组合命中全自动路径</td></tr>
+      <tr><td class="id">F-O-06</td><td>onHold 时自动生成补救链接并发信</td><td>同一 <code>kytTxnId</code> 不重复发送</td></tr>
+      <tr><td class="id">F-O-07</td><td>链上确认后自动回传哈希</td><td>缺 <code>txHash</code> 时跳过并记录日志，不产生错误状态</td></tr>
+      <tr><td class="id">F-O-08</td><td>手动直接提交支持四种身份组合</td><td>按类型校验必填字段；发送方选自本公司客户时改用已存在 Applicant 端点</td></tr>
+      <tr><td class="id">F-O-09</td><td>手动提交成败均落库</td><td>失败记录保留原始响应体，且异常照常上抛</td></tr>
+      <tr><td class="id">F-O-10</td><td>任一提交入口失败均产生内部通知邮件</td><td>四个入口（场景1、通用分支1、自动入金、手动入金）行为一致</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ 7 Inbound ══════════════════ -->
+<section id="inbound">
+  <h3><span class="n">§7</span>入金 Travel Rule</h3>
+  <p>入金的核心差异是<strong>资金已经到账</strong>，因此合规判定必须与冻结联动。同样有自动与手动两个入口。</p>
+
+  <h4><span class="n">7.1</span>自动入金决策</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  IN["入金 transaction.created"] --&gt; PC{"是否命中对手方 VASP&lt;br/&gt;主动发起的预检记录"}
+  PC --&gt;|"命中 · 已确认归属 且 已批准"| R1["inbound_precheck_released&lt;br/&gt;直接放行 · 不冻结"]
+  PC --&gt;|"命中 · 未确认 / 被拒 / 待定"| R2["inbound_precheck_mismatch&lt;br/&gt;立即冻结 + 合规违规标记&lt;br/&gt;交人工处置"]
+  PC --&gt;|"未命中"| S0["After Deposit 自主提交流程"]
+
+  S0 --&gt; S0a["步骤0 收款地址反查本公司客户&lt;br/&gt;命中则复用其 externalUserId"]
+  S0a --&gt; S0b["步骤0b 发送方地址查交易对手地址簿&lt;br/&gt;命中则附上已知身份"]
+  S0b --&gt; S1{"步骤1 按链上哈希查重&lt;br/&gt;退化按 双方钱包 + 金额±1 查"}
+  S1 --&gt;|"已存在 TR"| EX["trStatus = existing&lt;br/&gt;不重复创建 · 不冻结"]
+  S1 --&gt;|"不存在"| FZ["步骤2 立即冻结 Fireblocks 交易&lt;br/&gt;并登记 freeze-store"]
+
+  FZ --&gt; S2{"步骤2a 直接 API 提交&lt;br/&gt;是否 2xx"}
+  S2 --&gt;|"是 · 含 onHold"| C1["trStatus = created&lt;br/&gt;无需客户操作则不发信"]
+  S2 --&gt;|"否"| S2b{"步骤2b 降级 WebSDK"}
+  S2b --&gt;|"成功"| C2["trStatus = sdk_created&lt;br/&gt;邮件送达链接"]
+  S2b --&gt;|"失败"| C3["trStatus = error&lt;br/&gt;发内部失败通知"]
+
+  C1 --&gt; S3["步骤3 补全冻结记录的&lt;br/&gt;applicantId / kytTxnId"]
+  C2 --&gt; S3
+</pre>
+    </div>
+    <figcaption><b>图 9</b> — 自动入金决策。冻结被<strong>提前</strong>到任何会触发 Sumsub 回调的调用之前。</figcaption>
+  </figure>
+  <div class="note stop">
+    <span class="lbl">时序竞态修复</span>
+    <p>冻结动作必须发生在 TR 提交<strong>之前</strong>。Sumsub 可能在收到提交后瞬间完成审核并推回 <code>applicantKytTxnApproved</code>；若该回调快于我方的冻结 API 调用，解冻协调器会因 freeze-store 尚无登记而判定「无需操作」，随后冻结才真正生效，交易将永久卡在冻结状态。提交时 <code>applicantId</code> / <code>kytTxnId</code> 尚未知，先以 null 登记，提交成功后原地补写同一 entry 对象。</p>
+  </div>
+
+  <h4><span class="n">7.2</span>入金时序与解冻</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+sequenceDiagram
+  autonumber
+  participant FB as Fireblocks
+  participant APP as 平台
+  participant DB as PostgreSQL
+  participant SS as Sumsub
+  participant CU as 受益客户
+
+  FB-&gt;&gt;APP: transaction.created (direction = in)
+  APP--&gt;&gt;FB: 200 立即响应
+  APP-&gt;&gt;DB: 反查本公司客户 + 交易对手地址簿
+  APP-&gt;&gt;SS: 查重 findInboundTxn
+  APP-&gt;&gt;FB: POST 冻结交易
+  APP-&gt;&gt;DB: freeze-store 登记 fb:{txnId}
+  APP-&gt;&gt;SS: POST /resources/applicants/{id}/kyt/txns/-/data
+  alt 直接提交失败
+    APP-&gt;&gt;SS: POST /resources/tr/sdk/init
+    APP-&gt;&gt;CU: 邮件送达 WebSDK 链接
+  end
+  SS-&gt;&gt;APP: applicantKytTxnApproved
+  APP-&gt;&gt;APP: 按 kytTxnId 匹配冻结记录
+  APP-&gt;&gt;FB: POST 解冻交易
+  APP-&gt;&gt;DB: 记录 travelRuleInfo.status 子状态
+  Note over APP,DB: Rejected / OnHold / AwaitingUser&lt;br/&gt;一律保持冻结，仅记录子状态
+</pre>
+    </div>
+    <figcaption><b>图 10</b> — 入金冻结与自动解冻。「能否入账」在本系统中等价于「能否解冻」。</figcaption>
+  </figure>
+
+  <h4><span class="n">7.3</span>冻结状态机</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+stateDiagram-v2
+  state "未冻结" as NotFrozen
+  state "已冻结" as Frozen
+  state "已解冻" as Released
+  [*] --&gt; NotFrozen
+  NotFrozen --&gt; Frozen: 入金提交前自动冻结
+  NotFrozen --&gt; Frozen: 命中未通过的预检记录
+  NotFrozen --&gt; Frozen: 运营手动冻结
+  Frozen --&gt; Released: Approved 自动解冻
+  Frozen --&gt; Released: 运营手动解冻
+  Frozen --&gt; Frozen: Rejected / OnHold
+  Released --&gt; [*]
+  NotFrozen --&gt; [*]: 预检已批准 直接放行
+</pre>
+    </div>
+    <figcaption><b>图 11</b> — 冻结状态机。系统中不存在独立的「是否要冻结」决策点，入金默认冻结。</figcaption>
+  </figure>
+
+  <h4><span class="n">7.4</span>Travel Rule 子状态与处置</h4>
+  <p><code>travelRuleInfo.status</code> 不在 Webhook payload 中，需额外查询交易详情获取。它<strong>不参与冻结决策</strong>（冻结结果已由 Webhook 类型决定），只用于向运营解释「为什么」以及建议后续动作：</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th>子状态</th><th>入账</th><th>建议动作</th></tr></thead>
+    <tbody>
+      <tr><td><code>completed</code></td><td class="nw" style="color:var(--ok)">✅ 可以</td><td>已自动解冻，正常处理</td></tr>
+      <tr><td><code>counterpartyMismatchedData</code></td><td class="nw" style="color:var(--stop)">❌ 不可</td><td>调查数据差异，联系对手方或用户</td></tr>
+      <tr><td><code>counterpartyVaspNotFound</code></td><td class="nw" style="color:var(--stop)">❌ 不可</td><td>退回资金，通知用户</td></tr>
+      <tr><td><code>counterpartyVaspNotReachable</code></td><td class="nw" style="color:var(--stop)">❌ 不可</td><td>按回退流程处理</td></tr>
+      <tr><td><code>counterpartyVaspGeneralDecline</code></td><td class="nw" style="color:var(--stop)">❌ 不可</td><td>按合规流程处理</td></tr>
+      <tr><td><code>awaitingCounterparty</code></td><td class="nw" style="color:var(--warn)">⏳ 暂缓</td><td>保持冻结，等待对手方响应</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4><span class="n">7.5</span>手动入金检查</h4>
+  <p>控制台「入金检查」面板分两步，用于自动流程未覆盖或需人工核对的入金。</p>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  A["Step A 灵活查询&lt;br/&gt;GET /api/tr/txns/query-inbound"] --&gt; A1{"是否查到已存在的&lt;br/&gt;入金 TR 记录"}
+  A1 --&gt;|"查到"| AE["人工核对即可 · 无需提交"]
+  A1 --&gt;|"查不到"| B["Step B 手动创建&lt;br/&gt;POST /api/tr/txns/inbound"]
+
+  B --&gt; B0["解析 / 创建受益方 Applicant&lt;br/&gt;固定按 company 类型"]
+  B0 --&gt; B1{"发送方钱包是否登记在&lt;br/&gt;交易对手地址簿"}
+  B1 --&gt;|"已登记"| B2["附上已知身份&lt;br/&gt;调直接 API 创建入金 TR"]
+  B1 --&gt;|"未登记"| B3["跳过直接 API&lt;br/&gt;直接生成 WebSDK 链接&lt;br/&gt;reason = sender_not_in_directory"]
+  B3 --&gt; B4["按 userId 反查已登记客户的&lt;br/&gt;notify_email 发信&lt;br/&gt;查不到则链接留在响应体供人工发送"]
+  B2 --&gt; P["成败均写入&lt;br/&gt;travel_rule_inbound_check_submissions"]
+  B3 --&gt; P
+</pre>
+    </div>
+    <figcaption><b>图 12</b> — 手动入金两步流程。Step A 的查询条件可任意组合，不强制任何字段齐全。</figcaption>
+  </figure>
+  <div class="note">
+    <span class="lbl">设计理由</span>
+    <p>发送方未登记时<strong>提前跳过直接 API</strong>：此时我们对发送方一无所知，直接提交大概率只换来一次 <code>onHold</code>（"Not enough counterparty data"），再等 onHold 补救逻辑事后生成链接——不如提前判断，省掉「提交 → onHold → 事后补救」这趟往返。判定依据是服务端自查地址簿，不看前端是否点过「从地址簿选择」。</p>
+    <p><code>paymentTxnId</code>（链上交易哈希）在两条路径上<strong>均为必填</strong>：Sumsub 官方文档规定它是 After Deposit 场景的必填字段，不因为走 SDK 就放松。</p>
+  </div>
+
+  <h4>功能需求</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>编号</th><th>需求</th><th>验收口径</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-I-01</td><td>命中已批准的对手方预检记录时直接放行</td><td>不冻结、不重复提交 TR，产生监控记录与通知</td></tr>
+      <tr><td class="id">F-I-02</td><td>命中未通过的预检记录时立即冻结并标记合规违规</td><td><code>complianceFlag=true</code>，前端须醒目提示人工处置</td></tr>
+      <tr><td class="id">F-I-03</td><td>未命中预检的入金走 After Deposit 自主提交</td><td>先查重，已存在 TR 则不重复创建也不冻结</td></tr>
+      <tr><td class="id">F-I-04</td><td>冻结先于任何触发 Sumsub 回调的调用</td><td>freeze-store 中 <code>fb:{txnId}</code> 键在提交前已存在</td></tr>
+      <tr><td class="id">F-I-05</td><td>收款地址命中已登记客户时复用其身份</td><td>不再生成 <code>fb_${txnId}</code> 匿名占位 Applicant</td></tr>
+      <tr><td class="id">F-I-06</td><td>发送方命中地址簿时附带完整对手方身份</td><td>不要求该条目已关联本公司客户</td></tr>
+      <tr><td class="id">F-I-07</td><td>直接 API 失败时降级 WebSDK</td><td>2xx 一律视为成功，<code>onHold</code> 不触发降级</td></tr>
+      <tr><td class="id">F-I-08</td><td>审核通过后自动解冻</td><td>其余四类结果保持冻结并记录子状态</td></tr>
+      <tr><td class="id">F-I-09</td><td>手动入金 Step A 支持任意字段组合查询</td><td>未提供的条件直接省略，不强制字段齐全</td></tr>
+      <tr><td class="id">F-I-10</td><td>手动入金 Step B 成败均落库</td><td>与手动出金历史记录接口对称</td></tr>
+      <tr><td class="id">F-I-11</td><td>运营可手动冻结／解冻任意交易</td><td>不依赖 freeze-store 映射，按 <code>fbTxnId</code> 直接调用 Fireblocks</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="notify">
+  <h3><span class="n">§8</span>通知邮件矩阵</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>场景</th><th>收件人</th><th>触发时机</th></tr></thead>
+    <tbody>
+      <tr><td>出金需客户补录</td><td>客户 <code>notify_email</code>，未登记则回退推断邮箱</td><td>受益人档案未命中，WebSDK 链接生成成功</td></tr>
+      <tr><td>入金需客户补录</td><td>同上</td><td>直接 API 失败、降级 WebSDK 成功</td></tr>
+      <tr><td>onHold 补救链接</td><td>反查到的已登记客户</td><td><code>applicantKytOnHold</code>，同一 <code>kytTxnId</code> 只发一次</td></tr>
+      <tr><td>TR 结果通知</td><td>客户 <code>notify_email</code></td><td><code>applicantKytTxnApproved</code> / <code>Rejected</code>，已发送过则跳过</td></tr>
+      <tr><td>出金完成通知</td><td>客户</td><td>链上哈希补录成功且方向为出金</td></tr>
+      <tr><td>提交失败告警</td><td>内部合规邮箱</td><td>四个提交入口任一失败</td></tr>
+      <tr><td>Vault 未绑定告警</td><td><code>DEFAULT_NOTIFY_EMAIL</code></td><td>资产新增但 Workspace 下客户数不为 1</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>通知邮箱字段支持英文分号分隔的多收件人。发信通道为 SMTP 或 Microsoft Graph，由邮件配置决定。</p>
+</section>
+
+<section id="nfr">
+  <h3><span class="n">§9</span>非功能需求与约束</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>维度</th><th>要求</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><strong>幂等性</strong></td><td>Fireblocks Webhook 以 <code>INSERT ... ON CONFLICT DO NOTHING</code> 原子认领事件，同时防住顺序重发与并发重复投递。<code>eventKey</code> 按事件语义构造，新旧两种 payload 格式折叠为同一 key。</td></tr>
+      <tr><td class="nw"><strong>响应时延</strong></td><td>两个 Webhook 入口均<strong>先返回 200 再异步处理</strong>，避免上游因超时重发。</td></tr>
+      <tr><td class="nw"><strong>失败语义</strong></td><td>处理失败标记为 <code>error</code> 而非删除认领记录，不自动重试；重跑需从上游侧重发 Webhook。</td></tr>
+      <tr><td class="nw"><strong>降级</strong></td><td>数据库未配置时，缓存查询、历史记录写入等均静默跳过，不阻断主流程；内存 freeze-store 是当前请求内驱动解冻的真正依据。</td></tr>
+      <tr><td class="nw"><strong>密钥管理</strong></td><td>Sumsub <code>secretKey</code> / <code>webhookSecret</code> 与 Fireblocks RSA 私钥均以 AES-256-GCM 加密落库，接口一律掩码返回。</td></tr>
+      <tr><td class="nw"><strong>租户隔离</strong></td><td>地址簿条目按 <code>client_id</code> 打标签，写入与查询必须在同一 <code>runWithClientId</code> 作用域内，否则隔离失效。</td></tr>
+      <tr><td class="nw"><strong>Webhook 验证</strong></td><td>Fireblocks Workspace Webhook <strong>不携带任何签名头</strong>，改以 payload 中的 <code>webhookId</code> 与 Workspace 登记值比对。功能上接近共享密钥而非密码学签名，但强制执行：查不到或对不上一律拒绝。Sumsub Webhook 按 <code>(clientId, sandboxMode)</code> 精确定位凭证后做 HMAC 校验，不匹配返回 403。</td></tr>
+      <tr><td class="nw"><strong>鉴权</strong></td><td><code>AUTH_ENABLED=true</code> 时全站（含静态页面）走 session 登录墙 + 操作审计；关闭时启动日志打印醒目告警。</td></tr>
+      <tr><td class="nw"><strong>可观测性</strong></td><td>每条 TR 相关 Webhook 独立落一行状态事件（不覆盖），支持按方向／类型／各类 ID 跨交易分页浏览。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ PART II ══════════════════ -->
+<div class="part-open">
+  <div class="pn">第二部分</div>
+  <h2>接口参考</h2>
+  <p>平台对外暴露的全部 HTTP 接口，按功能域分组。所有路径均为服务根路径下的相对路径。</p>
+</div>
+
+<section id="api-conv">
+  <h3><span class="n">§10</span>通用约定</h3>
+
+  <h4>认证</h4>
+  <p><code>AUTH_ENABLED=true</code> 时，除 <code>/auth/*</code>、两个 Webhook 入口与 <code>/health</code> 外的所有请求都需要有效 session cookie。会话为滑动过期（每次请求刷新），实现「闲置 N 分钟自动登出」。</p>
+
+  <h4>响应包络</h4>
+  <pre class="code"><span class="c">// 成功</span>
+{ "success": true, "data": { ... } }
+
+<span class="c">// 列表类接口额外带分页字段</span>
+{ "success": true, "data": [ ... ], "total": 128, "page": 1, "pageSize": 20 }
+
+<span class="c">// 失败</span>
+{ "success": false, "error": "&lt;消息或上游原始响应体&gt;" }</pre>
+  <p>业务异常默认返回 HTTP 500 并把上游原始错误体透传到 <code>error</code>；参数校验类错误返回 400。「测试连接」类接口是例外——鉴权成功或失败都返回 200，因为那是一次测试的正常结果而非服务端错误。</p>
+
+  <h4>凭证选择</h4>
+  <p>需要调用 Sumsub 的接口接受 <code>topBarCredentialId</code> 参数（POST 走 body，GET 走 query）。解析规则见 §4.3；解析失败直接报错。</p>
+
+  <h4>交易 ID 解析</h4>
+  <p><code>/api/tr/txns/:txnId</code> 系列接口的 <code>:txnId</code> 既可以是 Sumsub 内部 ID（<code>kytTxnId</code>），也可以是提交时使用的外部 <code>txnId</code>。后者按三步解析：</p>
+  <ol>
+    <li>查本地 <code>travel_rule_direct_submissions</code>（手动出金）。</li>
+    <li>查本地 <code>travel_rule_inbound_check_submissions</code>（手动入金）。</li>
+    <li>调 Sumsub <code>GET /resources/kyt/txns/-;data.txnId={txnId}/one</code> 反查。</li>
+  </ol>
+  <p>三步都未命中则原样传给 Sumsub，让其自身错误照常返回。</p>
+</section>
+
+<section id="api-cred">
+  <h3><span class="n">§11</span>Sumsub 凭证</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/credentials</span></p></td><td>列出全部凭证（掩码）。<code>?activeOnly=1</code> 只返回启用中的。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/credentials</span></p></td><td>新增。body：<code>clientId</code>, <code>env</code>, <code>appToken</code>, <code>secretKey</code>, <code>label?</code>, <code>apiUrl?</code>, <code>webhookSecret?</code>, <code>isDefault?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/tr/credentials/:id</span></p></td><td>更新。<code>secretKey</code> / <code>webhookSecret</code> 留空或不传代表不修改。</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/tr/credentials/:id</span></p></td><td>硬删除。仍被 Fireblocks Workspace 绑定时报错。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/credentials/test-connectivity</span></p></td><td>测试尚未保存的 <code>appToken</code>/<code>secretKey</code>。恒返回 200 + <code>{ ok }</code>。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/meta</span></p></td><td>可用环境列表、默认环境、Travel Rule level 列表。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-ws">
+  <h3><span class="n">§12</span>Fireblocks Workspace</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/workspaces</span></p></td><td>列出已配置 Workspace（<code>apiKey</code> 脱敏），附带各自绑定的 Sumsub 凭证概要；<code>sumsubCredential: null</code> 代表未绑定。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/workspaces</span></p></td><td>新增／更新。body：<code>id</code>, <code>apiKey</code>, <code>secretKeyPem</code>, <code>label?</code>, <code>webhookId?</code>。<strong>先探测 Fireblocks 鉴权</strong>，失败返回 400 且不写库；成功后自动触发 Vault 与白名单同步，结果附在 <code>vaultSync</code> / <code>whitelistSync</code>。</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/fireblocks/workspaces/:id</span></p></td><td>改 <code>label</code>，和／或补录 <code>webhookId</code>。不动 <code>apiKey</code> 与私钥。</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/fireblocks/workspaces/:id</span></p></td><td>删除凭证并按 §4.7 级联清理。响应含 <code>cleanup</code> 与 <code>warnings</code>。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/workspaces/:id/test-connectivity</span></p></td><td>轻量只读探测已保存凭证。恒返回 200 + <code>{ ok }</code>。<code>(default)</code> 为默认单 Workspace 凭证的合成 id。</td></tr>
+      <tr><td><p class="ep"><span class="verb put">PUT</span><span class="path">/api/fireblocks/workspaces/:workspaceId/sumsub-binding</span></p></td><td>绑定 Sumsub 凭证。body：<code>credentialId</code>，须指向存在且启用中的凭证。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/workspaces/alerts</span></p></td><td>最近收到的、<code>workspaceId</code> 未登记的 Webhook 事件告警。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-addr">
+  <h3><span class="n">§13</span>地址缓存</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/vault-addresses/sync</span></p></td><td>全量同步指定 Workspace 的 Vault 账户+资产地址。body：<code>workspaceId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/vault-addresses</span></p></td><td>分页列出缓存地址。query：<code>workspaceId?</code>, <code>page?</code>（默认 1）, <code>pageSize?</code>（默认 20）。传大 <code>pageSize</code> 可一次取全，供绑定选择器使用。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/vault-addresses/:id/unbind</span></p></td><td>清除缓存行的归属标记（<code>bound_external_user_id</code> 置空）。<strong>不触碰</strong>实际的 Payment 绑定记录，也不调 Sumsub。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/whitelist-addresses/sync</span></p></td><td>全量同步 External + Internal Wallet 地址，并联动写入交易对手地址簿。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/whitelist-addresses</span></p></td><td>分页列出白名单缓存。<code>workspaceId=__default__</code> 代表默认单 Workspace 凭证。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/vault-asset-events</span></p></td><td>最近 50 条 <code>vault_account.asset.added</code> 处理结果（含自动绑定结论）。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/whitelist-wallet-events</span></p></td><td>最近 50 条 <code>*_wallet.asset.added</code> 处理结果。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-client">
+  <h3><span class="n">§14</span>本公司客户</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients</span></p></td><td>标准创建。body：<code>externalUserId</code>, <code>fireblocksWorkspaceId</code>, <code>levelName</code>, <code>companyName</code>, <code>country</code>, <code>registrationNumber?</code>, <code>notifyEmail?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/ingest</span></p></td><td>免 KYB 添加。字段同上，另可带 <code>incorporatedOn?</code>, <code>email?</code>, <code>phone?</code>, <code>website?</code>。<code>levelName</code> 必须是企业 KYB 专用 level。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/lookup/:applicantId</span></p></td><td>导入前预览。只读，返回 applicant 详情 + <code>alreadyImported</code> 标记。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/import</span></p></td><td>导入已有 Applicant。body：<code>applicantId</code>, <code>fireblocksWorkspaceId</code>, <code>notifyEmail?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients</span></p></td><td>客户列表。query：<code>env?</code>, <code>status?</code>, <code>limit?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/:id</span></p></td><td>客户详情。</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/company-clients/:id</span></p></td><td>修改 <code>notifyEmail</code> / <code>status</code> / <code>fireblocksWorkspaceId</code>。</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/company-clients/:id</span></p></td><td>硬删除，级联清理绑定与事件历史，解除地址簿关联。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/:id/refresh-kyb</span></p></td><td>直接查 Sumsub 刷新 KYB 状态，不等 Webhook。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/:id/vaults</span></p></td><td>绑定支付方式。body：<code>paymentType?</code>（默认 <code>cryptoWallet</code>）, <code>vaultAccountId?</code>, <code>address?</code>, <code>currencyCode?</code>, <code>cryptoChain?</code>, <code>fullName?</code>, <code>validUntil?</code>, <code>subType?</code>, <code>externalId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/:id/vaults/bind-from-cache</span></p></td><td>从缓存批量绑定。body：<code>vaultAddressIds: number[]</code>。逐条返回结果。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/:id/vaults</span></p></td><td>绑定列表。</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/company-clients/:id/vaults/:vaultId</span></p></td><td>解绑。仅删本地登记表，不联动 Sumsub。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/websdk-link</span></p></td><td>生成 WebSDK Permalink。body：<code>userId</code>, <code>levelName</code>, <code>ttlInSecs?</code>。<code>levelName</code> 须与创建客户时一致。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/automation-events</span></p></td><td>出金自动化事件监控。query：<code>matchStatus?</code>, <code>trOutcome?</code>, <code>companyClientId?</code>, <code>workspaceId?</code>, <code>limit?</code>, <code>offset?</code>。<code>data</code> 为裸数组，<code>total</code> 平级返回。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-cp">
+  <h3><span class="n">§15</span>交易对手地址簿</h3>
+  <p>纯本地表 CRUD，不调用任何 Sumsub 接口。新条目的 <code>env</code> 与租户标签由凭证解析结果决定。</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/counterparties</span></p></td><td>新增。body：<code>counterpartyType</code>, <code>counterpartyInfo</code>, <code>walletAddress</code>, <code>label?</code>, <code>currencyCode?</code>, <code>cryptoChain?</code>, <code>vaspInternalId?</code>, <code>fireblocksWorkspaceId?</code>, <code>companyClientId?</code>, <code>ceo?</code>, <code>notes?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/counterparties</span></p></td><td>列表。不传 <code>page</code> 时返回全量（供下拉框）；传 <code>page</code> 时分页并附 <code>total</code>。query：<code>workspaceId?</code>, <code>companyClientId?</code>, <code>type?</code>, <code>env?</code>, <code>q?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/counterparties/:id</span></p></td><td>详情。</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/counterparties/:id</span></p></td><td>编辑，含关联／解除本公司客户。</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/counterparties/:id</span></p></td><td>删除。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-tr">
+  <h3><span class="n">§16</span>Travel Rule 提交与查询</h3>
+
+  <h4>出金</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/direct-submit</span></p></td><td><span class="tag manual">手动出金</span>直接提交，跳过 SDK。必填：<code>applicantExternalUserId</code>, <code>applicantWallet</code>, <code>counterpartyWallet</code>, <code>amount</code>, <code>currencyCode</code>；<code>company</code> 类型另需 <code>fullName</code>，<code>individual</code> 另需 <code>firstName</code>+<code>lastName</code>。传 <code>applicantId</code> 时改走已存在 Applicant 端点。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/direct-submit/history</span></p></td><td>手动出金历史。query：<code>scenario?</code>, <code>env?</code>, <code>direction?</code>, <code>applicantExternalUserId?</code>, <code>success?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/init/out</span></p></td><td>出金 WebSDK Token。必填 <code>userId</code>, <code>applicantWalletAddress</code>, <code>counterpartyWalletAddress</code>, <code>amount</code>, <code>currencyCode</code>。传 <code>email</code> 时自动发信。本接口<strong>不做</strong> Applicant 创建／查找，传 <code>applicantId</code> 仅用于响应回显。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>入金</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/query-inbound</span></p></td><td><span class="tag manual">Step A</span>灵活查询。query 可任意组合：<code>paymentTxnId?</code>, <code>beneficiaryWallet?</code>, <code>counterpartyWallet?</code>, <code>currencyCode?</code>, <code>cryptoChain?</code>, <code>amountMin?</code>, <code>amountMax?</code>, <code>txnDateFrom?</code>, <code>txnDateTo?</code>, <code>limit?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/inbound</span></p></td><td><span class="tag manual">Step B</span>手动创建入金 TR。必填：<code>userId</code>, <code>toWallet</code>, <code>fromWallet</code>, <code>amount</code>, <code>currencyCode</code>, <code>paymentTxnId</code>。发送方未登记地址簿时自动改走 WebSDK，响应带 <code>_reason: "sender_not_in_directory"</code>。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/inbound/history</span></p></td><td>手动入金历史。query：<code>env?</code>, <code>success?</code>, <code>beneficiaryExternalUserId?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/init/in</span></p></td><td>入金 WebSDK Token。必填 <code>userId</code>, <code>beneficiaryTxnId</code>。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>交易查询与处置</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns</span></p></td><td>交易列表。query：<code>limit</code>, <code>offset</code>, <code>direction?</code>, <code>wallet?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/:txnId</span></p></td><td>单条详情。<code>:txnId</code> 按 §10 解析。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/:txnId/status</span></p></td><td>提取 <code>reviewStatus</code> / <code>reviewAnswer</code> / <code>score</code> / <code>txnInactive</code>。Sumsub 并无独立的 status 端点，此处由交易详情提取，并落一条 <code>status_query</code> 事件。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/:txnId/status-history</span></p></td><td>本地记录的状态事件历史（Webhook／查询／审批／拒绝／链接生成）。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/approve</span></p></td><td>人工审批通过（<code>reviewAnswer=GREEN</code>）。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/reject</span></p></td><td>人工拒绝（<code>reviewAnswer=RED</code>）。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/websdk-link</span></p></td><td>为 onHold 交易生成 WebSDK 链接。优先按 <code>applicantActionId</code> 生成绑定该 action 的链接，取不到则回退通用 Permalink。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/cancel</span></p></td><td>取消交易。适用于 TR 已完成但未广播上链；已广播应改用哈希补全。</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/tr/txns/:txnId/hash</span></p></td><td>补录链上哈希（<code>paymentTxnId</code>），使状态推进为 <code>finished</code>（异步生效）。出金方向同时触发完成通知邮件。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/status-events</span></p></td><td>跨交易的全量状态事件流。query：<code>direction?</code>, <code>webhookType?</code>, <code>kytTxnId?</code>, <code>applicantId?</code>, <code>fbTxnId?</code>, <code>txnId?</code>, <code>env?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/proxy</span></p></td><td>通用 Sumsub API 代理。body：<code>method</code>, <code>path</code>, <code>body?</code>。后端负责签名。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>钱包地址簿（Sumsub 侧）</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/wallet/import</span></p></td><td>批量导入钱包地址。body：<code>entries: [{ walletAddress?, walletAddressHash?, asset, chain }]</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/wallet/applicants/:applicantId/link</span></p></td><td>关联钱包地址到指定 Applicant。body：<code>externalId</code>, <code>data</code>, <code>institutionInfo?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/wallet/hash</span></p></td><td>按 Sumsub 规则生成地址 SHA-256 哈希。纯本地计算。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-freeze">
+  <h3><span class="n">§17</span>冻结与交易记录</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">端点</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/freeze</span></p></td><td>手工冻结。body：<code>fbTxnId</code>, <code>workspaceId?</code>。未传 <code>workspaceId</code> 时按 <code>fbTxnId</code> 从事件日志反查，仍无则回退默认凭证。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/unfreeze</span></p></td><td>手工解冻。同时更新完整历史表与活跃冻结队列影子表。</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/freeze/register</span></p></td><td>重启后恢复冻结记录到内存 store。body：<code>fbTxnId</code>, <code>kytTxnId?</code>, <code>applicantId?</code>, <code>frozenAt?</code>, <code>workspaceId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/transaction/:txId</span></p></td><td>查 Fireblocks 交易详情（含当前状态）。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/transactions</span></p></td><td>持久化的交易记录。query：<code>direction?</code>, <code>frozen?</code>, <code>env?</code>, <code>workspaceId?</code>, <code>q?</code>（<code>txnId</code>／钱包／邮箱模糊匹配）, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/incoming-requests</span></p></td><td>对手方发起的入金预检队列。query：<code>ownershipStatus?</code>, <code>trStatus?</code>, <code>workspaceId?</code>, <code>env?</code>, <code>q?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/incoming-requests/:kytTxnId/ownership</span></p></td><td>人工确认／拒绝钱包归属权。body：<code>confirmed: boolean</code>, <code>workspaceId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/resend-email</span></p></td><td>按事件索引重发通知邮件。body：<code>index</code>, <code>email?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/webhook/recent</span></p></td><td>最近 20 条 Fireblocks 事件（内存）。</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/webhook/recent</span></p></td><td>最近 20 条 Sumsub 事件（内存）。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-hook">
+  <h3><span class="n">§18</span>Webhook 入口</h3>
+
+  <h4><span class="n">18.1</span><span class="tag hook">入站</span> POST /api/fireblocks/webhook</h4>
+  <p>接收 raw body。处理顺序：</p>
+  <ol>
+    <li>立即返回 200，防止上游超时重发。</li>
+    <li>解析 payload，按 <code>workspaceId</code> 解析绑定的 Sumsub 凭证与 <code>env</code>。</li>
+    <li><strong>校验 <code>webhookId</code></strong> 与该 Workspace 登记值一致，否则拒绝处理。</li>
+    <li>按 <code>eventKey</code> 原子认领事件，已被认领则跳过。</li>
+    <li>分派到对应处理器，完成后标记 <code>done</code>；异常标记 <code>error</code>（不删除认领记录、不自动重试）。</li>
+  </ol>
+  <div class="tw">
+  <table>
+    <thead><tr><th>事件</th><th><code>eventKey</code></th><th>处理</th></tr></thead>
+    <tbody>
+      <tr><td><code>transaction.created</code><br><code>TRANSACTION_CREATED</code></td><td><code>create:{resourceId}</code></td><td>出金／入金主流程（§6.1、§7.1）</td></tr>
+      <tr><td><code>transaction.status.updated</code>（COMPLETED）</td><td><code>completed:{resourceId}</code></td><td>链上哈希回传（§6.4）</td></tr>
+      <tr><td><code>vault_account.asset.added</code></td><td><code>vault_asset:{accountId}:{assetId}</code></td><td>地址缓存 + 自动绑定（§4.6）</td></tr>
+      <tr><td><code>internal_wallet.asset.added</code><br><code>external_wallet.asset.added</code></td><td><code>wallet_asset:{walletId}:{assetId}</code></td><td>白名单缓存 + 地址簿 + 自动关联（§4.6）</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4><span class="n">18.2</span><span class="tag hook">入站</span> POST /api/tr/webhook</h4>
+  <p>接收 raw body。按 payload 的 <code>clientId</code> + <code>sandboxMode</code> 精确定位凭证，用其 <code>webhookSecret</code> 对原始字节做 HMAC 校验（<code>x-payload-digest</code> 头）。<strong>未匹配或校验失败一律返回 403</strong>，无静态密钥兜底。校验通过后立即 200，异步处理。</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th>事件类型</th><th>处理</th></tr></thead>
+    <tbody>
+      <tr><td><code>applicantKytTxnApproved</code></td><td>解冻联动、记录子状态、预检结果处理、场景1 结果通知、回填 <code>tr_status</code>、捕获受益人档案、通过通知邮件</td></tr>
+      <tr><td><code>applicantKytTxnRejected</code></td><td>保持冻结、记录子状态、回填 <code>tr_status</code>、拒绝通知邮件</td></tr>
+      <tr><td><code>applicantKytOnHold</code></td><td>保持冻结、记录子状态、预检 onHold 处理、onHold 自动补救（§6.3）、挂起通知邮件</td></tr>
+      <tr><td><code>applicantKytTxnAwaitingUser</code></td><td>保持冻结，记录 <code>awaitingCounterparty</code> 子状态</td></tr>
+      <tr><td><code>applicantKytTxnCreated</code></td><td>补全哈希回传／档案捕获／冻结记录三处的 <code>kytTxnId</code>；均未命中则视为对手方发起的入金预检并登记</td></tr>
+      <tr><td><code>applicantKytTxnDataChanged</code></td><td>刷新预检记录快照，不触发状态跳转</td></tr>
+      <tr><td><code>applicantCreated</code></td><td>Applicant 持久化流程第一步</td></tr>
+      <tr><td><code>applicantReviewed</code></td><td>Applicant 持久化流程第二步（仅 GREEN 写入）+ 更新本公司客户 <code>kyb_status</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>所有带 <code>kytTxnId</code> 的事件都会额外落一行状态事件记录，并补查交易详情以获取 <code>direction</code> 与 <code>travelRuleInfo.status</code>（查询失败静默降级，两字段留空）。</p>
+</section>
+
+<section id="api-upstream">
+  <h3><span class="n">§19</span>上游端点索引</h3>
+  <p>平台调用的外部端点，供排查与权限申请参考。</p>
+  <h4>Sumsub</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:52%">端点</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><code>POST /resources/applicants?levelName=</code></td><td>创建企业 Applicant（标准创建）</td></tr>
+      <tr><td><code>POST /resources/applicants/-/ingestCompleted?levelName=</code></td><td>免 KYB 导入，落地即 GREEN</td></tr>
+      <tr><td><code>GET /resources/applicants/{id}/one</code><br><code>GET /resources/applicants/-;externalUserId=.../one</code></td><td>查询 Applicant；后者亦用作最便宜的连通性探测</td></tr>
+      <tr><td><code>POST /resources/applicants/{id}/payments</code></td><td>绑定 Payment Method</td></tr>
+      <tr><td><code>POST /resources/applicants/{id}/kyt/txns/-/data</code></td><td>已存在 Applicant 的 TR 提交（出金分支1、入金 After Deposit）</td></tr>
+      <tr><td><code>POST /resources/applicants/-/kyt/txns/-/data?levelName=</code></td><td>无 Applicant 的 TR 提交（手动出金）</td></tr>
+      <tr><td><code>POST /resources/tr/sdk/init</code></td><td>Travel Rule WebSDK Token（出金分支2、入金降级、onHold 兜底）</td></tr>
+      <tr><td><code>POST /resources/sdkIntegrations/levels/-/websdkLink</code></td><td>生成外部 WebSDK 链接 / Permalink</td></tr>
+      <tr><td><code>GET /resources/kyt/txns/query/-;{filters}</code></td><td>按条件查询 TR 交易（查重、入金检查 Step A）</td></tr>
+      <tr><td><code>GET /resources/kyt/txns/{id}</code><br><code>GET /resources/kyt/txns/{id}/one</code></td><td>交易详情</td></tr>
+      <tr><td><code>GET /resources/kyt/txns/-;data.txnId={txnId}/one</code></td><td>按外部 <code>txnId</code> 反查 <code>kytTxnId</code></td></tr>
+      <tr><td><code>PATCH /resources/kyt/txns/{id}/data/info</code></td><td>补录链上哈希 <code>paymentTxnId</code></td></tr>
+      <tr><td><code>POST /resources/kyt/txns/{id}/review/status/completed</code></td><td>人工审批／拒绝</td></tr>
+      <tr><td><code>POST /resources/kyt/txns/{id}/ownership/{suffix}</code></td><td>钱包归属权确认／拒绝</td></tr>
+      <tr><td><code>POST /resources/api/tr/{id}/cancel</code></td><td>取消 TR 交易</td></tr>
+      <tr><td><code>POST /resources/kyt/walletAddress/import</code></td><td>Wallet Address Book 导入</td></tr>
+      <tr><td><code>GET /resources/api/tr/walletAddress?value=</code></td><td>Wallet Address Book 查重</td></tr>
+      <tr><td><code>GET /resources/applicantActions/{id}/one</code></td><td>查 Action 详情取 <code>levelName</code></td></tr>
+      <tr><td><code>POST /resources/accessTokens/sdk</code></td><td>KYC/KYB WebSDK AccessToken</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h4>Fireblocks</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:52%">端点</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /v1/vault/accounts_paged</code></td><td>枚举 Vault 账户；<code>?limit=1</code> 亦用作连通性探测</td></tr>
+      <tr><td><code>GET /v1/vault/accounts/{id}/{assetId}/addresses</code></td><td>查询 Vault 资产地址</td></tr>
+      <tr><td><code>GET /v1/external_wallets</code> · <code>/v1/internal_wallets</code></td><td>枚举白名单钱包</td></tr>
+      <tr><td><code>GET /v1/assets/{assetId}</code></td><td>资产详情（<code>blockchainId</code> / <code>onchain.name</code> / <code>assetClass</code>）</td></tr>
+      <tr><td><code>GET /v1/transactions/{txId}</code></td><td>交易详情</td></tr>
+      <tr><td><code>POST /v1/transactions/{txId}/freeze</code> · <code>/unfreeze</code></td><td>冻结／解冻</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ PART III ══════════════════ -->
+<div class="part-open">
+  <div class="pn">第三部分</div>
+  <h2>代码结构</h2>
+  <p>面向接手与评审：分层职责、文件清单、关键调用链与数据模型。</p>
+</div>
+
+<section id="arch">
+  <h3><span class="n">§20</span>分层架构</h3>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TB
+  subgraph L1["HTTP 层 · src/routes"]
+    R1["tr-routes"]
+    R2["fireblocks-routes"]
+    R3["company-client-routes"]
+    R4["counterparty-directory-routes"]
+    R5["wallet-routes"]
+  end
+  subgraph L2["编排层 · src/services（业务决策）"]
+    O1["fireblocks-transaction-service&lt;br/&gt;出入金主编排"]
+    O2["company-outbound-service&lt;br/&gt;出金场景1"]
+    O3["company-client-service&lt;br/&gt;客户与绑定"]
+    O4["incoming-transfer-service&lt;br/&gt;入金预检"]
+    O5["unhosted-wallet-service&lt;br/&gt;onHold 补救"]
+    O6["freeze-coordinator-service&lt;br/&gt;冻结解冻联动"]
+  end
+  subgraph L3["能力层 · src/services（客户端与持久化）"]
+    C1["sumsub-client · fireblocks-client"]
+    C2["*-persistence-service · db-client"]
+    C3["sumsub-credential-service&lt;br/&gt;fireblocks-workspace-service"]
+    C4["counterparty-directory-service&lt;br/&gt;地址缓存 services"]
+  end
+  subgraph L4["可复用模块 · modules/src（依赖注入，无项目耦合）"]
+    M1["sumsub-auth · fireblocks-auth"]
+    M2["travel-rule · applicant · wallet-address"]
+    M3["freeze-coordination · notification · vasp-directory"]
+  end
+  subgraph L5["基础设施"]
+    D[("PostgreSQL")]
+    S["SMTP / Microsoft Graph"]
+  end
+
+  L1 --&gt; L2
+  L2 --&gt; L3
+  L3 --&gt; L4
+  L3 --&gt; D
+  L4 --&gt; S
+</pre>
+    </div>
+    <figcaption><b>图 13</b> — 分层。路由只做解析与组装；<code>modules/</code> 不反向依赖 <code>src/</code>，可独立发布。</figcaption>
+  </figure>
+  <p>三条硬性约定：</p>
+  <ul>
+    <li><strong>路由不含业务逻辑。</strong><code>src/routes/*</code> 只负责解析请求、组装响应、包裹凭证上下文。</li>
+    <li><strong>编排层不依赖 Express。</strong>不接触 <code>req</code>/<code>res</code>，可被 CLI、消息队列等任意触发源直接调用。</li>
+    <li><strong><code>modules/</code> 单向依赖。</strong>模块内不 require <code>src/</code> 下任何项目专属代码；存储与事件日志通过依赖注入传入。</li>
+  </ul>
+</section>
+
+<section id="tree">
+  <h3><span class="n">§21</span>目录结构</h3>
+  <pre class="code">src/
+├── index.js                 <span class="c"># 应用入口：中间件、路由挂载、启动时缓存加载</span>
+├── config.js                <span class="c"># 配置中心，所有环境变量在此统一解析</span>
+├── routes/                  <span class="c"># HTTP 层</span>
+├── services/                <span class="c"># 编排层 + 能力层</span>
+├── middleware/              <span class="c"># 登录网关、操作审计</span>
+└── webhooks/                <span class="c"># Webhook payload 解析与签名校验</span>
+
+modules/                     <span class="c"># 可独立发布的能力模块（依赖注入）</span>
+├── index.js
+└── src/{sumsub-auth,fireblocks-auth,database,applicant,
+          travel-rule,wallet-address,counterparty-profile,
+          vasp-directory,freeze-coordination,notification}/
+
+docker/                      <span class="c"># PostgreSQL 初始化与迁移 SQL</span>
+public/                      <span class="c"># 原生 HTML/JS 控制台，无构建步骤</span>
+config/                      <span class="c"># 旧版 Workspace 文件配置（只读兜底）</span>
+auth/                        <span class="c"># 默认单 Workspace 的 RSA 私钥</span>
+scripts/                     <span class="c"># CLI 运维脚本</span>
+docs/                        <span class="c"># 本文档所在目录</span></pre>
+</section>
+
+<section id="files">
+  <h3><span class="n">§22</span>文件职责</h3>
+  <p>只列与本文三个功能域相关的文件。</p>
+
+  <h4>HTTP 层</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">文件</th><th>职责</th></tr></thead>
+    <tbody>
+      <tr><td><code>routes/tr-routes.js</code></td><td>Travel Rule 提交／查询／处置、Sumsub 凭证 CRUD、Sumsub Webhook 接收与分派</td></tr>
+      <tr><td><code>routes/fireblocks-routes.js</code></td><td>Fireblocks Webhook 接收与分派、Workspace CRUD、地址缓存同步、冻结／解冻、交易与预检队列查询</td></tr>
+      <tr><td><code>routes/company-client-routes.js</code></td><td>本公司客户 CRUD、三条创建路径、Vault/Payment 绑定、自动化事件监控</td></tr>
+      <tr><td><code>routes/counterparty-directory-routes.js</code></td><td>交易对手地址簿 CRUD</td></tr>
+      <tr><td><code>routes/wallet-routes.js</code></td><td>Sumsub Wallet Address Book 导入与 Applicant 关联</td></tr>
+      <tr><td><code>webhooks/fireblocks-signature.js</code></td><td>Fireblocks payload 解析（事件类型归一化、<code>workspaceId</code> / <code>webhookId</code> 提取）</td></tr>
+      <tr><td><code>webhooks/sumsub-signature.js</code></td><td>Sumsub HMAC 签名校验</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>编排层</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">文件</th><th>职责</th></tr></thead>
+    <tbody>
+      <tr><td><code>fireblocks-transaction-service.js</code></td><td><strong>核心。</strong>交易信息提取与地址解析、内部转账识别、入金预检匹配、入金 After Deposit 全流程、出金通用分支1／2</td></tr>
+      <tr><td><code>company-outbound-service.js</code></td><td>出金场景1：已登记客户的全自动提交、地址簿回退、WebSDK 兜底、结果通知</td></tr>
+      <tr><td><code>company-client-service.js</code></td><td>客户三条创建路径、KYB 刷新、支付方式绑定（含 Wallet Address Book）、<code>vault_account.asset.added</code> 自动绑定</td></tr>
+      <tr><td><code>direct-submission-service.js</code></td><td>手动出金：请求体组装、两条 Sumsub 端点分派、成败落库</td></tr>
+      <tr><td><code>inbound-check-submission-service.js</code></td><td>手动入金 Step B 的提交记录持久化</td></tr>
+      <tr><td><code>incoming-transfer-service.js</code></td><td>对手方发起的入金预检：登记、归属确认、结果处理</td></tr>
+      <tr><td><code>unhosted-wallet-service.js</code></td><td>onHold 自动补救：两级链接生成、收件人解析、去重发送</td></tr>
+      <tr><td><code>freeze-coordinator-service.js</code></td><td>TR 状态变更 → 冻结／解冻联动，子状态记录</td></tr>
+      <tr><td><code>tr-hash-sync-service.js</code></td><td>链上哈希回传：待同步登记、<code>kytTxnId</code> 补全、COMPLETED 触发</td></tr>
+      <tr><td><code>counterparty-profile-capture-service.js</code></td><td>WebSDK 完成后捕获受益人身份 + VASP，写入地址簿</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>能力层</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">文件</th><th>职责</th></tr></thead>
+    <tbody>
+      <tr><td><code>sumsub-credential-service.js</code></td><td>凭证 CRUD、加解密、按 <code>(clientId,env)</code>／<code>id</code>／默认／Workspace 四种方式解析、Workspace 绑定</td></tr>
+      <tr><td><code>sumsub-credential-resolver.js</code></td><td>手动操作的两档解析：页面顶部选择 → 系统默认</td></tr>
+      <tr><td><code>sumsub-request-context.js</code></td><td><code>AsyncLocalStorage</code> 承载当前租户 <code>clientId</code></td></tr>
+      <tr><td><code>sumsub-client.js</code></td><td>Sumsub HTTP 客户端，按上下文动态选择凭证并签名</td></tr>
+      <tr><td><code>fireblocks-workspace-service.js</code></td><td>Workspace CRUD、私钥加解密、同步内存缓存、旧文件配置只读兜底</td></tr>
+      <tr><td><code>fireblocks-client.js</code></td><td>Fireblocks HTTP 客户端，按 <code>workspaceId</code> 解析凭证、服务实例缓存与失效</td></tr>
+      <tr><td><code>fireblocks-vault-address-service.js</code></td><td>Vault 地址缓存：全量同步、增量 upsert、归属标记、按 Workspace 清理</td></tr>
+      <tr><td><code>fireblocks-whitelist-address-service.js</code></td><td>白名单缓存：同步、过期清理、地址簿联动、<code>*_wallet.asset.added</code> 自动关联</td></tr>
+      <tr><td><code>counterparty-directory-service.js</code></td><td>地址簿三档来源的读写与匹配（<code>findEntryByWallet</code> / <code>findVerifiedProfile</code>）</td></tr>
+      <tr><td><code>company-client-persistence-service.js</code></td><td>客户与绑定表读写、<code>findClientByVaultOrAddress</code> 等匹配查询、级联删除</td></tr>
+      <tr><td><code>freeze-store.js</code></td><td>进程内冻结映射，键为 <code>fb:{txnId}</code> / <code>kytTxnId</code> / <code>app:{applicantId}</code></td></tr>
+      <tr><td><code>credential-crypto.js</code></td><td>AES-256-GCM 加解密</td></tr>
+      <tr><td><code>db-client.js</code></td><td>PostgreSQL 连接池 + <code>isConfigured()</code> 降级判断</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="chains">
+  <h3><span class="n">§23</span>关键调用链</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>入口</th><th>调用链</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="nw"><span class="tag auto">自动出金</span></td>
+        <td><code>fireblocks-routes</code> → <code>txnService.handleTransactionCreated</code> → <code>extractTxnInfo</code>（地址缓存／实时 API）→ <code>companyOutboundService.tryHandle</code> → <code>counterpartyDirectoryService.findVerifiedProfile</code> ／ <code>findEntryByWallet</code> → <code>trService.submitTravelRuleAutomated</code> 或 <code>initWebSDKToken</code> → <code>trHashSync.registerPendingSync</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag auto">自动入金</span></td>
+        <td><code>fireblocks-routes</code> → <code>handleTransactionCreated</code> → <code>incomingRequestPersist.findMatch</code> → <code>companyClientPersist.findClientByVaultOrAddress</code> → <code>counterpartyDirectory.findEntryByWallet</code> → <code>trService.findInboundTxn</code> → <code>fbClient.freezeTransaction</code> → <code>trService.createInboundTravelRule</code>（失败降级 <code>initInboundWebSDK</code>）</td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag manual">手动出金</span></td>
+        <td><code>tr-routes /direct-submit</code> → <code>withResolvedCredential</code> → <code>directSubmission.submitDirect</code> → Sumsub → <code>persistAttempt</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag manual">手动入金</span></td>
+        <td><code>tr-routes /txns/inbound</code> → <code>applicantService.getOrCreateApplicant</code>（company）→ <code>counterpartyDirectory.findEntryByWallet</code> → <code>createInboundTravelRule</code> 或 <code>initInboundWebSDK</code> → <code>inboundCheckSubmission.persistAttempt</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag hook">解冻</span></td>
+        <td><code>tr-routes /webhook</code> → <code>handleTrWebhookPayload</code> → <code>freezeCoordinator.handleTrStatusChange</code> → <code>freezeStore</code> 匹配 → <code>fbClient.unfreezeTransaction</code> → <code>inboundFreezePersist.markUnfrozen</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag auto">自动绑定</span></td>
+        <td><code>fireblocks-routes</code> → <code>companyClientService.handleVaultAssetAddedWebhook</code> → <code>vaultAddressService.upsertFromAssetAddedEvent</code> → <code>findExistingVaultAssetBinding</code> → <code>listClientsByWorkspace</code> → <code>addVaultBinding</code> → <code>vaultAddressService.setOwner</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag manual">客户创建</span></td>
+        <td><code>company-client-routes</code> → <code>withResolvedCredential</code> → <code>companyClientService.createClient</code> ／ <code>ingestCompanyClient</code> ／ <code>importClient</code> → <code>applicantService</code> → <code>companyClientPersist.createClient</code> → <code>markApplicantCreated</code> → <code>refreshKybStatus</code></td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="data">
+  <h3><span class="n">§24</span>数据模型</h3>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'12px'}}}%%
+erDiagram
+  sumsub_credentials ||--o{ fireblocks_workspace_sumsub_bindings : "被绑定"
+  fireblocks_workspaces ||--o| fireblocks_workspace_sumsub_bindings : "绑定一组凭证"
+  fireblocks_workspaces ||--o{ fireblocks_vault_addresses : "Vault 地址缓存"
+  fireblocks_workspaces ||--o{ fireblocks_whitelisted_addresses : "白名单缓存"
+  fireblocks_workspaces ||--o{ travel_rule_company_clients : "归属"
+  travel_rule_company_clients ||--o{ travel_rule_company_client_vaults : "支付方式绑定"
+  travel_rule_company_clients ||--o{ travel_rule_automation_events : "自动化事件"
+  travel_rule_company_clients ||--o{ travel_rule_counterparty_directory : "关联对手方"
+  travel_rule_fireblocks_transactions ||--o| travel_rule_inbound_freezes : "冻结记录"
+  travel_rule_fireblocks_transactions ||--o| travel_rule_hash_sync_pending : "待回传哈希"
+  travel_rule_status_events }o--|| travel_rule_fireblocks_transactions : "按 kytTxnId 关联"
+
+  sumsub_credentials {
+    int id PK
+    string client_id
+    string env
+    text secret_key_enc
+    bool is_default
+  }
+  fireblocks_workspaces {
+    string id PK
+    string api_key
+    text secret_key_pem_enc
+    string webhook_id
+  }
+  travel_rule_company_clients {
+    int id PK
+    string external_user_id UK
+    string fireblocks_workspace_id
+    string sumsub_applicant_id UK
+    jsonb company_info
+    string kyb_status
+    string notify_email
+  }
+  travel_rule_company_client_vaults {
+    int id PK
+    int company_client_id FK
+    string payment_type
+    string fireblocks_vault_account_id
+    string address
+    string currency_code
+  }
+  travel_rule_counterparty_directory {
+    int id PK
+    string wallet_address
+    string source
+    jsonb counterparty_info
+    string vasp_internal_id
+    int company_client_id FK
+  }
+</pre>
+    </div>
+    <figcaption><b>图 14</b> — 核心数据模型。Workspace 与凭证之间没有外键，靠 <code>workspace_id</code> 字符串约定关联。</figcaption>
+  </figure>
+
+  <h4>数据表清单</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">表</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><code>sumsub_credentials</code></td><td>多租户 Sumsub 凭证，唯一键 <code>(client_id, env)</code>，部分唯一索引保证至多一条默认</td></tr>
+      <tr><td><code>fireblocks_workspaces</code></td><td>Workspace 凭证，私钥加密存储，含 <code>webhook_id</code></td></tr>
+      <tr><td><code>fireblocks_workspace_sumsub_bindings</code></td><td>Workspace → Sumsub 凭证绑定</td></tr>
+      <tr><td><code>fireblocks_vault_addresses</code></td><td>Vault 地址缓存，唯一键 <code>(address, asset_id, workspace_id)</code></td></tr>
+      <tr><td><code>fireblocks_whitelisted_addresses</code></td><td>白名单钱包地址缓存</td></tr>
+      <tr><td><code>fireblocks_webhook_events</code></td><td>Webhook 事件认领表，实现幂等</td></tr>
+      <tr><td><code>travel_rule_company_clients</code></td><td>本公司客户登记</td></tr>
+      <tr><td><code>travel_rule_company_client_vaults</code></td><td>客户 ↔ 支付方式绑定，唯一约束按 asset 维度加固</td></tr>
+      <tr><td><code>travel_rule_counterparty_directory</code></td><td>交易对手地址簿，<code>source</code> 区分三档可信度，按 <code>client_id</code> 租户隔离</td></tr>
+      <tr><td><code>travel_rule_automation_events</code></td><td>出金自动化监控日志，<code>match_status</code> 记录匹配来源</td></tr>
+      <tr><td><code>travel_rule_fireblocks_transactions</code></td><td>交易审计表，出入金共用</td></tr>
+      <tr><td><code>travel_rule_direct_submissions</code></td><td>手动出金历史</td></tr>
+      <tr><td><code>travel_rule_inbound_check_submissions</code></td><td>手动入金 Step B 历史</td></tr>
+      <tr><td><code>travel_rule_inbound_freezes</code></td><td>活跃冻结队列影子表，供重启后重建内存 store</td></tr>
+      <tr><td><code>travel_rule_hash_sync_pending</code></td><td>待回传链上哈希，按 <code>fb_txn_id</code> 主键，不区分方向</td></tr>
+      <tr><td><code>travel_rule_counterparty_capture_pending</code></td><td>待捕获受益人档案</td></tr>
+      <tr><td><code>travel_rule_incoming_requests</code></td><td>对手方发起的入金预检队列</td></tr>
+      <tr><td><code>travel_rule_status_events</code></td><td>TR 状态事件流，每条 Webhook 独立一行，不覆盖</td></tr>
+      <tr><td><code>travel_rule_applicants</code></td><td>已批准 Applicant 登记表</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="ext">
+  <h3><span class="n">§25</span>扩展点与编码约定</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>约定</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><strong>新增自动化场景</strong></td><td><code>travel_rule_automation_events.scenario</code> 已为多场景预留（当前只写入 <code>company_out_company</code>），同一张表与同一套监控面板可直接复用。</td></tr>
+      <tr><td class="nw"><strong>新增支付方式类型</strong></td><td>在 <code>validatePaymentFields()</code> 与 <code>buildSumsubPaymentData()</code> 各加一个分支即可，三条绑定路径自动继承。</td></tr>
+      <tr><td class="nw"><strong>凭证上下文</strong></td><td>任何会调用 Sumsub 或读写租户隔离数据的代码，必须运行在 <code>requestContext.runWithClientId()</code> 作用域内；写入与查询必须在<strong>同一</strong>作用域，否则隔离失效。</td></tr>
+      <tr><td class="nw"><strong>best-effort 写入</strong></td><td>审计／缓存／通知类写入一律 <code>try/catch</code> 吞掉异常并 <code>console.warn</code>，绝不影响主流程返回值。</td></tr>
+      <tr><td class="nw"><strong>数据库降级</strong></td><td>所有持久化服务入口先判 <code>dbClient.isConfigured()</code>，未配置时静默返回空值。</td></tr>
+      <tr><td class="nw"><strong>SQL 迁移</strong></td><td>每个特性一个独立 <code>docker/init_*.sql</code>，一律 <code>CREATE TABLE IF NOT EXISTS</code> / <code>ADD COLUMN IF NOT EXISTS</code>，可对已初始化库重复执行。</td></tr>
+      <tr><td class="nw"><strong>注释语言</strong></td><td>代码注释中英双语并列，中文在前。涉及决策的注释须写明「为什么」与确认日期。</td></tr>
+      <tr><td class="nw"><strong>热更新</strong></td><td><code>public/</code> 静态资源改动无需重启；<code>src/</code> 改动需重启进程（Node <code>require()</code> 缓存）。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<footer>
+  Travel Rule 平台规格书 · 基于 main @ cfc6563 · 2026-08-31 · 英文版见 PLATFORM_SPEC_EN.html
+</footer>
+
+</main>
+</div>

@@ -1,0 +1,1508 @@
+<title>Travel Rule Platform Specification</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
+
+<style>
+:root{
+  --ground:#f3f6f7;
+  --surface:#ffffff;
+  --surface-2:#e9eff1;
+  --ink:#0f1f28;
+  --ink-2:#3c5663;
+  --ink-3:#6b838f;
+  --rule:#d3dde1;
+  --rule-strong:#b3c3ca;
+  --accent:#14607a;
+  --accent-soft:#e0edf1;
+  --sienna:#a5501f;
+  --sienna-soft:#f6ece4;
+  --ok:#2b6a4d;
+  --ok-soft:#e3efe8;
+  --warn:#856110;
+  --warn-soft:#f5eedb;
+  --stop:#9a2f2a;
+  --stop-soft:#f6e5e3;
+  --plate:#f8fafb;
+  --plate-rule:#c9d6db;
+  --shadow:0 1px 2px rgba(15,31,40,.05), 0 8px 24px -16px rgba(15,31,40,.28);
+
+  --sans:"IBM Plex Sans",system-ui,-apple-system,sans-serif;
+  --serif:"Newsreader",Georgia,"Times New Roman",serif;
+  --mono:"IBM Plex Mono","SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --ground:#0c1317;
+    --surface:#121d23;
+    --surface-2:#18262d;
+    --ink:#e3eaee;
+    --ink-2:#a8bbc4;
+    --ink-3:#7c929c;
+    --rule:#24343c;
+    --rule-strong:#37505a;
+    --accent:#6bb4cd;
+    --accent-soft:#142d38;
+    --sienna:#d78a5c;
+    --sienna-soft:#2b1e17;
+    --ok:#71b490;
+    --ok-soft:#16281f;
+    --warn:#cba64d;
+    --warn-soft:#2a2413;
+    --stop:#da817b;
+    --stop-soft:#2c1917;
+    --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px -16px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --ground:#0c1317;
+  --surface:#121d23;
+  --surface-2:#18262d;
+  --ink:#e3eaee;
+  --ink-2:#a8bbc4;
+  --ink-3:#7c929c;
+  --rule:#24343c;
+  --rule-strong:#37505a;
+  --accent:#6bb4cd;
+  --accent-soft:#142d38;
+  --sienna:#d78a5c;
+  --sienna-soft:#2b1e17;
+  --ok:#71b490;
+  --ok-soft:#16281f;
+  --warn:#cba64d;
+  --warn-soft:#2a2413;
+  --stop:#da817b;
+  --stop-soft:#2c1917;
+  --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px -16px rgba(0,0,0,.7);
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0;
+  background:var(--ground);
+  color:var(--ink);
+  font-family:var(--sans);
+  font-size:15px;
+  line-height:1.65;
+  -webkit-font-smoothing:antialiased;
+}
+
+.shell{max-width:1280px;margin:0 auto;padding:0 28px;display:grid;grid-template-columns:262px minmax(0,1fr);gap:52px;align-items:start}
+@media (max-width:1000px){.shell{grid-template-columns:1fr;gap:0;padding:0 20px}}
+
+.masthead{border-bottom:1px solid var(--rule);background:var(--surface)}
+.masthead-in{max-width:1280px;margin:0 auto;padding:44px 28px 34px}
+@media (max-width:1000px){.masthead-in{padding:32px 20px 26px}}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);font-weight:500}
+h1.doc{font-family:var(--serif);font-weight:500;font-size:clamp(34px,5vw,50px);line-height:1.08;margin:14px 0 10px;letter-spacing:-.015em;text-wrap:balance}
+.doc-sub{color:var(--ink-2);max-width:66ch;margin:0 0 22px;font-size:16px}
+.meta{display:flex;flex-wrap:wrap;gap:0 30px;font-family:var(--mono);font-size:12px;color:var(--ink-3);border-top:1px solid var(--rule);padding-top:16px}
+.meta b{color:var(--ink-2);font-weight:500}
+
+nav.toc{position:sticky;top:0;max-height:100vh;overflow-y:auto;padding:34px 0 60px;font-size:13.5px}
+@media (max-width:1000px){nav.toc{position:static;max-height:none;border-bottom:1px solid var(--rule);margin-bottom:8px}}
+nav.toc .part{font-family:var(--mono);font-size:10.5px;letter-spacing:.15em;text-transform:uppercase;color:var(--ink-3);margin:26px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--rule)}
+nav.toc .part:first-child{margin-top:0}
+nav.toc a{display:block;color:var(--ink-2);text-decoration:none;padding:3px 0;line-height:1.4}
+nav.toc a:hover{color:var(--accent)}
+nav.toc a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+nav.toc a .n{font-family:var(--mono);font-size:11.5px;color:var(--ink-3);margin-right:7px}
+
+main{padding:34px 0 120px;min-width:0}
+.part-open{margin:0 0 34px;padding:26px 0 22px;border-top:2px solid var(--ink);border-bottom:1px solid var(--rule)}
+.part-open:first-child{margin-top:0}
+.part-open .pn{font-family:var(--mono);font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent)}
+.part-open h2{font-family:var(--serif);font-weight:500;font-size:32px;margin:8px 0;letter-spacing:-.01em}
+.part-open p{margin:0;color:var(--ink-2);max-width:68ch}
+
+section{scroll-margin-top:20px;margin:0 0 46px}
+h3{font-family:var(--serif);font-weight:600;font-size:23px;margin:0 0 14px;letter-spacing:-.005em;text-wrap:balance;display:flex;gap:12px;align-items:baseline}
+h3 .n{font-family:var(--mono);font-size:13px;font-weight:500;color:var(--accent);flex:none}
+h4{font-family:var(--sans);font-weight:600;font-size:15.5px;margin:28px 0 10px;color:var(--ink)}
+h4 .n{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);font-weight:500;margin-right:8px}
+p{margin:0 0 13px;max-width:72ch}
+ul,ol{margin:0 0 14px;padding-left:22px;max-width:72ch}
+li{margin:0 0 6px}
+li::marker{color:var(--ink-3)}
+a{color:var(--accent)}
+strong{font-weight:600}
+code{font-family:var(--mono);font-size:.875em;background:var(--surface-2);padding:1px 5px;border-radius:3px;color:var(--ink);word-break:break-word}
+hr{border:0;border-top:1px solid var(--rule);margin:34px 0}
+
+figure{margin:22px 0 26px;border:1px solid var(--plate-rule);border-radius:3px;background:var(--plate);overflow:hidden}
+figure .plate{overflow-x:auto;padding:22px 20px}
+figure pre.mermaid{margin:0;min-width:min-content;background:transparent}
+figcaption{font-family:var(--mono);font-size:11.5px;color:#4d626c;letter-spacing:.03em;padding:9px 16px;border-top:1px solid var(--plate-rule);background:#eef3f5}
+figcaption b{color:#14607a;font-weight:500}
+/* Mermaid sizes labels from a Latin-width estimate (~9px/char), so longer labels get clipped by
+   the foreignObject. This removes the clipping and lets each label take its own content width,
+   centred on the node. Scoped to flowcharts only — Mermaid gives flowchart SVGs no
+   aria-roledescription, which is how sequence/state/ER diagrams are excluded here (state diagrams
+   lay out tightly, and un-clipping their long transition labels pushes them over the nodes). */
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .node foreignObject,
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .edgeLabel foreignObject,
+figure pre.mermaid svg[aria-roledescription="stateDiagram"] .node foreignObject{overflow:visible}
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .node foreignObject>div,
+figure pre.mermaid svg[aria-roledescription="flowchart-v2"] .edgeLabel foreignObject>div,
+figure pre.mermaid svg[aria-roledescription="stateDiagram"] .node foreignObject>div{
+  width:max-content!important;max-width:none!important;
+  position:relative;left:50%;transform:translateX(-50%);
+}
+
+.tw{overflow-x:auto;margin:18px 0 24px;border:1px solid var(--rule);border-radius:3px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-family:var(--mono);font-size:10.5px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-3);font-weight:500;padding:11px 14px;border-bottom:1px solid var(--rule-strong);white-space:nowrap;background:var(--surface-2)}
+td{padding:10px 14px;border-bottom:1px solid var(--rule);vertical-align:top;line-height:1.55}
+tr:last-child td{border-bottom:0}
+td code{background:transparent;padding:0}
+.nw{white-space:nowrap}
+td.id{font-family:var(--mono);font-size:12px;color:var(--accent);white-space:nowrap;font-weight:500}
+
+.ep{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-family:var(--mono);font-size:13px;margin:0}
+.verb{flex:none;font-size:10.5px;font-weight:600;letter-spacing:.06em;padding:2px 7px;border-radius:2px;border:1px solid;line-height:1.5}
+.verb.get{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.verb.post{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}
+.verb.patch,.verb.put{color:var(--warn);border-color:var(--warn);background:var(--warn-soft)}
+.verb.del{color:var(--stop);border-color:var(--stop);background:var(--stop-soft)}
+.path{color:var(--ink);word-break:break-all}
+
+.note{border-left:3px solid var(--accent);background:var(--accent-soft);padding:13px 16px;margin:18px 0;border-radius:0 3px 3px 0;font-size:14px}
+.note.warn{border-color:var(--warn);background:var(--warn-soft)}
+.note.stop{border-color:var(--stop);background:var(--stop-soft)}
+.note p:last-child{margin-bottom:0}
+.note .lbl{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;display:block;margin-bottom:5px;color:var(--ink-2)}
+
+pre.code{font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--surface);color:var(--ink);border:1px solid var(--rule);border-radius:3px;padding:14px 16px;overflow-x:auto;margin:14px 0 20px}
+pre.code .c{color:var(--ink-3)}
+
+.tag{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;padding:1px 7px;border-radius:2px;border:1px solid var(--rule-strong);color:var(--ink-2);background:var(--surface-2);white-space:nowrap}
+.tag.auto{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}
+.tag.manual{color:var(--sienna);border-color:var(--sienna);background:var(--sienna-soft)}
+.tag.hook{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+footer{border-top:1px solid var(--rule);margin-top:60px;padding-top:20px;font-family:var(--mono);font-size:11.5px;color:var(--ink-3)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<header class="masthead">
+  <div class="masthead-in">
+    <div class="eyebrow">Requirements · API Reference · Code Structure</div>
+    <h1 class="doc">Travel Rule Platform Specification</h1>
+    <p class="doc-sub">The automated compliance layer between Fireblocks (digital-asset custody and transaction execution) and Sumsub (KYC/KYB and Travel Rule compliance). Written against the current codebase; it describes only what exists today.</p>
+    <div class="meta">
+      <span><b>Version</b> <code>main</code> @ cfc6563</span>
+      <span><b>Date</b> 2026-08-31</span>
+      <span><b>Stack</b> Node.js 20 / Express 4 / PostgreSQL</span>
+      <span><b>中文版</b> PLATFORM_SPEC.html</span>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+<nav class="toc" aria-label="Table of contents">
+  <div class="part">Front matter</div>
+  <a href="#scope"><span class="n">0</span>Scope and conventions</a>
+
+  <div class="part">Part I · Requirements</div>
+  <a href="#background"><span class="n">1</span>Background and goals</a>
+  <a href="#glossary"><span class="n">2</span>Actors and glossary</a>
+  <a href="#context"><span class="n">3</span>System context</a>
+  <a href="#ws"><span class="n">4</span>Workspaces and credentials</a>
+  <a href="#client"><span class="n">5</span>Company clients</a>
+  <a href="#outbound"><span class="n">6</span>Outbound Travel Rule</a>
+  <a href="#inbound"><span class="n">7</span>Inbound Travel Rule</a>
+  <a href="#notify"><span class="n">8</span>Notification matrix</a>
+  <a href="#nfr"><span class="n">9</span>Non-functional requirements</a>
+
+  <div class="part">Part II · API reference</div>
+  <a href="#api-conv"><span class="n">10</span>Conventions</a>
+  <a href="#api-cred"><span class="n">11</span>Sumsub credentials</a>
+  <a href="#api-ws"><span class="n">12</span>Fireblocks workspaces</a>
+  <a href="#api-addr"><span class="n">13</span>Address caches</a>
+  <a href="#api-client"><span class="n">14</span>Company clients</a>
+  <a href="#api-cp"><span class="n">15</span>Counterparty directory</a>
+  <a href="#api-tr"><span class="n">16</span>Travel Rule submission</a>
+  <a href="#api-freeze"><span class="n">17</span>Freeze and transactions</a>
+  <a href="#api-hook"><span class="n">18</span>Webhook receivers</a>
+  <a href="#api-upstream"><span class="n">19</span>Upstream endpoint index</a>
+
+  <div class="part">Part III · Code structure</div>
+  <a href="#arch"><span class="n">20</span>Layered architecture</a>
+  <a href="#tree"><span class="n">21</span>Directory layout</a>
+  <a href="#files"><span class="n">22</span>File responsibilities</a>
+  <a href="#chains"><span class="n">23</span>Key call chains</a>
+  <a href="#data"><span class="n">24</span>Data model</a>
+  <a href="#ext"><span class="n">25</span>Extension points</a>
+</nav>
+
+<main>
+
+<!-- ══════════════════ 0 ══════════════════ -->
+<section id="scope">
+  <h3><span class="n">§0</span>Scope and conventions</h3>
+  <p>This document covers three functional domains and everything they depend on:</p>
+  <ol>
+    <li><strong>Travel Rule submission for outbound and inbound transfers</strong> — both the automated path (driven by Fireblocks webhooks) and the manual path (driven by console actions).</li>
+    <li><strong>Workspace management</strong> — Fireblocks workspace credentials, Sumsub credential binding, and the configuration and syncing of the Vault and whitelist address caches.</li>
+    <li><strong>Company client management</strong> — client creation, KYB status upkeep, and binding clients to Vault wallet addresses inside a workspace.</li>
+  </ol>
+  <p class="nw"><span class="tag">Out of scope</span></p>
+  <p>The standalone KYC/KYB verification panel, mail and level settings pages, the audit log, the login module, the VASP directory cache, and the <code>react-app/</code> sub-project. Endpoints removed in earlier cleanups (<code>POST /api/fireblocks/test/outbound</code>, <code>/test/inbound</code>, <code>npm run test:mock</code>) are not mentioned.</p>
+  <div class="note">
+    <span class="lbl">Reading conventions</span>
+    <p>Requirement IDs read <code>F-W-01</code> (W = Workspace, C = Client, O = Outbound, I = Inbound). All diagrams are Mermaid and render with the document. Code locations are repo-relative paths.</p>
+  </div>
+</section>
+
+<!-- ══════════════════ PART I ══════════════════ -->
+<div class="part-open">
+  <div class="pn">Part I</div>
+  <h2>Requirements</h2>
+  <p>Business context, actors, functional requirements and acceptance criteria — stated as "who gets what result under which conditions". Implementation detail belongs to Parts II and III.</p>
+</div>
+
+<section id="background">
+  <h3><span class="n">§1</span>Background and goals</h3>
+  <p>The FATF Travel Rule requires a VASP to exchange originator and beneficiary identity data with the counterparty VASP whenever it sends or receives a virtual-asset transfer. This platform embeds that obligation into the existing money-movement path, with four goals:</p>
+  <ul>
+    <li><strong>Outbound never blocks.</strong> When the counterparty's identity is already known, the Travel Rule record is submitted fully automatically without interrupting the transaction. When it isn't, a WebSDK link is generated and emailed to the client to complete.</li>
+    <li><strong>Inbound is never released prematurely.</strong> An incoming transfer without Travel Rule data is frozen on arrival and unfrozen automatically once Sumsub approves it. Any non-approving outcome keeps it frozen.</li>
+    <li><strong>Identity is reusable.</strong> A beneficiary identity collected once via WebSDK is persisted as a profile, so the next transfer for the same client-and-counterparty-wallet pair takes the fully automated path.</li>
+    <li><strong>Multi-tenant by design.</strong> One deployment serves multiple Sumsub accounts and multiple Fireblocks workspaces, with credentials resolved precisely from the event's origin.</li>
+  </ul>
+</section>
+
+<section id="glossary">
+  <h3><span class="n">§2</span>Actors and glossary</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><strong>Compliance operator</strong></td><td>The only human user of the platform's web console. Configures workspaces and credentials, registers company clients, and handles transactions the system cannot resolve on its own.</td></tr>
+      <tr><td class="nw"><strong>Company client</strong></td><td>An institutional client of this VASP whose funds are custodied in our Fireblocks Vault. Stored in <code>travel_rule_company_clients</code>, with a corresponding <code>type=company</code> Applicant on the Sumsub side.</td></tr>
+      <tr><td class="nw"><strong>Counterparty</strong></td><td>The other end of a transfer — either another VASP's customer or an unhosted wallet.</td></tr>
+      <tr><td class="nw"><strong>Workspace</strong></td><td>A Fireblocks tenant unit: one API key, one RSA private key, one webhook subscription id. Every Fireblocks call and webhook event belongs to exactly one workspace.</td></tr>
+      <tr><td class="nw"><strong>Vault account</strong></td><td>A custodied wallet account inside Fireblocks; an on-chain address is derived per asset (<code>assetId</code>).</td></tr>
+      <tr><td class="nw"><strong>Whitelisted wallet</strong></td><td>A Fireblocks External or Internal Wallet — a pre-registered outbound destination address.</td></tr>
+      <tr><td class="nw"><strong>Applicant</strong></td><td>Sumsub's identity subject. Always deduplicated by <code>externalUserId</code> in this platform.</td></tr>
+      <tr><td class="nw"><strong>kytTxnId</strong></td><td>The internal id Sumsub issues for a Travel Rule transaction; the correlation key for every status callback.</td></tr>
+      <tr><td class="nw"><strong>Counterparty directory</strong></td><td>The local "wallet address → counterparty identity + VASP" registry, <code>travel_rule_counterparty_directory</code>, with three trust tiers distinguished by <code>source</code>: <code>sumsub_verified</code> (auto-captured), <code>manual</code> (staff-entered), <code>whitelist</code> (synced from Fireblocks).</td></tr>
+      <tr><td class="nw"><strong>Credential</strong></td><td>One set of Sumsub API credentials, uniquely keyed by <code>(clientId, env)</code>. <code>clientId</code> is a local tenant label; <code>env</code> is <code>sandbox</code> or <code>production</code>.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="context">
+  <h3><span class="n">§3</span>System context</h3>
+  <p>The platform is a stateless Express service plus a PostgreSQL state store. Every interaction with an external system is either a REST call out or a webhook callback in.</p>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart LR
+  OPS["Compliance operator&lt;br/&gt;web console"]
+  APP["Travel Rule platform&lt;br/&gt;Node.js / Express"]
+  FB["Fireblocks&lt;br/&gt;custody · execution"]
+  SS["Sumsub&lt;br/&gt;KYC/KYB · Travel Rule"]
+  PG[("PostgreSQL&lt;br/&gt;state and audit")]
+  MAIL["SMTP / Microsoft Graph&lt;br/&gt;notifications"]
+  CUST["Client / counterparty&lt;br/&gt;WebSDK page"]
+
+  OPS --&gt;|"manual REST actions"| APP
+  FB --&gt;|"webhooks: transaction.created&lt;br/&gt;status.updated · asset.added"| APP
+  APP --&gt;|"REST: resolve address · freeze · unfreeze"| FB
+  SS --&gt;|"webhooks: applicantKytTxn* · applicantReviewed"| APP
+  APP --&gt;|"REST: TR submit · SDK token · applicant"| SS
+  APP --&gt; PG
+  APP --&gt;|"WebSDK link"| MAIL
+  MAIL --&gt; CUST
+  CUST --&gt;|"completes identity data"| SS
+</pre>
+    </div>
+    <figcaption><b>Figure 1</b> — System context. The platform never holds funds; it makes compliance decisions and orchestrates freeze/unfreeze.</figcaption>
+  </figure>
+</section>
+
+<!-- ══════════════════ 4 ══════════════════ -->
+<section id="ws">
+  <h3><span class="n">§4</span>Workspaces and credentials</h3>
+  <p>This is the prerequisite configuration for every automated flow. Only once a Fireblocks workspace is fully configured can the platform resolve that workspace's wallet addresses, verify its webhooks, and know which Sumsub credential to submit compliance data with.</p>
+
+  <h4><span class="n">4.1</span>Sumsub credentials (multi-tenant)</h4>
+  <p>Credentials live in <code>sumsub_credentials</code>, uniquely keyed by <code>(clientId, env)</code>. <code>secretKey</code> and <code>webhookSecret</code> are stored AES-256-GCM encrypted; read endpoints always return them masked and never echo plaintext. At most one credential may be flagged <code>isDefault</code> at a time, enforced by a partial unique index.</p>
+  <p>A credential can be tested before saving: the check probes a read-only Sumsub endpoint with an <code>externalUserId</code> that will essentially never exist — a 404 means the signature passed (treated as connected), a 401/403 means the credential itself is invalid.</p>
+
+  <h4><span class="n">4.2</span>Fireblocks workspaces</h4>
+  <p>Workspaces live in <code>fireblocks_workspaces</code>: <code>id</code> (entered by the operator, and it must match the Fireblocks webhook payload's top-level <code>workspaceId</code> exactly), <code>label</code>, <code>apiKey</code>, the AES-256-GCM encrypted RSA private-key PEM, <code>apiUrl</code>, and <code>webhookId</code>.</p>
+  <div class="note">
+    <span class="lbl">Design rule</span>
+    <p>Keys and config originally lived as local files under <code>auth/</code> and <code>config/</code>. Under containerized deployment those directories could be mounted read-only or not mounted at all, so newly added workspaces either failed to write or silently vanished on redeploy — the whole thing moved to the database. The old file config is kept only as a read-only fallback: lookups check the database-backed cache first and fall back to the file; add, rename and delete only touch the database.</p>
+  </div>
+  <p>Credentials are held in a <strong>synchronous in-memory Map</strong> (fully loaded at startup, then incrementally updated on every add/edit/delete). It is not lazily loaded because the Fireblocks client's credential resolution is a fully synchronous call chain end to end; workspace counts are naturally small, so keeping the whole set resident costs nothing.</p>
+
+  <h4><span class="n">4.3</span>Credential resolution</h4>
+  <p>"Which Sumsub credential does this action use" has two non-overlapping resolution paths, depending on whether the event was machine- or human-triggered.</p>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  subgraph AUTO["Automated path · Fireblocks webhook driven"]
+    A1["webhook payload.workspaceId"] --&gt; A2{"look up fireblocks_workspace&lt;br/&gt;_sumsub_bindings"}
+    A2 --&gt;|"bound"| A3["use that credential's clientId + env"]
+    A2 --&gt;|"unbound"| A4["fall back to config.sumsub.defaultEnv"]
+  end
+  subgraph MAN["Manual path · console actions"]
+    M1["request carries topBarCredentialId"] --&gt; M2{"credential selected&lt;br/&gt;in the page's top bar?"}
+    M2 --&gt;|"yes"| M3["use that credential"]
+    M2 --&gt;|"no"| M4{"system default exists?&lt;br/&gt;isDefault = true"}
+    M4 --&gt;|"yes"| M5["use the default credential"]
+    M4 --&gt;|"no"| M6["error out&lt;br/&gt;prompt operator to register one"]
+  end
+  A3 --&gt; R["ensureDynamicCredential&lt;br/&gt;+ runWithClientId binds tenant context"]
+  M3 --&gt; R
+  M5 --&gt; R
+</pre>
+    </div>
+    <figcaption><b>Figure 2</b> — Credential resolution. The manual path recognises only two tiers: top-bar selection, then system default. Per-form overrides were removed.</figcaption>
+  </figure>
+  <div class="note warn">
+    <span class="lbl">Important behaviour</span>
+    <p>When the manual path resolves nothing it <strong>errors out rather than silently falling back to the static <code>.env</code> credential</strong>. Those static credentials were dev-era scaffolding predating the multi-tenant system; production should direct the operator to register a credential instead.</p>
+  </div>
+
+  <h4><span class="n">4.4</span>Vault address cache</h4>
+  <p>Table <code>fireblocks_vault_addresses</code>, uniquely keyed by <code>(address, asset_id, workspace_id)</code>. It serves two purposes: the <strong>preferred source</strong> for resolving a wallet address when a webhook arrives (a local read — no outbound request, immune to Fireblocks rate limiting), and the candidate pool for the "bulk-bind client payments from cache" feature.</p>
+  <ul>
+    <li><strong>Full sync</strong> — enumerates every Vault account and asset for the workspace, resolves each on-chain address and upserts it. Triggered automatically after a workspace is added.</li>
+    <li><strong>Incremental update</strong> — a single upsert when a <code>vault_account.asset.added</code> webhook arrives, so a new asset appears without waiting for the next manual sync.</li>
+    <li><strong>Ownership flag</strong> — <code>bound_external_user_id</code> records which company client an address is bound to, so the cache list can show binding state.</li>
+  </ul>
+
+  <h4><span class="n">4.5</span>Whitelist cache and directory write-through</h4>
+  <p>Table <code>fireblocks_whitelisted_addresses</code>, covering both External and Internal Wallets. Syncing writes to the cache and <strong>also writes through to the counterparty directory</strong> (<code>source='whitelist'</code>) — which is what lets a counterparty wallet already whitelisted in Fireblocks match an identity during outbound automation instead of being downgraded to the manual WebSDK path.</p>
+  <p>The sync also prunes entries for this workspace that no longer exist in Fireblocks.</p>
+
+  <h4><span class="n">4.6</span>Automated handling of asset-added events</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  E{"Fireblocks event type"}
+  E --&gt;|"vault_account.asset.added"| V1["resolve on-chain address + asset detail&lt;br/&gt;upsert into Vault address cache"]
+  E --&gt;|"internal / external&lt;br/&gt;wallet.asset.added"| W1["payload already carries the address&lt;br/&gt;upsert into whitelist cache&lt;br/&gt;+ write through to counterparty directory"]
+
+  V1 --&gt; V2{"binding already exists for&lt;br/&gt;this vault + address + asset?"}
+  V2 --&gt;|"yes"| VE["already_bound · stop"]
+  V2 --&gt;|"no"| V3{"how many company clients&lt;br/&gt;on this workspace?"}
+  V3 --&gt;|"exactly 1"| V4["auto-bind payment method&lt;br/&gt;+ import to Wallet Address Book&lt;br/&gt;+ write back ownership flag"]
+  V3 --&gt;|"0 or many"| V5["skipped · send ops alert email&lt;br/&gt;operator binds manually"]
+
+  W1 --&gt; W2{"directory entry already&lt;br/&gt;linked to a client?"}
+  W2 --&gt;|"yes"| WE["already_bound · stop"]
+  W2 --&gt;|"no"| W3{"how many company clients&lt;br/&gt;on this workspace?"}
+  W3 --&gt;|"exactly 1"| W4["auto-link that client"]
+  W3 --&gt;|"0 or many"| W5["skipped · operator links&lt;br/&gt;from the counterparty list"]
+</pre>
+    </div>
+    <figcaption><b>Figure 3</b> — Automated handling of asset-added events. "Exactly one client" is the only condition under which ownership can be inferred unambiguously.</figcaption>
+  </figure>
+
+  <h4><span class="n">4.7</span>Workspace deletion cascade</h4>
+  <p>Once the credential itself is deleted, the following four steps are all best-effort: any failure is only reported in the response's <code>warnings</code> field and never rolls back what already succeeded.</p>
+  <ol>
+    <li>Delete the workspace's Vault and whitelist address caches (with the credential gone they could never be refreshed again).</li>
+    <li>Clear <code>fireblocks_workspace_id</code> on company clients — <strong>the clients themselves are not deleted</strong>, they simply lose their workspace association.</li>
+    <li>In the same transaction, delete those clients' Vault/payment bindings (vault account ids are workspace-specific and unresolvable without the credential).</li>
+    <li>Remove the workspace's Sumsub credential binding.</li>
+  </ol>
+
+  <h4>Functional requirements</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>ID</th><th>Requirement</th><th>Acceptance criteria</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-W-01</td><td>Register, edit and delete Sumsub credentials; secrets encrypted at rest, masked on read</td><td>List endpoints never return plaintext <code>secretKey</code>; on <code>PATCH</code>, an omitted or empty field means "leave unchanged"</td></tr>
+      <tr><td class="id">F-W-02</td><td>Credentials can be connectivity-tested before saving</td><td>Both success and auth failure return HTTP 200 + <code>{ ok: true|false }</code> — a test result, not a server error</td></tr>
+      <tr><td class="id">F-W-03</td><td>A credential still bound to a workspace cannot be deleted</td><td>The delete request errors and names the referencing workspace</td></tr>
+      <tr><td class="id">F-W-04</td><td>Fireblocks credentials are validated before a workspace is saved</td><td>Auth failure returns 400 with nothing written to the database, no address sync triggered, and nothing entering the in-memory cache</td></tr>
+      <tr><td class="id">F-W-05</td><td>Adding a workspace automatically syncs Vault and whitelist addresses</td><td>A sync failure only surfaces as <code>vaultSync.error</code> / <code>whitelistSync.error</code> and does not affect the credential having been saved</td></tr>
+      <tr><td class="id">F-W-06</td><td>A workspace can be bound to one Sumsub credential</td><td><code>credentialId</code> must reference an existing, active credential, otherwise 400</td></tr>
+      <tr><td class="id">F-W-07</td><td>A <code>webhookId</code> is registered to verify Fireblocks webhook origin</td><td>An unregistered or mismatched webhook is rejected outright, with no lenient sandbox branch</td></tr>
+      <tr><td class="id">F-W-08</td><td>Events from an unregistered workspace raise an alert</td><td>The alert is queryable from the workspace panel and carries the event type and transaction id</td></tr>
+      <tr><td class="id">F-W-09</td><td>Address caches support manual full sync and webhook-driven incremental updates</td><td>Re-syncing the same <code>(address, assetId, workspaceId)</code> upserts rather than duplicating rows</td></tr>
+      <tr><td class="id">F-W-10</td><td>Whitelist sync writes through to the counterparty directory</td><td>After syncing, the address is matchable by outbound automation via <code>source='whitelist'</code></td></tr>
+      <tr><td class="id">F-W-11</td><td>Workspace deletion cascades per §4.7</td><td>Client records survive, bindings are cleared, and every failure is listed in the response</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ 5 ══════════════════ -->
+<section id="client">
+  <h3><span class="n">§5</span>Company clients</h3>
+  <p>The company client is the <strong>identity anchor</strong> of both automation flows: only a transaction that resolves back to a registered client can reuse that client's existing Sumsub Applicant identity. Everything else degrades to the anonymous path.</p>
+
+  <h4><span class="n">5.1</span>Three creation paths</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  Q{"State of this company&lt;br/&gt;on the Sumsub side"}
+  Q --&gt;|"no applicant yet&lt;br/&gt;needs KYB review"| C1["Standard create&lt;br/&gt;POST /api/company-clients"]
+  Q --&gt;|"no applicant yet&lt;br/&gt;already verified elsewhere"| C2["KYB-exempt add&lt;br/&gt;POST /api/company-clients/ingest"]
+  Q --&gt;|"applicant already exists"| C3["Import existing&lt;br/&gt;GET /lookup/:applicantId to preview&lt;br/&gt;then POST /import"]
+
+  C1 --&gt; S1["Sumsub: POST /resources/applicants&lt;br/&gt;?levelName= a company KYB level&lt;br/&gt;type=company + fixedInfo.companyInfo"]
+  C2 --&gt; S2["Sumsub: POST /resources/applicants/-&lt;br/&gt;/ingestCompleted?levelName=&lt;br/&gt;lands as completed / GREEN"]
+  C3 --&gt; S3["Sumsub: read-only applicant lookup&lt;br/&gt;extract companyInfo in reverse"]
+
+  S1 --&gt; DB["Sumsub first, then persist&lt;br/&gt;createClient then markApplicantCreated"]
+  S2 --&gt; DB
+  S3 --&gt; DB
+  DB --&gt; K["best-effort refreshKybStatus&lt;br/&gt;trust what Sumsub actually reports"]
+  K --&gt; END["status = applicant_created&lt;br/&gt;kyb_status = pending / approved / rejected"]
+</pre>
+    </div>
+    <figcaption><b>Figure 4</b> — All three paths share the same validation and persistence logic; only the Sumsub endpoint differs.</figcaption>
+  </figure>
+  <p>All three <strong>call Sumsub successfully before writing locally</strong>, which avoids orphan "created here but not there" records. The Sumsub side deduplicates by <code>externalUserId</code> and is idempotent, so a failed local write can simply be retried by repeating the whole call.</p>
+
+  <h4><span class="n">5.2</span>KYB status</h4>
+  <p><code>kyb_status</code> has two update sources: automatic backfill from the Sumsub <code>applicantReviewed</code> webhook, and the admin panel's "Refresh KYB" button, which queries Sumsub directly to fill the gap when a webhook is missed. When <code>reviewStatus</code> has not reached <code>completed</code>, local state is left untouched.</p>
+  <div class="note">
+    <span class="lbl">Key decision</span>
+    <p><strong>KYB outcome no longer gates automation.</strong> As long as the client has a <code>sumsub_applicant_id</code> on the Sumsub side — written the moment the client is created, independent of the review result — outbound and inbound automation may reuse that identity and bind payment methods. <code>kyb_status</code> now only surfaces review progress in the management list.</p>
+  </div>
+
+  <h4><span class="n">5.3</span>Vault / payment binding</h4>
+  <p>Bindings live in <code>travel_rule_company_client_vaults</code> and are the basis for deciding which client a Fireblocks transaction belongs to. All five Sumsub Add Payment Method types are supported (<code>cryptoWallet</code>, <code>bankCard</code>, <code>bankAccount</code>, <code>eWallet</code>, <code>other</code>), with the <code>address</code> column serving as the universal <code>accountIdentifier</code>.</p>
+  <p>Three binding paths share the same core logic:</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Path</th><th>Trigger</th><th>Parameter source</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><span class="tag manual">Manual</span> one at a time</td><td><code>POST /:id/vaults</code></td><td>Form entry: vaultAccountId / address / currency / chain</td></tr>
+      <tr><td class="nw"><span class="tag manual">Manual</span> bulk from cache</td><td><code>POST /:id/vaults/bind-from-cache</code></td><td>Check off already-synced cached addresses for the client's workspace; each row reuses the manual path's logic, and one failure does not abort the batch</td></tr>
+      <tr><td class="nw"><span class="tag auto">Automatic</span> webhook bind</td><td><code>vault_account.asset.added</code></td><td>Inferred when the workspace has exactly one client (Figure 3)</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+sequenceDiagram
+  autonumber
+  participant OPS as Operator
+  participant API as Platform
+  participant DB as PostgreSQL
+  participant SS as Sumsub
+
+  OPS-&gt;&gt;API: Bind Vault address to client
+  API-&gt;&gt;DB: Validate client exists + required fields per payment type
+  API-&gt;&gt;DB: Upsert travel_rule_company_client_vaults
+  Note over API,SS: The next two steps are independent&lt;br/&gt;one failing does not affect the other
+  API-&gt;&gt;SS: GET /resources/api/tr/walletAddress (dedup check)
+  alt address + asset + chain already on file
+    API--&gt;&gt;API: Skip duplicate import
+  else not on file
+    API-&gt;&gt;SS: POST /resources/kyt/walletAddress/import
+  end
+  opt client has sumsub_applicant_id
+    API-&gt;&gt;SS: POST /resources/applicants/{id}/payments
+  end
+  API-&gt;&gt;DB: setOwner writes back the cache ownership flag
+  API--&gt;&gt;OPS: { binding, sumsubPayment }
+</pre>
+    </div>
+    <figcaption><b>Figure 5</b> — Binding sequence. The Wallet Address Book import is VASP-account-scoped: it lets other VASPs recognise the address as belonging to this VASP.</figcaption>
+  </figure>
+  <div class="note warn">
+    <span class="lbl">Known limitation</span>
+    <p>Sumsub's public docs expose Add Payment Method but no corresponding delete endpoint, and the payment id returned at creation is not persisted. Unbinding therefore <strong>only removes the local registry row</strong>; a mis-binding must be cleaned up manually in the Sumsub dashboard.</p>
+  </div>
+
+  <h4><span class="n">5.4</span>Matching a transaction to a client</h4>
+  <p>Outbound matches on the sender side, inbound on the recipient side, both through the same lookup <code>findClientByVaultOrAddress(workspaceId, vaultAccountId, address)</code>, in this order:</p>
+  <ol>
+    <li>Exact match on <code>workspaceId + fireblocks_vault_account_id</code> (directly comparable against the webhook's <code>data.source.id</code> / <code>destination.id</code>).</li>
+    <li>On a miss, match on <code>workspaceId + address</code>.</li>
+    <li>Both require the client's <code>status != 'disabled'</code>.</li>
+  </ol>
+  <p>A stricter check, <code>findExistingVaultAssetBinding</code>, answers "is this <em>specific asset</em> already bound" — it requires <strong>account + address + currency_code to all match</strong> and deliberately does not compare <code>crypto_chain</code>, since that column holds different literal values depending on which path wrote it and is not a stable identifier.</p>
+
+  <h4><span class="n">5.5</span>Client deletion cascade</h4>
+  <p>Hard delete, cascading in the same transaction to Vault/payment bindings and automation event history. Counterparty directory entries are <strong>kept but unlinked</strong> (<code>company_client_id</code> set to null).</p>
+
+  <h4>Functional requirements</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>ID</th><th>Requirement</th><th>Acceptance criteria</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-C-01</td><td>Standard create: enter KYB details and create a company Applicant in Sumsub</td><td><code>companyName</code> / <code>country</code> / <code>levelName</code> required; a failed Sumsub call leaves no local record</td></tr>
+      <tr><td class="id">F-C-02</td><td>KYB-exempt add: submit an already-passed review result in one call</td><td>Lands on the Sumsub side as <code>reviewStatus=completed</code> / <code>reviewAnswer=GREEN</code>; the client does nothing</td></tr>
+      <tr><td class="id">F-C-03</td><td>Import an existing Applicant, with a mandatory preview step</td><td><code>lookup</code> returns an <code>alreadyImported</code> flag so a duplicate is caught before submission, not by a constraint error</td></tr>
+      <tr><td class="id">F-C-04</td><td>Notification email supports multiple recipients</td><td>Semicolon-separated; a single malformed address rejects the whole input rather than being silently dropped</td></tr>
+      <tr><td class="id">F-C-05</td><td>KYB status backfills from webhook and can be refreshed manually</td><td>Both write the same field; local state is untouched while <code>reviewStatus</code> is incomplete</td></tr>
+      <tr><td class="id">F-C-06</td><td>Bind a payment method and link it to the Sumsub Applicant</td><td>Required fields validated per payment type; <code>cryptoWallet</code> additionally imports to the Wallet Address Book with a dedup check</td></tr>
+      <tr><td class="id">F-C-07</td><td>Bulk-bind from the Vault address cache</td><td>Per-row success/failure returned; one failure does not abort the batch</td></tr>
+      <tr><td class="id">F-C-08</td><td>Auto-bind a new asset when the workspace has exactly one client</td><td>0 or many clients: skipped, with an ops alert email</td></tr>
+      <tr><td class="id">F-C-09</td><td>Automation does not require KYB approval</td><td>A <code>sumsub_applicant_id</code> alone is enough to reuse the identity for TR submission</td></tr>
+      <tr><td class="id">F-C-10</td><td>Client deletion cascades per §5.5</td><td>Directory entries survive with their link cleared</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ 6 ══════════════════ -->
+<section id="outbound">
+  <h3><span class="n">§6</span>Outbound Travel Rule</h3>
+  <p>Outbound has two entry points: the <span class="tag auto">automated</span> path triggered by the Fireblocks <code>transaction.created</code> webhook, and the <span class="tag manual">manual</span> path triggered from the console's direct-submit card. Neither depends on the other.</p>
+
+  <h4><span class="n">6.1</span>Automated outbound decision</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  T["transaction.created&lt;br/&gt;operation = TRANSFER"] --&gt; X["extract transaction info&lt;br/&gt;resolve both on-chain addresses"]
+  X --&gt; I0{"both ends Vaults of the&lt;br/&gt;same company client?"}
+  I0 --&gt;|"yes"| SKIP["internal_transfer_no_tr&lt;br/&gt;skip TR · no freeze · audit row only"]
+  I0 --&gt;|"no"| D0{"direction"}
+  D0 --&gt;|"in"| INB["inbound flow · see §7"]
+  D0 --&gt;|"out"| W{"both addresses resolved?"}
+  W --&gt;|"no"| SK2["skipped · missing_wallets"]
+  W --&gt;|"yes"| S1{"sender matches a&lt;br/&gt;registered company client?"}
+
+  S1 --&gt;|"match · Scenario 1"| P1{"beneficiary identity known?"}
+  P1 --&gt;|"sumsub_verified profile hit"| A1["fully automated submit&lt;br/&gt;matched_auto_submitted"]
+  P1 --&gt;|"fallback hit on manual / whitelist entry"| A2["fully automated submit&lt;br/&gt;matched_directory_fallback"]
+  P1 --&gt;|"no hit"| A3["generate WebSDK link&lt;br/&gt;email the client's notify_email&lt;br/&gt;matched_websdk_fallback"]
+
+  S1 --&gt;|"no match · generic branches"| G0["create or reuse a company-type&lt;br/&gt;applicant by externalUserId"]
+  G0 --&gt; G1{"does this applicant have a&lt;br/&gt;sumsub_verified profile?"}
+  G1 --&gt;|"yes · Branch 1"| B1["fully automated submit · direct_submit"]
+  G1 --&gt;|"no · Branch 2"| B2["generate WebSDK link + email&lt;br/&gt;websdk_created&lt;br/&gt;register pending profile capture"]
+
+  A1 --&gt; H["register pending hash sync"]
+  A2 --&gt; H
+  B1 --&gt; H
+  A3 --&gt; H
+  B2 --&gt; H
+</pre>
+    </div>
+    <figcaption><b>Figure 6</b> — Outbound decision. Scenario 1 may fall back to manual/whitelist directory entries; generic Branch 1 accepts only Sumsub-verified profiles.</figcaption>
+  </figure>
+  <div class="note">
+    <span class="lbl">Risk boundary</span>
+    <p>Scenario 1 (registered company client) accepts <code>manual</code> and <code>whitelist</code> directory entries — data <strong>never verified by Sumsub</strong> — as a beneficiary identity, trading that risk for higher automation coverage; this is an accepted, deliberate trade-off. Generic Branch 1 covers every unregistered client and has a far larger risk surface, so it <strong>accepts only <code>sumsub_verified</code> profiles</strong> and makes no such fallback.</p>
+  </div>
+
+  <h4><span class="n">6.2</span>Outbound sequence</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+sequenceDiagram
+  autonumber
+  participant FB as Fireblocks
+  participant APP as Platform
+  participant DB as PostgreSQL
+  participant SS as Sumsub
+  participant CU as Client
+
+  FB-&gt;&gt;APP: transaction.created
+  APP--&gt;&gt;FB: 200 immediately
+  APP-&gt;&gt;APP: verify webhookId · claim event for dedup
+  APP-&gt;&gt;DB: resolve workspaceId to Sumsub credential
+  APP-&gt;&gt;DB: resolve both addresses (cache first, live API on miss)
+  APP-&gt;&gt;DB: look up sender's company client
+  APP-&gt;&gt;DB: look up beneficiary profile / directory
+
+  alt beneficiary identity known
+    APP-&gt;&gt;SS: POST /resources/applicants/{id}/kyt/txns/-/data
+    SS--&gt;&gt;APP: kytTxnId
+    APP-&gt;&gt;DB: record automation event + pending hash sync
+  else identity unknown
+    APP-&gt;&gt;SS: POST /resources/tr/sdk/init
+    SS--&gt;&gt;APP: WebSDK token
+    APP-&gt;&gt;CU: email the WebSDK link
+    APP-&gt;&gt;DB: register pending beneficiary capture
+    CU-&gt;&gt;SS: completes the WebSDK flow
+    SS-&gt;&gt;APP: applicantKytTxnCreated
+    APP-&gt;&gt;DB: backfill kytTxnId
+  end
+
+  SS-&gt;&gt;APP: applicantKytTxnApproved / Rejected
+  APP-&gt;&gt;DB: backfill tr_status · capture beneficiary profile
+  APP-&gt;&gt;CU: outcome notification email
+
+  FB-&gt;&gt;APP: transaction.status.updated = COMPLETED
+  APP-&gt;&gt;SS: PATCH /resources/kyt/txns/{id}/data/info { paymentTxnId }
+</pre>
+    </div>
+    <figcaption><b>Figure 7</b> — Full outbound sequence, including the WebSDK branch and on-chain hash sync-back.</figcaption>
+  </figure>
+
+  <h4><span class="n">6.3</span>Automatic onHold remediation</h4>
+  <p>If a submitted transaction moves to <code>applicantKytOnHold</code> — because no counterparty VASP was identified (unhosted wallet) or for any other reason — the platform attempts remediation in two tiers. It <strong>does not require the transaction to be tagged as an unhosted wallet</strong>; resolving the sender back to a registered company client is enough to trigger it:</p>
+  <ol>
+    <li>Prefer the official unhosted-wallet flow: read <code>scoringResult.applicantActions[0]</code> from the transaction detail, fetch that action for its <code>levelName</code>, and generate a WebSDK link tied to the action via <code>externalActionId</code>.</li>
+    <li>When no usable action is found, fall back to <code>POST /resources/tr/sdk/init</code> for a generic confirmation link.</li>
+  </ol>
+  <p>Either link is emailed automatically to the resolved recipient; a <code>kytTxnId</code> that has already been sent is skipped, so a webhook redelivery does not produce a duplicate email. The console's manual "generate WebSDK link" button is unaffected and can resend at any time.</p>
+
+  <h4><span class="n">6.4</span>On-chain hash sync-back</h4>
+  <p>When a Travel Rule record is submitted without a real on-chain hash, a pending entry is registered in <code>travel_rule_hash_sync_pending</code> (keyed by <code>fbTxnId</code>, direction-agnostic). Once Fireblocks delivers <code>transaction.status.updated = COMPLETED</code> with a <code>txHash</code>, the platform PATCHes it back to Sumsub, advancing the record from <code>completed</code> to <code>finished</code>. On the WebSDK branch the <code>kytTxnId</code> does not exist yet at submission time, so null is registered as a placeholder and backfilled from the <code>applicantKytTxnCreated</code> webhook.</p>
+
+  <h4><span class="n">6.5</span>Manual outbound (direct submit)</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  F["Console direct-submit card&lt;br/&gt;enter sender / beneficiary / amount"] --&gt; V{"required-field validation"}
+  V --&gt;|"company missing fullName&lt;br/&gt;individual missing first/lastName"| E1["400 error"]
+  V --&gt;|"passes"| C{"sender picked from the&lt;br/&gt;company-client dropdown?"}
+  C --&gt;|"yes · applicantId supplied"| P1["POST /resources/applicants&lt;br/&gt;/{applicantId}/kyt/txns/-/data&lt;br/&gt;no levelName needed"]
+  C --&gt;|"no · typed manually"| P2["POST /resources/applicants/-&lt;br/&gt;/kyt/txns/-/data?levelName=&lt;br/&gt;the - wildcard stands in for applicantId"]
+  P1 --&gt; R{"Sumsub response"}
+  P2 --&gt; R
+  R --&gt;|"2xx"| OK["persist success=true&lt;br/&gt;record kytTxnId for later lookups"]
+  R --&gt;|"error"| NG["persist success=false&lt;br/&gt;send internal failure alert&lt;br/&gt;rethrow the original exception"]
+</pre>
+    </div>
+    <figcaption><b>Figure 8</b> — Manual outbound. Both Sumsub endpoints take an identical request body; only the path and the need for <code>levelName</code> differ.</figcaption>
+  </figure>
+  <p>Manual outbound supports all four individual/company sender-beneficiary combinations and does not depend on a pre-created Sumsub Applicant — the identity is inlined in the request body — making it fully independent of the WebSDK flow. Every submission, successful or not, is written to <code>travel_rule_direct_submissions</code> so the history dropdown can refill the form in one click.</p>
+  <p>Manual outbound has no automatic hash sync-back; the on-chain hash is backfilled afterwards via <code>PATCH /api/tr/txns/:txnId/hash</code>, which also triggers the outbound completion email.</p>
+
+  <h4>Functional requirements</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>ID</th><th>Requirement</th><th>Acceptance criteria</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-O-01</td><td>Non-TRANSFER operations skip the TR flow</td><td>Returns <code>action=skipped</code> with no business record written</td></tr>
+      <tr><td class="id">F-O-02</td><td>Internal Vault transfers within one client skip the TR flow</td><td><code>action=internal_transfer_no_tr</code>; no freeze, but an audit row is kept</td></tr>
+      <tr><td class="id">F-O-03</td><td>Registered client + known beneficiary submits fully automatically without interrupting the transfer</td><td>No WebSDK link, no client email; <code>match_status</code> distinguishes the profile's trust source</td></tr>
+      <tr><td class="id">F-O-04</td><td>Unknown beneficiary generates and emails a WebSDK link</td><td>Registered clients use their <code>notify_email</code>; unregistered ones are addressed as "Customer" rather than an unverified Fireblocks name field</td></tr>
+      <tr><td class="id">F-O-05</td><td>An approved WebSDK submission captures the beneficiary profile</td><td>The next transfer for the same applicant + counterparty wallet takes the fully automated path</td></tr>
+      <tr><td class="id">F-O-06</td><td>onHold auto-generates a remediation link and emails it</td><td>Never sent twice for the same <code>kytTxnId</code></td></tr>
+      <tr><td class="id">F-O-07</td><td>On-chain confirmation syncs the hash back automatically</td><td>A missing <code>txHash</code> is skipped and logged without producing an error state</td></tr>
+      <tr><td class="id">F-O-08</td><td>Manual direct submit supports all four identity combinations</td><td>Required fields validated per type; a sender picked from the client dropdown switches to the existing-applicant endpoint</td></tr>
+      <tr><td class="id">F-O-09</td><td>Manual submissions persist on both success and failure</td><td>Failure rows keep the raw response body and the exception still propagates</td></tr>
+      <tr><td class="id">F-O-10</td><td>Every submission entry point alerts internally on failure</td><td>All four entry points (Scenario 1, generic Branch 1, automated inbound, manual inbound) behave identically</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ 7 ══════════════════ -->
+<section id="inbound">
+  <h3><span class="n">§7</span>Inbound Travel Rule</h3>
+  <p>What makes inbound different is that <strong>the funds have already arrived</strong>, so the compliance decision must be coupled to freezing. There are likewise an automated and a manual entry point.</p>
+
+  <h4><span class="n">7.1</span>Automated inbound decision</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  IN["inbound transaction.created"] --&gt; PC{"matches a counterparty-initiated&lt;br/&gt;precheck record?"}
+  PC --&gt;|"match · ownership confirmed and approved"| R1["inbound_precheck_released&lt;br/&gt;release immediately · no freeze"]
+  PC --&gt;|"match · unconfirmed / rejected / pending"| R2["inbound_precheck_mismatch&lt;br/&gt;freeze immediately + compliance flag&lt;br/&gt;escalate to a human"]
+  PC --&gt;|"no match"| S0["After Deposit self-initiated flow"]
+
+  S0 --&gt; S0a["Step 0 resolve recipient address to a&lt;br/&gt;company client · reuse its externalUserId"]
+  S0a --&gt; S0b["Step 0b look up sender address in the&lt;br/&gt;counterparty directory · attach known identity"]
+  S0b --&gt; S1{"Step 1 dedup by on-chain hash&lt;br/&gt;fallback: both wallets + amount ±1"}
+  S1 --&gt;|"TR already exists"| EX["trStatus = existing&lt;br/&gt;no duplicate · no freeze"]
+  S1 --&gt;|"none"| FZ["Step 2 freeze the Fireblocks transaction&lt;br/&gt;and register it in freeze-store"]
+
+  FZ --&gt; S2{"Step 2a direct API submit&lt;br/&gt;returns 2xx?"}
+  S2 --&gt;|"yes · includes onHold"| C1["trStatus = created&lt;br/&gt;no email unless action is needed"]
+  S2 --&gt;|"no"| S2b{"Step 2b fall back to WebSDK"}
+  S2b --&gt;|"succeeds"| C2["trStatus = sdk_created&lt;br/&gt;email the link"]
+  S2b --&gt;|"fails"| C3["trStatus = error&lt;br/&gt;send internal failure alert"]
+
+  C1 --&gt; S3["Step 3 backfill applicantId / kytTxnId&lt;br/&gt;onto the freeze record"]
+  C2 --&gt; S3
+</pre>
+    </div>
+    <figcaption><b>Figure 9</b> — Automated inbound decision. The freeze is moved <strong>ahead</strong> of any call that could trigger a Sumsub callback.</figcaption>
+  </figure>
+  <div class="note stop">
+    <span class="lbl">Race condition this fixes</span>
+    <p>The freeze must happen <strong>before</strong> TR submission. Sumsub can finish reviewing and push <code>applicantKytTxnApproved</code> back almost instantly; if that callback beats our own freeze API call, the unfreeze coordinator finds nothing in freeze-store and concludes "no action needed" — the freeze then lands moments later with nothing left to release it, and the transaction stays frozen forever. <code>applicantId</code> / <code>kytTxnId</code> are unknown at freeze time, so they are registered as null and written back onto the same entry object once submission succeeds.</p>
+  </div>
+
+  <h4><span class="n">7.2</span>Inbound sequence and unfreeze</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+sequenceDiagram
+  autonumber
+  participant FB as Fireblocks
+  participant APP as Platform
+  participant DB as PostgreSQL
+  participant SS as Sumsub
+  participant CU as Beneficiary client
+
+  FB-&gt;&gt;APP: transaction.created (direction = in)
+  APP--&gt;&gt;FB: 200 immediately
+  APP-&gt;&gt;DB: resolve company client + counterparty directory
+  APP-&gt;&gt;SS: dedup via findInboundTxn
+  APP-&gt;&gt;FB: POST freeze transaction
+  APP-&gt;&gt;DB: register freeze-store key fb:{txnId}
+  APP-&gt;&gt;SS: POST /resources/applicants/{id}/kyt/txns/-/data
+  alt direct submit fails
+    APP-&gt;&gt;SS: POST /resources/tr/sdk/init
+    APP-&gt;&gt;CU: email the WebSDK link
+  end
+  SS-&gt;&gt;APP: applicantKytTxnApproved
+  APP-&gt;&gt;APP: match the freeze record by kytTxnId
+  APP-&gt;&gt;FB: POST unfreeze transaction
+  APP-&gt;&gt;DB: record travelRuleInfo.status sub-status
+  Note over APP,DB: Rejected / OnHold / AwaitingUser&lt;br/&gt;stay frozen, sub-status recorded only
+</pre>
+    </div>
+    <figcaption><b>Figure 10</b> — Inbound freeze and automatic release. In this system "can it be credited" is exactly "can it be unfrozen".</figcaption>
+  </figure>
+
+  <h4><span class="n">7.3</span>Freeze state machine</h4>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+stateDiagram-v2
+  [*] --&gt; NotFrozen
+  NotFrozen --&gt; Frozen: auto-freeze before inbound TR submit
+  NotFrozen --&gt; Frozen: matched a non-passing precheck record
+  NotFrozen --&gt; Frozen: operator freezes manually
+  Frozen --&gt; Released: Approved auto-unfreeze
+  Frozen --&gt; Released: operator unfreezes manually
+  Frozen --&gt; Frozen: Rejected / OnHold / AwaitingUser
+  Released --&gt; [*]
+  NotFrozen --&gt; [*]: precheck already approved, released outright
+</pre>
+    </div>
+    <figcaption><b>Figure 11</b> — Freeze state machine. There is no separate "should we freeze" decision point; inbound is frozen by default.</figcaption>
+  </figure>
+
+  <h4><span class="n">7.4</span>Travel Rule sub-statuses</h4>
+  <p><code>travelRuleInfo.status</code> is not present in the webhook payload and requires an extra transaction-detail fetch. It <strong>takes no part in the freeze decision</strong> — that is already determined by the webhook type — and exists to explain "why" to the operator and suggest the next action:</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Sub-status</th><th>Creditable</th><th>Suggested action</th></tr></thead>
+    <tbody>
+      <tr><td><code>completed</code></td><td class="nw" style="color:var(--ok)">✅ Yes</td><td>Already auto-unfrozen; process normally</td></tr>
+      <tr><td><code>counterpartyMismatchedData</code></td><td class="nw" style="color:var(--stop)">❌ No</td><td>Investigate the discrepancy; contact the counterparty or user</td></tr>
+      <tr><td><code>counterpartyVaspNotFound</code></td><td class="nw" style="color:var(--stop)">❌ No</td><td>Return the funds; notify the user</td></tr>
+      <tr><td><code>counterpartyVaspNotReachable</code></td><td class="nw" style="color:var(--stop)">❌ No</td><td>Follow the fallback procedure</td></tr>
+      <tr><td><code>counterpartyVaspGeneralDecline</code></td><td class="nw" style="color:var(--stop)">❌ No</td><td>Follow the compliance procedure</td></tr>
+      <tr><td><code>awaitingCounterparty</code></td><td class="nw" style="color:var(--warn)">⏳ Hold</td><td>Stay frozen; await the counterparty's response</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4><span class="n">7.5</span>Manual inbound check</h4>
+  <p>The console's inbound-check panel has two steps, for deposits the automated flow did not cover or that need human review.</p>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TD
+  A["Step A flexible lookup&lt;br/&gt;GET /api/tr/txns/query-inbound"] --&gt; A1{"an inbound TR record&lt;br/&gt;already exists?"}
+  A1 --&gt;|"found"| AE["human review only · nothing to submit"]
+  A1 --&gt;|"not found"| B["Step B create manually&lt;br/&gt;POST /api/tr/txns/inbound"]
+
+  B --&gt; B0["resolve / create the beneficiary applicant&lt;br/&gt;always as company type"]
+  B0 --&gt; B1{"sender wallet registered in the&lt;br/&gt;counterparty directory?"}
+  B1 --&gt;|"registered"| B2["attach known identity&lt;br/&gt;create the inbound TR via direct API"]
+  B1 --&gt;|"not registered"| B3["skip the direct API&lt;br/&gt;generate a WebSDK link straight away&lt;br/&gt;reason = sender_not_in_directory"]
+  B3 --&gt; B4["resolve notify_email of the registered client&lt;br/&gt;by userId and send&lt;br/&gt;otherwise leave the link in the response"]
+  B2 --&gt; P["persist either way into&lt;br/&gt;travel_rule_inbound_check_submissions"]
+  B3 --&gt; P
+</pre>
+    </div>
+    <figcaption><b>Figure 12</b> — The two-step manual inbound flow. Step A's filters combine freely; no field is required.</figcaption>
+  </figure>
+  <div class="note">
+    <span class="lbl">Rationale</span>
+    <p>When the sender is unregistered the direct API is <strong>skipped up front</strong>: we know nothing about that sender, so submitting would most likely just return <code>onHold</code> ("Not enough counterparty data") and leave the onHold remediation logic to generate a link after the fact. Deciding up front saves the whole "submit → onHold → remediate" round trip. The determination is made server-side against the directory, not by whether the operator used the "select from directory" dropdown.</p>
+    <p><code>paymentTxnId</code> (the on-chain hash) is <strong>required on both paths</strong>: Sumsub's docs mandate it for the After Deposit scenario, and taking the SDK path does not relax that.</p>
+  </div>
+
+  <h4>Functional requirements</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th>ID</th><th>Requirement</th><th>Acceptance criteria</th></tr></thead>
+    <tbody>
+      <tr><td class="id">F-I-01</td><td>An approved counterparty precheck releases the deposit immediately</td><td>No freeze, no duplicate TR; a monitoring record and notification are produced</td></tr>
+      <tr><td class="id">F-I-02</td><td>A non-passing precheck freezes immediately and flags a compliance breach</td><td><code>complianceFlag=true</code>; the frontend must highlight it for human handling</td></tr>
+      <tr><td class="id">F-I-03</td><td>Deposits without a precheck go through After Deposit self-submission</td><td>Dedup runs first; an existing TR means no duplicate and no freeze</td></tr>
+      <tr><td class="id">F-I-04</td><td>The freeze precedes any call that could trigger a Sumsub callback</td><td>The <code>fb:{txnId}</code> key exists in freeze-store before submission</td></tr>
+      <tr><td class="id">F-I-05</td><td>A recipient address matching a registered client reuses that identity</td><td>No <code>fb_${txnId}</code> anonymous placeholder applicant is created</td></tr>
+      <tr><td class="id">F-I-06</td><td>A sender matching the directory contributes full counterparty identity</td><td>The entry need not be linked to a company client</td></tr>
+      <tr><td class="id">F-I-07</td><td>A failed direct API falls back to WebSDK</td><td>Any 2xx counts as success; <code>onHold</code> does not trigger the fallback</td></tr>
+      <tr><td class="id">F-I-08</td><td>Approval automatically unfreezes</td><td>The other four outcomes stay frozen with their sub-status recorded</td></tr>
+      <tr><td class="id">F-I-09</td><td>Manual Step A supports any combination of filters</td><td>Unsupplied filters are simply omitted; no field is mandatory</td></tr>
+      <tr><td class="id">F-I-10</td><td>Manual Step B persists on both success and failure</td><td>Symmetric with the manual outbound history endpoint</td></tr>
+      <tr><td class="id">F-I-11</td><td>Operators can freeze/unfreeze any transaction manually</td><td>Calls Fireblocks directly by <code>fbTxnId</code> without relying on the freeze-store mapping</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="notify">
+  <h3><span class="n">§8</span>Notification matrix</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Scenario</th><th>Recipient</th><th>Trigger</th></tr></thead>
+    <tbody>
+      <tr><td>Outbound needs client input</td><td>Client <code>notify_email</code>; inferred mailbox if unregistered</td><td>No beneficiary profile matched and the WebSDK link was generated</td></tr>
+      <tr><td>Inbound needs client input</td><td>As above</td><td>Direct API failed and the WebSDK fallback succeeded</td></tr>
+      <tr><td>onHold remediation link</td><td>The resolved registered client</td><td><code>applicantKytOnHold</code>; sent once per <code>kytTxnId</code></td></tr>
+      <tr><td>TR outcome</td><td>Client <code>notify_email</code></td><td><code>applicantKytTxnApproved</code> / <code>Rejected</code>; skipped if already sent</td></tr>
+      <tr><td>Outbound completion</td><td>Client</td><td>On-chain hash backfilled and direction is outbound</td></tr>
+      <tr><td>Submission failure alert</td><td>Internal compliance mailbox</td><td>Any of the four submission entry points fails</td></tr>
+      <tr><td>Unbound Vault alert</td><td><code>DEFAULT_NOTIFY_EMAIL</code></td><td>Asset added but the workspace does not have exactly one client</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Notification address fields accept multiple semicolon-separated recipients. Delivery goes through SMTP or Microsoft Graph, depending on mail settings.</p>
+</section>
+
+<section id="nfr">
+  <h3><span class="n">§9</span>Non-functional requirements and constraints</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Dimension</th><th>Requirement</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><strong>Idempotency</strong></td><td>Fireblocks webhooks are claimed with an atomic <code>INSERT ... ON CONFLICT DO NOTHING</code>, which guards against both sequential redelivery and concurrent duplicate delivery. The <code>eventKey</code> is built from event semantics, so the old and new payload formats collapse to one key.</td></tr>
+      <tr><td class="nw"><strong>Latency</strong></td><td>Both webhook receivers <strong>return 200 first and process asynchronously</strong>, so the upstream never redelivers on timeout.</td></tr>
+      <tr><td class="nw"><strong>Failure semantics</strong></td><td>A processing failure is marked <code>error</code> rather than releasing the claim, and is never retried automatically; a rerun requires the upstream to redeliver the webhook.</td></tr>
+      <tr><td class="nw"><strong>Degradation</strong></td><td>Without a database, cache lookups and history writes silently no-op rather than blocking the main flow; the in-memory freeze-store remains the real source of truth driving unfreezing within a request.</td></tr>
+      <tr><td class="nw"><strong>Secret management</strong></td><td>Sumsub <code>secretKey</code> / <code>webhookSecret</code> and Fireblocks RSA private keys are all AES-256-GCM encrypted at rest and returned masked.</td></tr>
+      <tr><td class="nw"><strong>Tenant isolation</strong></td><td>Directory entries are tagged with <code>client_id</code>; writes and reads must occur inside the same <code>runWithClientId</code> scope or isolation is defeated.</td></tr>
+      <tr><td class="nw"><strong>Webhook verification</strong></td><td>Fireblocks workspace webhooks <strong>carry no signature header at all</strong>, so verification compares the payload's <code>webhookId</code> against the value registered on the workspace. That is functionally closer to a shared secret than a cryptographic signature, but it is enforced strictly: no registered value, or a mismatch, is rejected. Sumsub webhooks are HMAC-verified after pinpointing the credential by <code>(clientId, sandboxMode)</code>; a mismatch returns 403.</td></tr>
+      <tr><td class="nw"><strong>Authentication</strong></td><td>With <code>AUTH_ENABLED=true</code>, the whole site including static pages sits behind a session login wall with action auditing. When disabled, startup prints a prominent warning.</td></tr>
+      <tr><td class="nw"><strong>Observability</strong></td><td>Every TR-related webhook gets its own status-event row (never overwritten), browsable across transactions with filters on direction, type, and the various ids.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ PART II ══════════════════ -->
+<div class="part-open">
+  <div class="pn">Part II</div>
+  <h2>API reference</h2>
+  <p>Every HTTP endpoint the platform exposes, grouped by functional domain. All paths are relative to the service root.</p>
+</div>
+
+<section id="api-conv">
+  <h3><span class="n">§10</span>Conventions</h3>
+
+  <h4>Authentication</h4>
+  <p>With <code>AUTH_ENABLED=true</code>, every request except <code>/auth/*</code>, the two webhook receivers and <code>/health</code> requires a valid session cookie. Sessions use a sliding expiry refreshed on each request, implementing "log out after N idle minutes".</p>
+
+  <h4>Response envelope</h4>
+  <pre class="code"><span class="c">// success</span>
+{ "success": true, "data": { ... } }
+
+<span class="c">// list endpoints add pagination fields</span>
+{ "success": true, "data": [ ... ], "total": 128, "page": 1, "pageSize": 20 }
+
+<span class="c">// failure</span>
+{ "success": false, "error": "&lt;message or the upstream's raw response body&gt;" }</pre>
+  <p>Business exceptions default to HTTP 500 with the upstream's raw error body passed through in <code>error</code>; validation errors return 400. Connectivity-test endpoints are the exception — both success and auth failure return 200, because that is a normal test outcome rather than a server error.</p>
+
+  <h4>Credential selection</h4>
+  <p>Endpoints that call Sumsub accept a <code>topBarCredentialId</code> parameter (body for POST, query for GET). Resolution follows §4.3; failure to resolve is an error.</p>
+
+  <h4>Transaction id resolution</h4>
+  <p>In the <code>/api/tr/txns/:txnId</code> family, <code>:txnId</code> may be either Sumsub's internal id (<code>kytTxnId</code>) or the external <code>txnId</code> used at submission time. The latter resolves in three steps:</p>
+  <ol>
+    <li>Local <code>travel_rule_direct_submissions</code> (manual outbound).</li>
+    <li>Local <code>travel_rule_inbound_check_submissions</code> (manual inbound).</li>
+    <li>Sumsub <code>GET /resources/kyt/txns/-;data.txnId={txnId}/one</code>.</li>
+  </ol>
+  <p>If all three miss, the input is passed through unchanged so Sumsub's own error surfaces normally.</p>
+</section>
+
+<section id="api-cred">
+  <h3><span class="n">§11</span>Sumsub credentials</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/credentials</span></p></td><td>List all credentials (masked). <code>?activeOnly=1</code> returns only active ones.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/credentials</span></p></td><td>Create. Body: <code>clientId</code>, <code>env</code>, <code>appToken</code>, <code>secretKey</code>, <code>label?</code>, <code>apiUrl?</code>, <code>webhookSecret?</code>, <code>isDefault?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/tr/credentials/:id</span></p></td><td>Update. Omitted or empty <code>secretKey</code> / <code>webhookSecret</code> means "leave unchanged".</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/tr/credentials/:id</span></p></td><td>Hard delete. Errors while still bound to a Fireblocks workspace.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/credentials/test-connectivity</span></p></td><td>Test an unsaved <code>appToken</code>/<code>secretKey</code>. Always 200 + <code>{ ok }</code>.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/meta</span></p></td><td>Available environments, default environment, Travel Rule level list.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-ws">
+  <h3><span class="n">§12</span>Fireblocks workspaces</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/workspaces</span></p></td><td>List configured workspaces (<code>apiKey</code> masked) with each one's bound Sumsub credential summary; <code>sumsubCredential: null</code> means unbound.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/workspaces</span></p></td><td>Create or update. Body: <code>id</code>, <code>apiKey</code>, <code>secretKeyPem</code>, <code>label?</code>, <code>webhookId?</code>. <strong>Probes Fireblocks auth first</strong> — a failure returns 400 with nothing written; on success, Vault and whitelist syncs run and their results appear in <code>vaultSync</code> / <code>whitelistSync</code>.</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/fireblocks/workspaces/:id</span></p></td><td>Update <code>label</code> and/or backfill <code>webhookId</code>. Leaves <code>apiKey</code> and the private key untouched.</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/fireblocks/workspaces/:id</span></p></td><td>Delete the credential and cascade per §4.7. Response carries <code>cleanup</code> and <code>warnings</code>.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/workspaces/:id/test-connectivity</span></p></td><td>Lightweight read-only probe of the saved credentials. Always 200 + <code>{ ok }</code>. <code>(default)</code> is the synthetic id for the single-workspace default credentials.</td></tr>
+      <tr><td><p class="ep"><span class="verb put">PUT</span><span class="path">/api/fireblocks/workspaces/:workspaceId/sumsub-binding</span></p></td><td>Bind a Sumsub credential. Body: <code>credentialId</code>, which must be an existing, active credential.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/workspaces/alerts</span></p></td><td>Recent webhook events carrying an unregistered <code>workspaceId</code>.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-addr">
+  <h3><span class="n">§13</span>Address caches</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/vault-addresses/sync</span></p></td><td>Full sync of a workspace's Vault accounts and asset addresses. Body: <code>workspaceId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/vault-addresses</span></p></td><td>Paginated cache listing. Query: <code>workspaceId?</code>, <code>page?</code> (default 1), <code>pageSize?</code> (default 20). A large <code>pageSize</code> fetches a whole workspace at once for the binding picker.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/vault-addresses/:id/unbind</span></p></td><td>Clear a cached row's ownership flag (<code>bound_external_user_id</code> to null). <strong>Does not touch</strong> the actual payment binding row and does not call Sumsub.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/whitelist-addresses/sync</span></p></td><td>Full sync of External + Internal Wallet addresses, with write-through to the counterparty directory.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/whitelist-addresses</span></p></td><td>Paginated whitelist cache. <code>workspaceId=__default__</code> means the single-workspace default credentials.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/vault-asset-events</span></p></td><td>The 50 most recent <code>vault_account.asset.added</code> outcomes, including the auto-bind result.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/whitelist-wallet-events</span></p></td><td>The 50 most recent <code>*_wallet.asset.added</code> outcomes.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-client">
+  <h3><span class="n">§14</span>Company clients</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients</span></p></td><td>Standard create. Body: <code>externalUserId</code>, <code>fireblocksWorkspaceId</code>, <code>levelName</code>, <code>companyName</code>, <code>country</code>, <code>registrationNumber?</code>, <code>notifyEmail?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/ingest</span></p></td><td>KYB-exempt add. Same fields plus <code>incorporatedOn?</code>, <code>email?</code>, <code>phone?</code>, <code>website?</code>. <code>levelName</code> must be a company (KYB) level.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/lookup/:applicantId</span></p></td><td>Pre-import preview. Read-only; returns the applicant detail plus an <code>alreadyImported</code> flag.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/import</span></p></td><td>Import an existing applicant. Body: <code>applicantId</code>, <code>fireblocksWorkspaceId</code>, <code>notifyEmail?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients</span></p></td><td>Client list. Query: <code>env?</code>, <code>status?</code>, <code>limit?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/:id</span></p></td><td>Client detail.</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/company-clients/:id</span></p></td><td>Update <code>notifyEmail</code> / <code>status</code> / <code>fireblocksWorkspaceId</code>.</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/company-clients/:id</span></p></td><td>Hard delete with cascade to bindings and event history; directory entries unlinked.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/:id/refresh-kyb</span></p></td><td>Query Sumsub directly to refresh KYB status without waiting for the webhook.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/:id/vaults</span></p></td><td>Bind a payment method. Body: <code>paymentType?</code> (default <code>cryptoWallet</code>), <code>vaultAccountId?</code>, <code>address?</code>, <code>currencyCode?</code>, <code>cryptoChain?</code>, <code>fullName?</code>, <code>validUntil?</code>, <code>subType?</code>, <code>externalId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/:id/vaults/bind-from-cache</span></p></td><td>Bulk-bind from cache. Body: <code>vaultAddressIds: number[]</code>. Returns a per-row result.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/:id/vaults</span></p></td><td>Binding list.</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/company-clients/:id/vaults/:vaultId</span></p></td><td>Unbind. Local registry only; no Sumsub side effect.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/company-clients/websdk-link</span></p></td><td>Generate a WebSDK permalink. Body: <code>userId</code>, <code>levelName</code>, <code>ttlInSecs?</code>. <code>levelName</code> must match the one used at client creation.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/company-clients/automation-events</span></p></td><td>Outbound automation monitoring. Query: <code>matchStatus?</code>, <code>trOutcome?</code>, <code>companyClientId?</code>, <code>workspaceId?</code>, <code>limit?</code>, <code>offset?</code>. <code>data</code> is a bare array with <code>total</code> as a sibling field.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-cp">
+  <h3><span class="n">§15</span>Counterparty directory</h3>
+  <p>Pure local CRUD; no Sumsub calls. A new entry's <code>env</code> and tenant tag come from credential resolution.</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/counterparties</span></p></td><td>Create. Body: <code>counterpartyType</code>, <code>counterpartyInfo</code>, <code>walletAddress</code>, <code>label?</code>, <code>currencyCode?</code>, <code>cryptoChain?</code>, <code>vaspInternalId?</code>, <code>fireblocksWorkspaceId?</code>, <code>companyClientId?</code>, <code>ceo?</code>, <code>notes?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/counterparties</span></p></td><td>List. Without <code>page</code>, returns everything (for dropdowns); with <code>page</code>, paginates and adds <code>total</code>. Query: <code>workspaceId?</code>, <code>companyClientId?</code>, <code>type?</code>, <code>env?</code>, <code>q?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/counterparties/:id</span></p></td><td>Detail.</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/counterparties/:id</span></p></td><td>Edit, including linking or unlinking a company client.</td></tr>
+      <tr><td><p class="ep"><span class="verb del">DELETE</span><span class="path">/api/counterparties/:id</span></p></td><td>Delete.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-tr">
+  <h3><span class="n">§16</span>Travel Rule submission and lookup</h3>
+
+  <h4>Outbound</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/direct-submit</span></p></td><td><span class="tag manual">Manual outbound</span>direct submission, skipping the SDK. Required: <code>applicantExternalUserId</code>, <code>applicantWallet</code>, <code>counterpartyWallet</code>, <code>amount</code>, <code>currencyCode</code>; <code>company</code> also needs <code>fullName</code>, <code>individual</code> needs <code>firstName</code>+<code>lastName</code>. Supplying <code>applicantId</code> switches to the existing-applicant endpoint.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/direct-submit/history</span></p></td><td>Manual outbound history. Query: <code>scenario?</code>, <code>env?</code>, <code>direction?</code>, <code>applicantExternalUserId?</code>, <code>success?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/init/out</span></p></td><td>Outbound WebSDK token. Required: <code>userId</code>, <code>applicantWalletAddress</code>, <code>counterpartyWalletAddress</code>, <code>amount</code>, <code>currencyCode</code>. Supplying <code>email</code> sends the link. This endpoint performs <strong>no</strong> applicant creation or lookup; <code>applicantId</code> is echoed back only.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>Inbound</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/query-inbound</span></p></td><td><span class="tag manual">Step A</span>flexible lookup. Any combination of: <code>paymentTxnId?</code>, <code>beneficiaryWallet?</code>, <code>counterpartyWallet?</code>, <code>currencyCode?</code>, <code>cryptoChain?</code>, <code>amountMin?</code>, <code>amountMax?</code>, <code>txnDateFrom?</code>, <code>txnDateTo?</code>, <code>limit?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/inbound</span></p></td><td><span class="tag manual">Step B</span>manually create an inbound TR. Required: <code>userId</code>, <code>toWallet</code>, <code>fromWallet</code>, <code>amount</code>, <code>currencyCode</code>, <code>paymentTxnId</code>. An unregistered sender routes to WebSDK instead, with <code>_reason: "sender_not_in_directory"</code> in the response.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/inbound/history</span></p></td><td>Manual inbound history. Query: <code>env?</code>, <code>success?</code>, <code>beneficiaryExternalUserId?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/init/in</span></p></td><td>Inbound WebSDK token. Required: <code>userId</code>, <code>beneficiaryTxnId</code>.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>Transaction lookup and disposition</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns</span></p></td><td>Transaction list. Query: <code>limit</code>, <code>offset</code>, <code>direction?</code>, <code>wallet?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/:txnId</span></p></td><td>Single transaction. <code>:txnId</code> resolves per §10.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/:txnId/status</span></p></td><td>Extracts <code>reviewStatus</code> / <code>reviewAnswer</code> / <code>score</code> / <code>txnInactive</code>. Sumsub has no standalone status endpoint, so this reads the transaction detail and also records a <code>status_query</code> event.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/txns/:txnId/status-history</span></p></td><td>Locally recorded status-event history (webhook / query / approve / reject / link generation).</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/approve</span></p></td><td>Manually approve (<code>reviewAnswer=GREEN</code>).</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/reject</span></p></td><td>Manually reject (<code>reviewAnswer=RED</code>).</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/websdk-link</span></p></td><td>Generate a WebSDK link for an onHold transaction — action-bound when an <code>applicantActionId</code> exists, otherwise a generic permalink.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/txns/:txnId/cancel</span></p></td><td>Cancel a transaction. For a completed TR whose transfer was never broadcast; if it was broadcast, use hash completion instead.</td></tr>
+      <tr><td><p class="ep"><span class="verb patch">PATCH</span><span class="path">/api/tr/txns/:txnId/hash</span></p></td><td>Backfill the on-chain hash (<code>paymentTxnId</code>) to advance the record to <code>finished</code> (applied asynchronously). Outbound also triggers the completion email.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/status-events</span></p></td><td>The full cross-transaction status-event stream. Query: <code>direction?</code>, <code>webhookType?</code>, <code>kytTxnId?</code>, <code>applicantId?</code>, <code>fbTxnId?</code>, <code>txnId?</code>, <code>env?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/tr/proxy</span></p></td><td>Generic Sumsub API proxy. Body: <code>method</code>, <code>path</code>, <code>body?</code>. The backend handles signing.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>Wallet Address Book (Sumsub side)</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/wallet/import</span></p></td><td>Bulk import wallet addresses. Body: <code>entries: [{ walletAddress?, walletAddressHash?, asset, chain }]</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/wallet/applicants/:applicantId/link</span></p></td><td>Link a wallet address to an applicant. Body: <code>externalId</code>, <code>data</code>, <code>institutionInfo?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/wallet/hash</span></p></td><td>Compute the Sumsub SHA-256 address hash. Local computation only.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-freeze">
+  <h3><span class="n">§17</span>Freeze and transaction records</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:44%">Endpoint</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/freeze</span></p></td><td>Manual freeze. Body: <code>fbTxnId</code>, <code>workspaceId?</code>. Without <code>workspaceId</code>, it is resolved from the event log by <code>fbTxnId</code>, falling back to the default credentials.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/unfreeze</span></p></td><td>Manual unfreeze. Updates both the full history table and the active-freeze shadow table.</td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/freeze/register</span></p></td><td>Restore a freeze record into the in-memory store after a restart. Body: <code>fbTxnId</code>, <code>kytTxnId?</code>, <code>applicantId?</code>, <code>frozenAt?</code>, <code>workspaceId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/transaction/:txId</span></p></td><td>Fireblocks transaction detail, including current status.</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/transactions</span></p></td><td>Persisted transaction records. Query: <code>direction?</code>, <code>frozen?</code>, <code>env?</code>, <code>workspaceId?</code>, <code>q?</code> (fuzzy on <code>txnId</code>/wallet/email), <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/incoming-requests</span></p></td><td>Counterparty-initiated inbound precheck queue. Query: <code>ownershipStatus?</code>, <code>trStatus?</code>, <code>workspaceId?</code>, <code>env?</code>, <code>q?</code>, <code>limit?</code>, <code>offset?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/incoming-requests/:kytTxnId/ownership</span></p></td><td>Manually confirm or deny wallet ownership. Body: <code>confirmed: boolean</code>, <code>workspaceId?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb post">POST</span><span class="path">/api/fireblocks/resend-email</span></p></td><td>Resend a notification by event index. Body: <code>index</code>, <code>email?</code></td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/fireblocks/webhook/recent</span></p></td><td>The 20 most recent Fireblocks events (in-memory).</td></tr>
+      <tr><td><p class="ep"><span class="verb get">GET</span><span class="path">/api/tr/webhook/recent</span></p></td><td>The 20 most recent Sumsub events (in-memory).</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="api-hook">
+  <h3><span class="n">§18</span>Webhook receivers</h3>
+
+  <h4><span class="n">18.1</span><span class="tag hook">inbound</span> POST /api/fireblocks/webhook</h4>
+  <p>Accepts a raw body. Processing order:</p>
+  <ol>
+    <li>Return 200 immediately so the upstream does not redeliver on timeout.</li>
+    <li>Parse the payload and resolve the bound Sumsub credential and <code>env</code> from <code>workspaceId</code>.</li>
+    <li><strong>Verify <code>webhookId</code></strong> against the workspace's registered value; reject otherwise.</li>
+    <li>Atomically claim the event by <code>eventKey</code>; skip if already claimed.</li>
+    <li>Dispatch to the handler, then mark <code>done</code>; an exception marks <code>error</code> (the claim is kept, nothing is retried automatically).</li>
+  </ol>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Event</th><th><code>eventKey</code></th><th>Handling</th></tr></thead>
+    <tbody>
+      <tr><td><code>transaction.created</code><br><code>TRANSACTION_CREATED</code></td><td><code>create:{resourceId}</code></td><td>Outbound / inbound main flow (§6.1, §7.1)</td></tr>
+      <tr><td><code>transaction.status.updated</code> (COMPLETED)</td><td><code>completed:{resourceId}</code></td><td>On-chain hash sync-back (§6.4)</td></tr>
+      <tr><td><code>vault_account.asset.added</code></td><td><code>vault_asset:{accountId}:{assetId}</code></td><td>Address cache + auto-bind (§4.6)</td></tr>
+      <tr><td><code>internal_wallet.asset.added</code><br><code>external_wallet.asset.added</code></td><td><code>wallet_asset:{walletId}:{assetId}</code></td><td>Whitelist cache + directory + auto-link (§4.6)</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4><span class="n">18.2</span><span class="tag hook">inbound</span> POST /api/tr/webhook</h4>
+  <p>Accepts a raw body. The credential is pinpointed by the payload's <code>clientId</code> + <code>sandboxMode</code>, and its <code>webhookSecret</code> HMAC-verifies the raw bytes against the <code>x-payload-digest</code> header. <strong>No match or a failed check returns 403</strong>; there is no static-secret fallback. After verification it returns 200 and processes asynchronously.</p>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Event type</th><th>Handling</th></tr></thead>
+    <tbody>
+      <tr><td><code>applicantKytTxnApproved</code></td><td>Unfreeze coordination, sub-status recording, precheck outcome, Scenario 1 outcome notification, <code>tr_status</code> backfill, beneficiary profile capture, approval email</td></tr>
+      <tr><td><code>applicantKytTxnRejected</code></td><td>Stay frozen, record sub-status, backfill <code>tr_status</code>, rejection email</td></tr>
+      <tr><td><code>applicantKytOnHold</code></td><td>Stay frozen, record sub-status, precheck onHold handling, automatic onHold remediation (§6.3), hold email</td></tr>
+      <tr><td><code>applicantKytTxnAwaitingUser</code></td><td>Stay frozen, record the <code>awaitingCounterparty</code> sub-status</td></tr>
+      <tr><td><code>applicantKytTxnCreated</code></td><td>Backfill <code>kytTxnId</code> for hash sync, profile capture and the freeze record; if none match, treat as a counterparty-initiated inbound precheck and register it</td></tr>
+      <tr><td><code>applicantKytTxnDataChanged</code></td><td>Refresh the precheck snapshot; no state transition</td></tr>
+      <tr><td><code>applicantCreated</code></td><td>First step of applicant persistence</td></tr>
+      <tr><td><code>applicantReviewed</code></td><td>Second step of applicant persistence (GREEN only) plus company client <code>kyb_status</code> update</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Every event carrying a <code>kytTxnId</code> also writes a status-event row and fetches the transaction detail for <code>direction</code> and <code>travelRuleInfo.status</code> (a failed fetch degrades silently, leaving those two fields blank).</p>
+</section>
+
+<section id="api-upstream">
+  <h3><span class="n">§19</span>Upstream endpoint index</h3>
+  <p>External endpoints the platform calls, for troubleshooting and permission scoping.</p>
+  <h4>Sumsub</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:52%">Endpoint</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>POST /resources/applicants?levelName=</code></td><td>Create a company applicant (standard create)</td></tr>
+      <tr><td><code>POST /resources/applicants/-/ingestCompleted?levelName=</code></td><td>KYB-exempt import, landing as GREEN</td></tr>
+      <tr><td><code>GET /resources/applicants/{id}/one</code><br><code>GET /resources/applicants/-;externalUserId=.../one</code></td><td>Applicant lookup; the latter doubles as the cheapest connectivity probe</td></tr>
+      <tr><td><code>POST /resources/applicants/{id}/payments</code></td><td>Add a payment method</td></tr>
+      <tr><td><code>POST /resources/applicants/{id}/kyt/txns/-/data</code></td><td>TR submission for an existing applicant (outbound Branch 1, inbound After Deposit)</td></tr>
+      <tr><td><code>POST /resources/applicants/-/kyt/txns/-/data?levelName=</code></td><td>TR submission with no applicant (manual outbound)</td></tr>
+      <tr><td><code>POST /resources/tr/sdk/init</code></td><td>Travel Rule WebSDK token (outbound Branch 2, inbound fallback, onHold fallback)</td></tr>
+      <tr><td><code>POST /resources/sdkIntegrations/levels/-/websdkLink</code></td><td>External WebSDK link / permalink</td></tr>
+      <tr><td><code>GET /resources/kyt/txns/query/-;{filters}</code></td><td>Query TR transactions (dedup, inbound check Step A)</td></tr>
+      <tr><td><code>GET /resources/kyt/txns/{id}</code><br><code>GET /resources/kyt/txns/{id}/one</code></td><td>Transaction detail</td></tr>
+      <tr><td><code>GET /resources/kyt/txns/-;data.txnId={txnId}/one</code></td><td>Resolve an external <code>txnId</code> to a <code>kytTxnId</code></td></tr>
+      <tr><td><code>PATCH /resources/kyt/txns/{id}/data/info</code></td><td>Backfill the on-chain <code>paymentTxnId</code></td></tr>
+      <tr><td><code>POST /resources/kyt/txns/{id}/review/status/completed</code></td><td>Manual approve / reject</td></tr>
+      <tr><td><code>POST /resources/kyt/txns/{id}/ownership/{suffix}</code></td><td>Confirm / deny wallet ownership</td></tr>
+      <tr><td><code>POST /resources/api/tr/{id}/cancel</code></td><td>Cancel a TR transaction</td></tr>
+      <tr><td><code>POST /resources/kyt/walletAddress/import</code></td><td>Wallet Address Book import</td></tr>
+      <tr><td><code>GET /resources/api/tr/walletAddress?value=</code></td><td>Wallet Address Book dedup check</td></tr>
+      <tr><td><code>GET /resources/applicantActions/{id}/one</code></td><td>Fetch an action's <code>levelName</code></td></tr>
+      <tr><td><code>POST /resources/accessTokens/sdk</code></td><td>KYC/KYB WebSDK access token</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h4>Fireblocks</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:52%">Endpoint</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /v1/vault/accounts_paged</code></td><td>Enumerate Vault accounts; <code>?limit=1</code> doubles as a connectivity probe</td></tr>
+      <tr><td><code>GET /v1/vault/accounts/{id}/{assetId}/addresses</code></td><td>Resolve a Vault asset address</td></tr>
+      <tr><td><code>GET /v1/external_wallets</code> · <code>/v1/internal_wallets</code></td><td>Enumerate whitelisted wallets</td></tr>
+      <tr><td><code>GET /v1/assets/{assetId}</code></td><td>Asset detail (<code>blockchainId</code> / <code>onchain.name</code> / <code>assetClass</code>)</td></tr>
+      <tr><td><code>GET /v1/transactions/{txId}</code></td><td>Transaction detail</td></tr>
+      <tr><td><code>POST /v1/transactions/{txId}/freeze</code> · <code>/unfreeze</code></td><td>Freeze / unfreeze</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ══════════════════ PART III ══════════════════ -->
+<div class="part-open">
+  <div class="pn">Part III</div>
+  <h2>Code structure</h2>
+  <p>For handover and review: layer responsibilities, file inventory, key call chains and the data model.</p>
+</div>
+
+<section id="arch">
+  <h3><span class="n">§20</span>Layered architecture</h3>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'13px'}}}%%
+flowchart TB
+  subgraph L1["HTTP layer · src/routes"]
+    R1["tr-routes"]
+    R2["fireblocks-routes"]
+    R3["company-client-routes"]
+    R4["counterparty-directory-routes"]
+    R5["wallet-routes"]
+  end
+  subgraph L2["Orchestration · src/services (business decisions)"]
+    O1["fireblocks-transaction-service&lt;br/&gt;main in/out orchestration"]
+    O2["company-outbound-service&lt;br/&gt;outbound Scenario 1"]
+    O3["company-client-service&lt;br/&gt;clients and bindings"]
+    O4["incoming-transfer-service&lt;br/&gt;inbound precheck"]
+    O5["unhosted-wallet-service&lt;br/&gt;onHold remediation"]
+    O6["freeze-coordinator-service&lt;br/&gt;freeze / unfreeze coupling"]
+  end
+  subgraph L3["Capabilities · src/services (clients and persistence)"]
+    C1["sumsub-client · fireblocks-client"]
+    C2["*-persistence-service · db-client"]
+    C3["sumsub-credential-service&lt;br/&gt;fireblocks-workspace-service"]
+    C4["counterparty-directory-service&lt;br/&gt;address cache services"]
+  end
+  subgraph L4["Reusable modules · modules/src (injected deps, no project coupling)"]
+    M1["sumsub-auth · fireblocks-auth"]
+    M2["travel-rule · applicant · wallet-address"]
+    M3["freeze-coordination · notification · vasp-directory"]
+  end
+  subgraph L5["Infrastructure"]
+    D[("PostgreSQL")]
+    S["SMTP / Microsoft Graph"]
+  end
+
+  L1 --&gt; L2
+  L2 --&gt; L3
+  L3 --&gt; L4
+  L3 --&gt; D
+  L4 --&gt; S
+</pre>
+    </div>
+    <figcaption><b>Figure 13</b> — Layering. Routes only parse and assemble; <code>modules/</code> never depends back on <code>src/</code> and is independently publishable.</figcaption>
+  </figure>
+  <p>Three hard rules:</p>
+  <ul>
+    <li><strong>Routes hold no business logic.</strong> <code>src/routes/*</code> parse requests, assemble responses, and wrap the credential context.</li>
+    <li><strong>Orchestration never touches Express.</strong> No <code>req</code>/<code>res</code>, so it can be driven by a CLI, a queue consumer, or any other trigger.</li>
+    <li><strong><code>modules/</code> is one-directional.</strong> Modules never require project-specific code from <code>src/</code>; storage and event logs are injected.</li>
+  </ul>
+</section>
+
+<section id="tree">
+  <h3><span class="n">§21</span>Directory layout</h3>
+  <pre class="code">src/
+├── index.js                 <span class="c"># entry point: middleware, route mounting, startup cache load</span>
+├── config.js                <span class="c"># config hub; every env var is parsed here</span>
+├── routes/                  <span class="c"># HTTP layer</span>
+├── services/                <span class="c"># orchestration + capabilities</span>
+├── middleware/              <span class="c"># login gate, action audit</span>
+└── webhooks/                <span class="c"># webhook payload parsing and signature checks</span>
+
+modules/                     <span class="c"># independently publishable capability modules</span>
+├── index.js
+└── src/{sumsub-auth,fireblocks-auth,database,applicant,
+          travel-rule,wallet-address,counterparty-profile,
+          vasp-directory,freeze-coordination,notification}/
+
+docker/                      <span class="c"># PostgreSQL init and migration SQL</span>
+public/                      <span class="c"># plain HTML/JS console, no build step</span>
+config/                      <span class="c"># legacy workspace file config (read-only fallback)</span>
+auth/                        <span class="c"># RSA private key for the default single workspace</span>
+scripts/                     <span class="c"># CLI ops scripts</span>
+docs/                        <span class="c"># this document</span></pre>
+</section>
+
+<section id="files">
+  <h3><span class="n">§22</span>File responsibilities</h3>
+  <p>Only files relevant to the three domains in scope are listed.</p>
+
+  <h4>HTTP layer</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">File</th><th>Responsibility</th></tr></thead>
+    <tbody>
+      <tr><td><code>routes/tr-routes.js</code></td><td>Travel Rule submission/lookup/disposition, Sumsub credential CRUD, Sumsub webhook receipt and dispatch</td></tr>
+      <tr><td><code>routes/fireblocks-routes.js</code></td><td>Fireblocks webhook receipt and dispatch, workspace CRUD, address cache sync, freeze/unfreeze, transaction and precheck queries</td></tr>
+      <tr><td><code>routes/company-client-routes.js</code></td><td>Company client CRUD, the three creation paths, Vault/payment binding, automation event monitoring</td></tr>
+      <tr><td><code>routes/counterparty-directory-routes.js</code></td><td>Counterparty directory CRUD</td></tr>
+      <tr><td><code>routes/wallet-routes.js</code></td><td>Sumsub Wallet Address Book import and applicant linking</td></tr>
+      <tr><td><code>webhooks/fireblocks-signature.js</code></td><td>Fireblocks payload parsing: event-type normalisation, <code>workspaceId</code> / <code>webhookId</code> extraction</td></tr>
+      <tr><td><code>webhooks/sumsub-signature.js</code></td><td>Sumsub HMAC verification</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>Orchestration</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">File</th><th>Responsibility</th></tr></thead>
+    <tbody>
+      <tr><td><code>fireblocks-transaction-service.js</code></td><td><strong>The core.</strong> Transaction extraction and address resolution, internal-transfer detection, inbound precheck matching, the full inbound After Deposit flow, outbound generic Branches 1 and 2</td></tr>
+      <tr><td><code>company-outbound-service.js</code></td><td>Outbound Scenario 1: automated submission for registered clients, directory fallback, WebSDK fallback, outcome notification</td></tr>
+      <tr><td><code>company-client-service.js</code></td><td>The three client creation paths, KYB refresh, payment binding (incl. Wallet Address Book), <code>vault_account.asset.added</code> auto-binding</td></tr>
+      <tr><td><code>direct-submission-service.js</code></td><td>Manual outbound: request assembly, dispatch across the two Sumsub endpoints, persistence on success and failure</td></tr>
+      <tr><td><code>inbound-check-submission-service.js</code></td><td>Persistence for manual inbound Step B submissions</td></tr>
+      <tr><td><code>incoming-transfer-service.js</code></td><td>Counterparty-initiated inbound prechecks: registration, ownership confirmation, outcome handling</td></tr>
+      <tr><td><code>unhosted-wallet-service.js</code></td><td>onHold remediation: two-tier link generation, recipient resolution, dedup on send</td></tr>
+      <tr><td><code>freeze-coordinator-service.js</code></td><td>TR status change to freeze/unfreeze coupling, sub-status recording</td></tr>
+      <tr><td><code>tr-hash-sync-service.js</code></td><td>On-chain hash sync-back: pending registration, <code>kytTxnId</code> backfill, COMPLETED trigger</td></tr>
+      <tr><td><code>counterparty-profile-capture-service.js</code></td><td>Capture beneficiary identity + VASP after WebSDK completion and write to the directory</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>Capabilities</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">File</th><th>Responsibility</th></tr></thead>
+    <tbody>
+      <tr><td><code>sumsub-credential-service.js</code></td><td>Credential CRUD, encryption, resolution by <code>(clientId,env)</code> / <code>id</code> / default / workspace, workspace binding</td></tr>
+      <tr><td><code>sumsub-credential-resolver.js</code></td><td>Two-tier resolution for manual actions: top-bar selection, then system default</td></tr>
+      <tr><td><code>sumsub-request-context.js</code></td><td><code>AsyncLocalStorage</code> carrying the current tenant <code>clientId</code></td></tr>
+      <tr><td><code>sumsub-client.js</code></td><td>Sumsub HTTP client; selects and signs with the credential from context</td></tr>
+      <tr><td><code>fireblocks-workspace-service.js</code></td><td>Workspace CRUD, key encryption, synchronous in-memory cache, read-only legacy file fallback</td></tr>
+      <tr><td><code>fireblocks-client.js</code></td><td>Fireblocks HTTP client; resolves credentials by <code>workspaceId</code>, caches and invalidates service instances</td></tr>
+      <tr><td><code>fireblocks-vault-address-service.js</code></td><td>Vault address cache: full sync, incremental upsert, ownership flag, per-workspace cleanup</td></tr>
+      <tr><td><code>fireblocks-whitelist-address-service.js</code></td><td>Whitelist cache: sync, stale pruning, directory write-through, <code>*_wallet.asset.added</code> auto-linking</td></tr>
+      <tr><td><code>counterparty-directory-service.js</code></td><td>Read/write and matching across the three trust tiers (<code>findEntryByWallet</code> / <code>findVerifiedProfile</code>)</td></tr>
+      <tr><td><code>company-client-persistence-service.js</code></td><td>Client and binding table access, matching queries such as <code>findClientByVaultOrAddress</code>, cascading deletes</td></tr>
+      <tr><td><code>freeze-store.js</code></td><td>In-process freeze map keyed by <code>fb:{txnId}</code> / <code>kytTxnId</code> / <code>app:{applicantId}</code></td></tr>
+      <tr><td><code>credential-crypto.js</code></td><td>AES-256-GCM encryption and decryption</td></tr>
+      <tr><td><code>db-client.js</code></td><td>PostgreSQL pool plus the <code>isConfigured()</code> degradation check</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="chains">
+  <h3><span class="n">§23</span>Key call chains</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Entry point</th><th>Chain</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="nw"><span class="tag auto">Auto outbound</span></td>
+        <td><code>fireblocks-routes</code> → <code>txnService.handleTransactionCreated</code> → <code>extractTxnInfo</code> (cache / live API) → <code>companyOutboundService.tryHandle</code> → <code>counterpartyDirectoryService.findVerifiedProfile</code> / <code>findEntryByWallet</code> → <code>trService.submitTravelRuleAutomated</code> or <code>initWebSDKToken</code> → <code>trHashSync.registerPendingSync</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag auto">Auto inbound</span></td>
+        <td><code>fireblocks-routes</code> → <code>handleTransactionCreated</code> → <code>incomingRequestPersist.findMatch</code> → <code>companyClientPersist.findClientByVaultOrAddress</code> → <code>counterpartyDirectory.findEntryByWallet</code> → <code>trService.findInboundTxn</code> → <code>fbClient.freezeTransaction</code> → <code>trService.createInboundTravelRule</code> (fallback <code>initInboundWebSDK</code>)</td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag manual">Manual outbound</span></td>
+        <td><code>tr-routes /direct-submit</code> → <code>withResolvedCredential</code> → <code>directSubmission.submitDirect</code> → Sumsub → <code>persistAttempt</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag manual">Manual inbound</span></td>
+        <td><code>tr-routes /txns/inbound</code> → <code>applicantService.getOrCreateApplicant</code> (company) → <code>counterpartyDirectory.findEntryByWallet</code> → <code>createInboundTravelRule</code> or <code>initInboundWebSDK</code> → <code>inboundCheckSubmission.persistAttempt</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag hook">Unfreeze</span></td>
+        <td><code>tr-routes /webhook</code> → <code>handleTrWebhookPayload</code> → <code>freezeCoordinator.handleTrStatusChange</code> → freeze-store match → <code>fbClient.unfreezeTransaction</code> → <code>inboundFreezePersist.markUnfrozen</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag auto">Auto binding</span></td>
+        <td><code>fireblocks-routes</code> → <code>companyClientService.handleVaultAssetAddedWebhook</code> → <code>vaultAddressService.upsertFromAssetAddedEvent</code> → <code>findExistingVaultAssetBinding</code> → <code>listClientsByWorkspace</code> → <code>addVaultBinding</code> → <code>vaultAddressService.setOwner</code></td>
+      </tr>
+      <tr>
+        <td class="nw"><span class="tag manual">Client creation</span></td>
+        <td><code>company-client-routes</code> → <code>withResolvedCredential</code> → <code>companyClientService.createClient</code> / <code>ingestCompanyClient</code> / <code>importClient</code> → <code>applicantService</code> → <code>companyClientPersist.createClient</code> → <code>markApplicantCreated</code> → <code>refreshKybStatus</code></td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="data">
+  <h3><span class="n">§24</span>Data model</h3>
+  <figure>
+    <div class="plate">
+<pre class="mermaid">
+%%{init:{'theme':'base','themeVariables':{'primaryColor':'#e3edf1','primaryTextColor':'#0f1f28','primaryBorderColor':'#7d97a5','lineColor':'#54737f','secondaryColor':'#f4ece4','tertiaryColor':'#fbfcfc','fontFamily':'IBM Plex Sans, sans-serif','fontSize':'12px'}}}%%
+erDiagram
+  sumsub_credentials ||--o{ fireblocks_workspace_sumsub_bindings : "bound by"
+  fireblocks_workspaces ||--o| fireblocks_workspace_sumsub_bindings : "binds one credential"
+  fireblocks_workspaces ||--o{ fireblocks_vault_addresses : "vault address cache"
+  fireblocks_workspaces ||--o{ fireblocks_whitelisted_addresses : "whitelist cache"
+  fireblocks_workspaces ||--o{ travel_rule_company_clients : "owns"
+  travel_rule_company_clients ||--o{ travel_rule_company_client_vaults : "payment bindings"
+  travel_rule_company_clients ||--o{ travel_rule_automation_events : "automation events"
+  travel_rule_company_clients ||--o{ travel_rule_counterparty_directory : "linked counterparties"
+  travel_rule_fireblocks_transactions ||--o| travel_rule_inbound_freezes : "freeze record"
+  travel_rule_fireblocks_transactions ||--o| travel_rule_hash_sync_pending : "pending hash sync"
+  travel_rule_status_events }o--|| travel_rule_fireblocks_transactions : "correlated by kytTxnId"
+
+  sumsub_credentials {
+    int id PK
+    string client_id
+    string env
+    text secret_key_enc
+    bool is_default
+  }
+  fireblocks_workspaces {
+    string id PK
+    string api_key
+    text secret_key_pem_enc
+    string webhook_id
+  }
+  travel_rule_company_clients {
+    int id PK
+    string external_user_id UK
+    string fireblocks_workspace_id
+    string sumsub_applicant_id UK
+    jsonb company_info
+    string kyb_status
+    string notify_email
+  }
+  travel_rule_company_client_vaults {
+    int id PK
+    int company_client_id FK
+    string payment_type
+    string fireblocks_vault_account_id
+    string address
+    string currency_code
+  }
+  travel_rule_counterparty_directory {
+    int id PK
+    string wallet_address
+    string source
+    jsonb counterparty_info
+    string vasp_internal_id
+    int company_client_id FK
+  }
+</pre>
+    </div>
+    <figcaption><b>Figure 14</b> — Core data model. Workspaces and credentials have no foreign key; they relate through the <code>workspace_id</code> string convention.</figcaption>
+  </figure>
+
+  <h4>Table inventory</h4>
+  <div class="tw">
+  <table>
+    <thead><tr><th style="width:34%">Table</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>sumsub_credentials</code></td><td>Multi-tenant Sumsub credentials, unique on <code>(client_id, env)</code>, with a partial unique index enforcing at most one default</td></tr>
+      <tr><td><code>fireblocks_workspaces</code></td><td>Workspace credentials with the encrypted private key and <code>webhook_id</code></td></tr>
+      <tr><td><code>fireblocks_workspace_sumsub_bindings</code></td><td>Workspace to Sumsub credential binding</td></tr>
+      <tr><td><code>fireblocks_vault_addresses</code></td><td>Vault address cache, unique on <code>(address, asset_id, workspace_id)</code></td></tr>
+      <tr><td><code>fireblocks_whitelisted_addresses</code></td><td>Whitelisted wallet address cache</td></tr>
+      <tr><td><code>fireblocks_webhook_events</code></td><td>Webhook claim table providing idempotency</td></tr>
+      <tr><td><code>travel_rule_company_clients</code></td><td>Company client registry</td></tr>
+      <tr><td><code>travel_rule_company_client_vaults</code></td><td>Client to payment method bindings, uniqueness hardened at asset granularity</td></tr>
+      <tr><td><code>travel_rule_counterparty_directory</code></td><td>Counterparty directory; <code>source</code> distinguishes three trust tiers, isolated per tenant by <code>client_id</code></td></tr>
+      <tr><td><code>travel_rule_automation_events</code></td><td>Outbound automation monitoring log; <code>match_status</code> records the match source</td></tr>
+      <tr><td><code>travel_rule_fireblocks_transactions</code></td><td>Transaction audit table shared by both directions</td></tr>
+      <tr><td><code>travel_rule_direct_submissions</code></td><td>Manual outbound history</td></tr>
+      <tr><td><code>travel_rule_inbound_check_submissions</code></td><td>Manual inbound Step B history</td></tr>
+      <tr><td><code>travel_rule_inbound_freezes</code></td><td>Active freeze shadow table used to rebuild the in-memory store after restart</td></tr>
+      <tr><td><code>travel_rule_hash_sync_pending</code></td><td>Pending on-chain hash sync, keyed by <code>fb_txn_id</code>, direction-agnostic</td></tr>
+      <tr><td><code>travel_rule_counterparty_capture_pending</code></td><td>Pending beneficiary profile capture</td></tr>
+      <tr><td><code>travel_rule_incoming_requests</code></td><td>Counterparty-initiated inbound precheck queue</td></tr>
+      <tr><td><code>travel_rule_status_events</code></td><td>TR status event stream; one row per webhook, never overwritten</td></tr>
+      <tr><td><code>travel_rule_applicants</code></td><td>Registry of approved applicants</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="ext">
+  <h3><span class="n">§25</span>Extension points and coding conventions</h3>
+  <div class="tw">
+  <table>
+    <thead><tr><th>Convention</th><th>Detail</th></tr></thead>
+    <tbody>
+      <tr><td class="nw"><strong>New automation scenario</strong></td><td><code>travel_rule_automation_events.scenario</code> already anticipates more scenarios (only <code>company_out_company</code> is written today), so the same table and monitoring panel can be reused directly.</td></tr>
+      <tr><td class="nw"><strong>New payment type</strong></td><td>Add one branch each to <code>validatePaymentFields()</code> and <code>buildSumsubPaymentData()</code>; all three binding paths inherit it automatically.</td></tr>
+      <tr><td class="nw"><strong>Credential context</strong></td><td>Any code that calls Sumsub or touches tenant-isolated data must run inside <code>requestContext.runWithClientId()</code>, and reads must share the <strong>same</strong> scope as writes or isolation is defeated.</td></tr>
+      <tr><td class="nw"><strong>Best-effort writes</strong></td><td>Audit, cache and notification writes always swallow exceptions with a <code>console.warn</code> and never affect the main flow's return value.</td></tr>
+      <tr><td class="nw"><strong>Database degradation</strong></td><td>Every persistence entry point checks <code>dbClient.isConfigured()</code> first and returns empty silently when unconfigured.</td></tr>
+      <tr><td class="nw"><strong>SQL migrations</strong></td><td>One standalone <code>docker/init_*.sql</code> per feature, always <code>CREATE TABLE IF NOT EXISTS</code> / <code>ADD COLUMN IF NOT EXISTS</code>, safe to re-run against an initialized database.</td></tr>
+      <tr><td class="nw"><strong>Comment language</strong></td><td>Comments are bilingual, Chinese first then English. Comments covering a decision must state the "why" and the date it was confirmed.</td></tr>
+      <tr><td class="nw"><strong>Hot reload</strong></td><td>Changes under <code>public/</code> need no restart; changes under <code>src/</code> require a process restart because Node caches <code>require()</code>.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<footer>
+  Travel Rule Platform Specification · main @ cfc6563 · 2026-08-31 · Chinese edition: PLATFORM_SPEC.html
+</footer>
+
+</main>
+</div>
